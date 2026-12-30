@@ -2,6 +2,8 @@
 
 # OpenStudio
 
+[![Versión](https://img.shields.io/github/v/release/Pedroacgc/openstudio?label=versi%C3%B3n&color=f2701c)](https://github.com/Pedroacgc/openstudio/releases) [![Pruebas](https://github.com/Pedroacgc/openstudio/actions/workflows/pruebas.yml/badge.svg?branch=main&event=push)](https://github.com/Pedroacgc/openstudio/actions/workflows/pruebas.yml)
+
 [English](README.en.md) · [Página](https://openstudio.fronios.dev) · [Versiones](CHANGELOG.md) · [Cómo colaborar](CONTRIBUTING.md) · [Licencia MIT](LICENSE)
 
 El estudio de grabación de código abierto, para que cada quien lo modifique a su gusto. Graba, edita, mezcla y masteriza, y está escrito en [Blood](https://github.com/anomalyco/blood).
@@ -10,6 +12,29 @@ El estudio de grabación de código abierto, para que cada quien lo modifique a 
 > Es un **prototipo**. Funciona en una Mac M2 Pro con macOS 26.6 y se ha probado con dispositivos de audio virtuales, no con una interfaz real. Windows y Linux son la meta, pero su audio está sin escribir. Todavía no hay instalador: se compila.
 
 ![Ventana](docs/img/ventana.png)
+
+<!-- novedades -->
+## Lo nuevo en la 0.1.0
+
+Primera versión pública. Se compila desde el código en Mac con Apple Silicon y se ha probado con dispositivos de audio virtuales, no con una interfaz real.
+
+### Nuevo
+
+- Grabación de varias pistas con cuenta de entrada, ciclo, punch, pistas estéreo y tomas para armar la mejor. La toma se recupera si el programa se cierra de golpe.
+- Edición sin tocar el audio original: mover, cortar, recortar, copiar, fundidos, ganancia y deshacer.
+- Mezclador con buses, envíos, mezclas de audífonos y efectos en cualquier orden.
+- Automatización de volumen, panorama, silencio, envíos y efectos, dibujada o grabada con la mano.
+- 24 efectos propios, entre ellos Carrete, una máquina de cinta en 3D.
+- Medidor LUFS y asistente de masterización que propone y espera tu aprobación.
+- Audio Units de otras marcas, cada uno en su propio proceso.
+- Importar audio y exportar la mezcla o cada pista en WAV, FLAC o AAC.
+- Control desde el navegador del celular, con permisos por persona. La conexión por red va sin cifrar.
+- Atajos de teclado, con la lista completa en la tecla ?.
+- Terminal (`openstudioctl`) y servidor MCP para asistentes de IA.
+
+[Ver la 0.1.0](https://github.com/Pedroacgc/openstudio/releases/tag/v0.1.0) · [Todas las versiones](CHANGELOG.md)
+
+<!-- /novedades -->
 
 ## Abrirlo
 
