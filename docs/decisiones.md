@@ -44,7 +44,7 @@
 | 40 | Reemplazada por la 43 | | |
 | 41 | Los atajos salen de una sola tabla (`app/keys.blood`), con las teclas habituales de otros estudios | La ayuda nunca promete una tecla que no existe, y una prueba presiona cada una | Cuando se puedan cambiar a gusto |
 | 42 | Las máquinas en 3D se describen en Blood y las dibuja la tarjeta gráfica con un archivo por sistema (`scene.m` en macOS) | El procesador queda libre para el audio, y la escena sirve igual en otro sistema | Al llevar la ventana a Windows o Linux: falta su archivo. Mientras, ahí se ve la gráfica plana |
-| 43 | Las superficies siguen planas, ahora en carbón cálido. El amarillo claro marca lo que está encendido, el naranja la acción principal y cada pista tiene su color. El logo son cuatro teclas (`site/icono.svg`, `mark` en `app/parts.blood`) | El estudio debe sentirse como un lugar creativo, y es la misma identidad de su hermano web en 3D | Si los colores cansan la vista en sesiones largas |
+| 43 | Las superficies siguen planas, ahora en carbón cálido. El amarillo claro marca lo que está encendido, el naranja la acción principal y cada pista tiene su color. El logo son cuatro teclas en los primeros cuatro colores de pista (`site/icono.svg`, `mark` en `app/parts.blood`) | El estudio debe sentirse como un lugar creativo, y es la misma identidad de su hermano web en 3D | Si los colores cansan la vista en sesiones largas |
 
 **Límite de la 20:** si el programa se cierra a la fuerza, la salida se queda con la frecuencia de la sesión.
 

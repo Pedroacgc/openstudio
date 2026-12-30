@@ -39,10 +39,10 @@ def draw_icon():
     over([1, 1, 1], body * np.clip(1 - np.abs(d + 4) / 4, 0, 1) * np.clip((420 - y) / 400, 0, 1) * 0.22)
     u = 824 / 64
     at = lambda k: 100 + k * u
-    for k, rgb in enumerate([(0xD8, 0x28, 0x1B), (0xF2, 0x70, 0x1C), (0xF0, 0xDC, 0x1E), (0xEB, 0xE7, 0xD3)]):
+    for k, rgb in enumerate([(0xF2, 0x70, 0x1C), (0x46, 0xB9, 0xC4), (0xF0, 0xDC, 0x1E), (0x4D, 0x7D, 0xFF)]):
         cx = at(14 + 12 * k)
         over(np.array(rgb) / 255, box(cx, at(32), 5 * u, 16 * u, 2 * u)[0])
-        over(np.array([0x3A, 0x06, 0x03]) / 255, box(cx, at(22), 2.2 * u, 2.2 * u, 2.2 * u)[0])
+        over(np.array([0x1C, 0x1B, 0x12]) / 255, box(cx, at(22), 2.2 * u, 2.2 * u, 2.2 * u)[0])
     raw = (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)
     rows = b"".join(b"\0" + raw[i].tobytes() for i in range(n))
     chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))

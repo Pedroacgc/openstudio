@@ -1,4 +1,4 @@
-<img src="site/icono.svg" width="88" alt="Logo de OpenStudio: cuatro teclas, roja, naranja, amarilla y crema">
+<img src="site/icono.svg" width="88" alt="Logo de OpenStudio: cuatro teclas, naranja, turquesa, amarilla y azul">
 
 # OpenStudio
 

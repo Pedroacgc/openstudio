@@ -21,7 +21,7 @@
 @font-face{font-family:Archivo;font-weight:700;font-display:swap;src:url(fonts/archivo-700.woff2) format("woff2")}
 @font-face{font-family:Archivo;font-weight:800;font-display:swap;src:url(fonts/archivo-800.woff2) format("woff2")}
 /* The colours of the logo and of the studio. */
-:root{color-scheme:dark;--red:#d8281b;--orange:#f2701c;--yellow:#f0dc1e;--cream:#ebe7d3;--plate:#f1ee9c;--ink:#1c1b12;--bg:#1b1c1a;--top:#2b2b28;--panel:#242522;--well:#131412;--line:#3b3d37;--text:#f2f3ee;--soft:#b9bdb5}
+:root{color-scheme:dark;--orange:#f2701c;--turquoise:#46b9c4;--yellow:#f0dc1e;--blue:#4d7dff;--plate:#f1ee9c;--ink:#1c1b12;--bg:#1b1c1a;--top:#2b2b28;--panel:#242522;--well:#131412;--line:#3b3d37;--text:#f2f3ee;--soft:#b9bdb5}
 *{box-sizing:border-box;min-width:0}
 html{scroll-behavior:smooth;scroll-padding-top:24px}
 body{margin:0;background:var(--bg);color:var(--text);font:17px/1.55 Archivo,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
@@ -73,8 +73,8 @@ nav a:hover{text-decoration:underline}
 
 .code{background:var(--plate);color:var(--ink)}
 .bar{display:flex;height:76px;margin-top:44px;border-radius:10px;overflow:hidden;gap:3px}
-.bar i{background:var(--red)}
-.bar i:nth-child(2){background:var(--orange)}.bar i:nth-child(3){background:#2f7f88}.bar i:nth-child(4){background:var(--ink)}
+.bar i{background:var(--orange)}
+.bar i:nth-child(2){background:var(--blue)}.bar i:nth-child(3){background:#2f7f88}.bar i:nth-child(4){background:var(--ink)}
 .langs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px 32px;margin-top:22px}
 .langs dt{font-weight:700;font-size:19px;display:flex;align-items:center;gap:9px}
 .langs dt::before{content:"";width:14px;height:14px;border-radius:4px;background:var(--c);flex:none}
@@ -99,8 +99,8 @@ button{font:700 16px Archivo,Arial,sans-serif;color:var(--text);background:#393a
 button:hover{background:#4a4d45}
 
 .steps{counter-reset:s;list-style:none;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:32px;margin-top:44px}
-.steps li{border-top:6px solid var(--red);padding-top:16px}
-.steps li:nth-child(2){border-color:var(--orange)}.steps li:nth-child(3){border-color:var(--yellow)}.steps li:nth-child(4){border-color:var(--cream)}
+.steps li{border-top:6px solid var(--orange);padding-top:16px}
+.steps li:nth-child(2){border-color:var(--turquoise)}.steps li:nth-child(3){border-color:var(--yellow)}.steps li:nth-child(4){border-color:var(--blue)}
 .steps p{color:var(--soft);margin-top:8px}
 .need{list-style:none;margin-top:8px}
 .need li{padding-block:14px;border-bottom:1px solid var(--line)}
@@ -183,8 +183,8 @@ footer p{flex:1 1 420px}
   </div>
   <div class="bar" aria-hidden="true"><i style="flex:17696"></i><i style="flex:2012"></i><i style="flex:695"></i><i style="flex:159"></i></div>
   <dl class="langs">
-    <div style="--c:var(--red)"><dt>Blood</dt><dd><b>17,696</b>líneas: motor, efectos, ventana y pruebas</dd></div>
-    <div style="--c:var(--orange)"><dt>C y Objective-C</dt><dd><b>2,012</b>líneas: Core Audio, Audio Units y Metal</dd></div>
+    <div style="--c:var(--orange)"><dt>Blood</dt><dd><b>17,696</b>líneas: motor, efectos, ventana y pruebas</dd></div>
+    <div style="--c:var(--blue)"><dt>C y Objective-C</dt><dd><b>2,012</b>líneas: Core Audio, Audio Units y Metal</dd></div>
     <div style="--c:#2f7f88"><dt>Python</dt><dd><b>695</b>líneas: herramientas y prueba completa</dd></div>
     <div style="--c:var(--ink)"><dt>HTML</dt><dd><b>159</b>líneas: la página del celular</dd></div>
   </dl>

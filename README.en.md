@@ -1,4 +1,4 @@
-<img src="site/icono.svg" width="88" alt="OpenStudio logo: four keys, red, orange, yellow and cream">
+<img src="site/icono.svg" width="88" alt="OpenStudio logo: four keys, orange, turquoise, yellow and blue">
 
 # OpenStudio
 
