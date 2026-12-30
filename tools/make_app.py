@@ -57,6 +57,7 @@ def main():
     if sys.platform != "darwin":
         sys.exit("Solo macOS usa .app")
     app = ROOT / "build/OpenStudio.app"
+    number = (ROOT / "VERSION").read_text().strip()
     if app.exists():
         shutil.rmtree(app)
     (app / "Contents/MacOS").mkdir(parents=True)
@@ -80,7 +81,7 @@ def main():
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
         "CFBundleName": "OpenStudio", "CFBundleDisplayName": "OpenStudio", "CFBundleIdentifier": "dev.fronios.openstudio",
         "CFBundleExecutable": "openstudio", "CFBundleIconFile": "icon", "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "0.1", "CFBundleVersion": "1", "LSMinimumSystemVersion": "13.0",
+        "CFBundleShortVersionString": number, "CFBundleVersion": number, "LSMinimumSystemVersion": "13.0",
         "NSHighResolutionCapable": True, "LSApplicationCategoryType": "public.app-category.music",
         "NSMicrophoneUsageDescription": "OpenStudio graba lo que entra por tu micrófono o interfaz de audio.",
     }))

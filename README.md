@@ -2,7 +2,7 @@
 
 # OpenStudio
 
-[English](README.en.md) · [Página](https://openstudio.fronios.dev) · [Cómo colaborar](CONTRIBUTING.md) · [Licencia MIT](LICENSE)
+[English](README.en.md) · [Página](https://openstudio.fronios.dev) · [Versiones](CHANGELOG.md) · [Cómo colaborar](CONTRIBUTING.md) · [Licencia MIT](LICENSE)
 
 El estudio de grabación de código abierto, para que cada quien lo modifique a su gusto. Graba, edita, mezcla y masteriza, y está escrito en [Blood](https://github.com/anomalyco/blood).
 
