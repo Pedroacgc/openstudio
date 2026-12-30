@@ -95,8 +95,8 @@ priv fn draw_time(d: Desk, f: Frame, h: f32, mut v: ui.View<Msg>) {
                     let x = b.to_f32() * beat - s.left * s.per
                     if x > lane_w { break }
                     let big = std.f64.abs(b / mark - std.f64.round(b / mark)) < 0.001
-                    let _ = v.paint_rect(block(x, if big { tall - 20.0 } else { tall - 7.0 }, 1.0, tall, rgb(if big { 0x4A4D52 } else { 0x2F3236 }), 0.0))
-                    if big { let _ = v.paint_text(bar_words(d, b), ui.PaintText { at: ui.Rect { x: x + 5.0, y: tall - 25.0, w: 60.0, h: 14.0 }, color: rgb(if mark < 1.0 || !bar_words(d, b).contains(".") { 0xC6C8CB } else { DIM }), font: face(11.0, ui.FACE_MEDIUM) }) }
+                    let _ = v.paint_rect(block(x, if big { tall - 20.0 } else { tall - 7.0 }, 1.0, tall, rgb(if big { 0x50514D } else { 0x393A36 }), 0.0))
+                    if big { let _ = v.paint_text(bar_words(d, b), ui.PaintText { at: ui.Rect { x: x + 5.0, y: tall - 25.0, w: 60.0, h: 14.0 }, color: rgb(if mark < 1.0 || !bar_words(d, b).contains(".") { 0xC8C9C5 } else { DIM }), font: face(11.0, ui.FACE_MEDIUM) }) }
                     k += 1.0
                 }
                 // The part already played, faintly.
@@ -197,7 +197,7 @@ priv fn draw_lane(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32,
     let mine = d.chosen() == i
     let rate = d.s.rate.to_f32()
     v.row_ix(i, ui.Box { h: .Fixed { pt: lane_h } }) { mut v =>
-        v.row("head", ui.Box { w: .Fixed { pt: f.head }, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { left: 13.0, top: 0.0, right: 14.0, bottom: 0.0 }, style: panel(mut v, if mine { 0x222427 } else { DECK }) }) { mut v =>
+        v.row("head", ui.Box { w: .Fixed { pt: f.head }, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { left: 13.0, top: 0.0, right: 14.0, bottom: 0.0 }, style: panel(mut v, if mine { 0x2D2E2A } else { DECK }) }) { mut v =>
             v.on_click(.Pick { strip: i })
             let _ = v.paint_rect(block(0.0, 0.0, 3.0, lane_h - 1.0, if mine { rgb(tint) } else { rgb(tint).with_alpha(0.55) }, 0.0))
             let _ = v.paint_rect(block(0.0, lane_h - 1.0, f.head, 1.0, rgb(BG), 0.0))
@@ -212,12 +212,12 @@ priv fn draw_lane(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32,
                 for c in d.s.mix.takes { if c.strip == t.id { kept += 1 } }
                 v.row("t", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 18.0 }, align: .Center }) { mut v =>
                 if t.wide { icon(mut v, "wide", .Wide, 14.0, 18.0, 18.0, rgb(tint)) }
-                v.text_box("n", t.name, .Fill, .Fixed { pt: 16.0 }, words(mut v, 13.0, if mine { INK } else { 0xD3D5D8 }, ui.FACE_MEDIUM))
+                v.text_box("n", t.name, .Fill, .Fixed { pt: 16.0 }, words(mut v, 13.0, if mine { INK } else { 0xD5D6D2 }, ui.FACE_MEDIUM))
                 if kept > 1 || d.open == t.id { knob(mut v, "takes", if room > 150.0 { "$kept tomas" } else { "$kept" }, "Ver las $kept tomas de ${t.name} y elegir la mejor parte de cada una", d.open == t.id, tint, if room > 150.0 { 62.0 } else { 24.0 }, 18.0, .Open { strip: i }) }
                 }
                 v.row("k", ui.Box { gap: 3.0, align: .Center }) { mut v =>
                     buttons(t, i, 24.0, 20.0, mut v)
-                    if f.head > 200.0 { slide(mut v, "vol", room - 114.0, travel(t.db.to_f32()), 0.0, 0x7C8085, "Volumen de ${t.name}, ${db_words(t.db)} dB", { x => Msg.Fader { strip: i, db: untravel(x) } }) }
+                    if f.head > 200.0 { slide(mut v, "vol", room - 114.0, travel(t.db.to_f32()), 0.0, 0x80817D, "Volumen de ${t.name}, ${db_words(t.db)} dB", { x => Msg.Fader { strip: i, db: untravel(x) } }) }
                 }
             }
         }
@@ -229,7 +229,7 @@ priv fn draw_lane(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32,
             }
             ui.Reply<Msg>.Pass
         })
-        v.stack("lane", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(rgb(if mine { 0x121315 } else { BG })) }) }) { mut v =>
+        v.stack("lane", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(rgb(if mine { 0x1E1F1B } else { BG })) }) }) { mut v =>
             v.describe_label("Pista ${t.name}. Arrastra una región para moverla, sus orillas para recortarla y sus esquinas para los fundidos")
             let (beat, fine, mark) = lines
             let k = std.f32.floor(s.left * s.per / beat / fine)
@@ -237,10 +237,10 @@ priv fn draw_lane(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32,
                 let x = k * fine * beat - s.left * s.per
                 if x > lane_w { break }
                 let big = std.f32.abs(k * fine / mark - std.f32.round(k * fine / mark)) < 0.001
-                if big || beat * fine >= 20.0 { let _ = v.paint_rect(block(x, 0.0, 1.0, lane_h, rgb(if big { 0x1D1F21 } else { 0x141517 }), 0.0)) }
+                if big || beat * fine >= 20.0 { let _ = v.paint_rect(block(x, 0.0, 1.0, lane_h, rgb(if big { 0x282925 } else { 0x20211D }), 0.0)) }
                 k += 1.0
             }
-            let _ = v.paint_rect(block(0.0, lane_h - 1.0, lane_w, 1.0, rgb(0x1D1F21), 0.0))
+            let _ = v.paint_rect(block(0.0, lane_h - 1.0, lane_w, 1.0, rgb(0x282925), 0.0))
             shade_lane(d, s, t.arm, lane_w, lane_h, mut v)
             let any = false
             let slopes: Vec<(f32, f32, f32, f32)> = []
@@ -270,7 +270,7 @@ priv fn draw_lane(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32,
                     let till = if d.s.cues.punch.on { std.f32.min(at, (d.s.cues.punch.to.to_f32() / rate - s.left) * s.per) } else { at }
                     draw_region(x, std.f32.max(2.0, till - x), lane_h, RED, "Grabando toma ${d.tr.rec}", lane_w, false, false, mut v)
                     for wv in d.live { if wv.file == t.id {
-                        draw_wave(wv.peaks, bdaw.Clip { id: "", strip: "", take: 0, file: "", start: 0, offset: p.offset, frames: p.frames }, x, p.frames.to_f32() / rate * s.per, lane_w, lane_h, 0xFF8A8E, false, mut v)
+                        draw_wave(wv.peaks, bdaw.Clip { id: "", strip: "", take: 0, file: "", start: 0, offset: p.offset, frames: p.frames }, x, p.frames.to_f32() / rate * s.per, lane_w, lane_h, 0xFF8A6A, false, mut v)
                     } }
                 }
             } else if !any && t.arm && d.s.mix.clips.len() == 0 {
@@ -333,7 +333,7 @@ pub fn Desk.lifts(d: Desk, id: str) -> bool {
 
 /// A recorded stretch: one calm surface in the colour of its track, with its name over the wave.
 priv fn draw_region(x: f32, w: f32, lane_h: f32, tint: u32, title: str, lane_w: f32, picked: bool, mute: bool, mut v: ui.View<Msg>) {
-    let hue = if mute { 0x6C7075 } else { tint }
+    let hue = if mute { 0x70716D } else { tint }
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: 3.0, w, h: lane_h - 7.0 }, fill: ui.Color.over_srgb(rgb(BG), rgb(hue), if picked { 0.46 } else { 0.30 }), radius: 5.0, border_w: if picked { 1.5 } else { 0.0 }, border_color: rgb(0xF6F7F8) })
     // The title stays in view while its region does.
     let from = std.f32.max(x, 0.0)
@@ -348,7 +348,7 @@ priv fn draw_wave(peaks: Vec<f32>, c: bdaw.Clip, x: f32, w: f32, lane_w: f32, la
     let mid = 5.0 + TITLE + room / 2.0
     let first = if x < 0.0 { (-x).to_u64() } else { 0 }
     let last = std.num.min(cols, first + std.f32.max(0.0, lane_w - std.f32.max(x, 0.0)).to_u64() + 1)
-    let ink = if mute { rgb(0x85898E) } else { ui.Color.over_srgb(rgb(tint), rgb(0xFFFFFF), 0.22) }
+    let ink = if mute { rgb(0x898A86) } else { ui.Color.over_srgb(rgb(tint), rgb(0xFFFFFF), 0.22) }
     let gain = bdaw.db_to_gain(c.db).to_f32()
     let per = c.frames / cols
     for i in first..last {

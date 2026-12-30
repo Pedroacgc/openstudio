@@ -1,3 +1,5 @@
+<img src="site/icono.svg" width="88" alt="Logo de OpenStudio: cuatro teclas, roja, naranja, amarilla y crema">
+
 # OpenStudio
 
 [English](README.en.md) · [Página](https://openstudio.fronios.dev) · [Cómo colaborar](CONTRIBUTING.md) · [Licencia MIT](LICENSE)

@@ -153,7 +153,7 @@ priv fn draw_short(x: Short, k: u64, mut v: ui.View<Msg>) {
         let n: u64 = 0
         for part in x.show.split(" ") {
             v.row_ix(n, ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(RAISED)), radius: 5.0 }) }) { mut v =>
-                v.text("k", part, words(mut v, 11.0, 0xC6C8CB, ui.FACE_MEDIUM))
+                v.text("k", part, words(mut v, 11.0, 0xC8C9C5, ui.FACE_MEDIUM))
             }
             n += 1
         }

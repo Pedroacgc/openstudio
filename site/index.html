@@ -12,13 +12,16 @@
 <meta property="og:url" content="https://openstudio.fronios.dev/">
 <meta property="og:image" content="https://openstudio.fronios.dev/img/compartir.jpg">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#ff6b57">
-<link rel="icon" href="img/icono.png">
+<meta name="theme-color" content="#2b2b28">
+<link rel="icon" href="icono.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="img/icono.png">
 <style>
+@font-face{font-family:"Inter Tight";font-weight:500;font-display:swap;src:url(fonts/inter-tight-500.woff2) format("woff2")}
 @font-face{font-family:Archivo;font-weight:400;font-display:swap;src:url(fonts/archivo-400.woff2) format("woff2")}
 @font-face{font-family:Archivo;font-weight:700;font-display:swap;src:url(fonts/archivo-700.woff2) format("woff2")}
 @font-face{font-family:Archivo;font-weight:800;font-display:swap;src:url(fonts/archivo-800.woff2) format("woff2")}
-:root{color-scheme:dark;--coral:#ff6b57;--ink:#140a09;--bg:#121315;--panel:#1b1d20;--line:#33363b;--text:#f3f1ee;--soft:#b9b7b3;--green:#48c78a}
+/* The colours of the logo and of the studio. */
+:root{color-scheme:dark;--red:#d8281b;--orange:#f2701c;--yellow:#f0dc1e;--cream:#ebe7d3;--plate:#f1ee9c;--ink:#1c1b12;--bg:#1b1c1a;--top:#2b2b28;--panel:#242522;--well:#131412;--line:#3b3d37;--text:#f2f3ee;--soft:#b9bdb5}
 *{box-sizing:border-box;min-width:0}
 html{scroll-behavior:smooth;scroll-padding-top:24px}
 body{margin:0;background:var(--bg);color:var(--text);font:17px/1.55 Archivo,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
@@ -35,36 +38,43 @@ h3{font-size:20px;font-weight:700;line-height:1.25}
 .lead{font-size:clamp(18px,1.7vw,21px);max-width:62ch}
 .soft{color:var(--soft)}
 
-.top{background:var(--coral);color:var(--ink);overflow:clip}
+.top{background:var(--top);overflow:clip}
 nav{display:flex;flex-wrap:wrap;align-items:center;gap:4px 26px;padding-block:18px}
 nav a{text-decoration:none;padding-block:10px}
 nav a:hover{text-decoration:underline}
-.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:21px;margin-right:auto}
-.brand svg{width:30px;height:30px}
+.brand{display:flex;align-items:center;gap:10px;font:500 23px/1 "Inter Tight",Archivo,sans-serif;letter-spacing:-.02em;color:#fff;margin-right:auto}
+.brand img{width:36px;height:36px}
 .hero{padding-top:clamp(32px,5vw,68px);display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px 56px;align-items:end}
 .hero h1{max-width:12ch}
 .go{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}
-.btn{display:inline-flex;align-items:center;min-height:50px;padding:0 22px;border-radius:10px;font-weight:700;text-decoration:none;background:var(--ink);color:#fff}
-.btn:hover{background:#3a1512}
+.btn{display:inline-flex;align-items:center;min-height:50px;padding:0 22px;border-radius:10px;font-weight:700;text-decoration:none;background:var(--orange);color:var(--ink)}
+.btn:hover{background:#ff8a3d}
 .btn.alt{background:none;color:inherit;box-shadow:inset 0 0 0 2px currentColor}
-.btn.alt:hover{background:#140a0918}
+.btn.alt:hover{background:#ffffff14}
+/* Sixteen keys with a lamp that walks over them, like the loading screen of the 3D studio. */
+.keys{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:clamp(3px,.6vw,9px);margin-top:clamp(36px,5vw,64px)}
+.keys i{height:clamp(44px,7.4vw,104px);border-radius:clamp(3px,.5vw,7px);position:relative;box-shadow:inset 0 -6px #0003,inset 0 1px #fff3}
+.keys i:nth-child(12n+1){background:#f2701c}.keys i:nth-child(12n+2){background:#46b9c4}.keys i:nth-child(12n+3){background:#f0dc1e}.keys i:nth-child(12n+4){background:#4d7dff}.keys i:nth-child(12n+5){background:#e58fa8}.keys i:nth-child(12n+6){background:#6fcf7c}.keys i:nth-child(12n+7){background:#b794ee}.keys i:nth-child(12n+8){background:#d8a24a}.keys i:nth-child(12n+9){background:#5fb8e0}.keys i:nth-child(12n+10){background:#ef5344}.keys i:nth-child(12n+11){background:#86d0b4}.keys i:nth-child(12n+12){background:#c6cf6a}
+.keys i::before,.keys i::after{content:"";position:absolute;top:16%;left:50%;width:clamp(5px,.8vw,11px);aspect-ratio:1;border-radius:50%;translate:-50% 0;background:#3a0603}
+.keys i::after{opacity:0;background:#fff0c8;box-shadow:0 0 12px 4px #ff4a2b;animation:lamp 2s calc(var(--k)*.125s) linear infinite}
+@keyframes lamp{0%,6%{opacity:1}11%,to{opacity:0}}
 .shot{margin-top:clamp(32px,4vw,56px);margin-bottom:-1px}
 .shot img{width:100%;border-radius:14px 14px 0 0;aspect-ratio:16/9;object-fit:cover;object-position:top}
-.note{background:#1b1d20;border-block:1px solid var(--line);padding-block:18px}
+.note{background:var(--panel);border-block:1px solid var(--line);padding-block:18px}
 
 .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:32px 72px}
 .stack>*+*{margin-top:18px}
 .feat{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px 48px;margin-top:48px;list-style:none}
 .feat p{color:var(--soft);margin-top:8px}
-.reel{background:#0a0b0c}
+.reel{background:var(--well)}
 .reel figure{position:relative}
 .reel img{width:100%;border-radius:14px}
 .reel .two{margin-top:36px;align-items:start}
 
-.code{background:var(--coral);color:var(--ink)}
+.code{background:var(--plate);color:var(--ink)}
 .bar{display:flex;height:76px;margin-top:44px;border-radius:10px;overflow:hidden;gap:3px}
-.bar i{background:var(--ink)}
-.bar i:nth-child(2){background:#8c1f22}.bar i:nth-child(3){background:#fff}.bar i:nth-child(4){background:#ffd2c8}
+.bar i{background:var(--red)}
+.bar i:nth-child(2){background:var(--orange)}.bar i:nth-child(3){background:#2f7f88}.bar i:nth-child(4){background:var(--ink)}
 .langs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px 32px;margin-top:22px}
 .langs dt{font-weight:700;font-size:19px;display:flex;align-items:center;gap:9px}
 .langs dt::before{content:"";width:14px;height:14px;border-radius:4px;background:var(--c);flex:none}
@@ -83,13 +93,14 @@ nav a:hover{text-decoration:underline}
 .commits a{text-decoration:none;font-weight:700;overflow-wrap:anywhere}
 .commits a:hover{text-decoration:underline}
 .commits span{display:block;color:var(--soft);font-size:15px}
-pre{margin:14px 0 0;padding:18px;border-radius:10px;background:#0a0b0c;overflow-x:auto;font:15px/1.7 ui-monospace,Menlo,Consolas,monospace}
+pre{margin:14px 0 0;padding:18px;border-radius:10px;background:var(--well);overflow-x:auto;font:15px/1.7 ui-monospace,Menlo,Consolas,monospace}
 .term{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:44px}
-button{font:700 16px Archivo,Arial,sans-serif;color:var(--text);background:#2b2e33;border:0;border-radius:8px;min-height:44px;padding:0 18px;cursor:pointer}
-button:hover{background:#3a3e44}
+button{font:700 16px Archivo,Arial,sans-serif;color:var(--text);background:#393a35;border:0;border-radius:8px;min-height:44px;padding:0 18px;cursor:pointer}
+button:hover{background:#4a4d45}
 
 .steps{counter-reset:s;list-style:none;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:32px;margin-top:44px}
-.steps li{border-top:3px solid var(--coral);padding-top:16px}
+.steps li{border-top:6px solid var(--red);padding-top:16px}
+.steps li:nth-child(2){border-color:var(--orange)}.steps li:nth-child(3){border-color:var(--yellow)}.steps li:nth-child(4){border-color:var(--cream)}
 .steps p{color:var(--soft);margin-top:8px}
 .need{list-style:none;margin-top:8px}
 .need li{padding-block:14px;border-bottom:1px solid var(--line)}
@@ -107,13 +118,13 @@ footer p{flex:1 1 420px}
  .shot{width:100%}
  .shot img{border-radius:0;aspect-ratio:4/3;object-position:left top}
 }
-@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.keys i::after{animation:none}}
 </style>
 </head>
 <body>
 <header class="top">
   <nav class="in" aria-label="Principal">
-    <a class="brand" href="#inicio"><svg viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="8" fill="#140a09"/><path d="M7 13v4M11 10v10M15 6v18M19 10v10M23 13v4" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>OpenStudio</a>
+    <a class="brand" href="#inicio"><img src="icono.svg" width="36" height="36" alt="">OpenStudio</a>
     <a href="#mision">Misión</a>
     <a href="#hace">Qué hace</a>
     <a href="#escrito">En qué está escrito</a>
@@ -130,6 +141,7 @@ footer p{flex:1 1 420px}
       </div>
     </div>
   </div>
+  <div class="in keys" aria-hidden="true"><i style="--k:0"></i><i style="--k:1"></i><i style="--k:2"></i><i style="--k:3"></i><i style="--k:4"></i><i style="--k:5"></i><i style="--k:6"></i><i style="--k:7"></i><i style="--k:8"></i><i style="--k:9"></i><i style="--k:10"></i><i style="--k:11"></i><i style="--k:12"></i><i style="--k:13"></i><i style="--k:14"></i><i style="--k:15"></i></div>
   <div class="in shot"><img src="img/ventana.webp" width="2000" height="1250" alt="Ventana de OpenStudio con ocho pistas de colores, sus ondas y el mezclador abajo"></div>
 </header>
 
@@ -171,10 +183,10 @@ footer p{flex:1 1 420px}
   </div>
   <div class="bar" aria-hidden="true"><i style="flex:17696"></i><i style="flex:2012"></i><i style="flex:695"></i><i style="flex:159"></i></div>
   <dl class="langs">
-    <div style="--c:#140a09"><dt>Blood</dt><dd><b>17,696</b>líneas: motor, efectos, ventana y pruebas</dd></div>
-    <div style="--c:#8c1f22"><dt>C y Objective-C</dt><dd><b>2,012</b>líneas: Core Audio, Audio Units y Metal</dd></div>
-    <div style="--c:#fff"><dt>Python</dt><dd><b>695</b>líneas: herramientas y prueba completa</dd></div>
-    <div style="--c:#ffd2c8"><dt>HTML</dt><dd><b>159</b>líneas: la página del celular</dd></div>
+    <div style="--c:var(--red)"><dt>Blood</dt><dd><b>17,696</b>líneas: motor, efectos, ventana y pruebas</dd></div>
+    <div style="--c:var(--orange)"><dt>C y Objective-C</dt><dd><b>2,012</b>líneas: Core Audio, Audio Units y Metal</dd></div>
+    <div style="--c:#2f7f88"><dt>Python</dt><dd><b>695</b>líneas: herramientas y prueba completa</dd></div>
+    <div style="--c:var(--ink)"><dt>HTML</dt><dd><b>159</b>líneas: la página del celular</dd></div>
   </dl>
   <p style="margin-top:28px">Conteo del 30 de diciembre de 2026. Blood está en una etapa muy temprana, así que el proyecto fija su versión, la 0.0.27.</p>
 </div></section>
@@ -221,7 +233,7 @@ open build/OpenStudio.app</pre>
   </ol>
   <div class="two" style="margin-top:64px">
     <div><h3 style="font-size:26px">Donde más ayuda hace falta</h3>
-      <div class="go"><a class="btn" style="background:var(--coral);color:var(--ink)" href="https://github.com/Pedroacgc/openstudio/blob/main/CONTRIBUTING.md">Leer la guía</a><a class="btn alt" href="https://github.com/Pedroacgc/openstudio/issues">Ver los issues</a></div></div>
+      <div class="go"><a class="btn" href="https://github.com/Pedroacgc/openstudio/blob/main/CONTRIBUTING.md">Leer la guía</a><a class="btn alt" href="https://github.com/Pedroacgc/openstudio/issues">Ver los issues</a></div></div>
     <ul class="need">
       <li>Probarlo con una interfaz, un micrófono y bocinas reales</li>
       <li>El audio en Windows: WASAPI y ASIO</li>

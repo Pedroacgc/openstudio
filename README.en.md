@@ -1,3 +1,5 @@
+<img src="site/icono.svg" width="88" alt="OpenStudio logo: four keys, red, orange, yellow and cream">
+
 # OpenStudio
 
 [Español](README.md) · [Website](https://openstudio.fronios.dev) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

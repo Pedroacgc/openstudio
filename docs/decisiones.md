@@ -41,9 +41,10 @@
 | 37 | Si un plugin falla, el canal sigue con el mismo sonido, a tiempo y sin pasar del nivel que dejaba el plugin | Ni silencio de golpe ni un golpe de volumen cuando falla un limitador | Cuando haya instrumentos: ellos pasan a silencio |
 | 38 | Exportar abre copias propias de los plugins y se detiene si una falla | Una mezcla mala no se guarda como buena | |
 | 39 | Los ajustes de un plugin se guardan en `plugins/` de la sesión y no entran en Deshacer | Son datos cerrados de cada fabricante | Cuando sus parámetros se vean en el estudio |
-| 40 | Las superficies son planas y neutras, y el color queda para lo que significa: grabar, silenciar, el nivel y cada pista | La versión con cajas y colores fuertes en todo cansaba la vista | Si llega una propuesta mejor |
+| 40 | Reemplazada por la 43 | | |
 | 41 | Los atajos salen de una sola tabla (`app/keys.blood`), con las teclas habituales de otros estudios | La ayuda nunca promete una tecla que no existe, y una prueba presiona cada una | Cuando se puedan cambiar a gusto |
 | 42 | Las máquinas en 3D se describen en Blood y las dibuja la tarjeta gráfica con un archivo por sistema (`scene.m` en macOS) | El procesador queda libre para el audio, y la escena sirve igual en otro sistema | Al llevar la ventana a Windows o Linux: falta su archivo. Mientras, ahí se ve la gráfica plana |
+| 43 | Las superficies siguen planas, ahora en carbón cálido. El amarillo claro marca lo que está encendido, el naranja la acción principal y cada pista tiene su color. El logo son cuatro teclas (`site/icono.svg`, `mark` en `app/parts.blood`) | El estudio debe sentirse como un lugar creativo, y es la misma identidad de su hermano web en 3D | Si los colores cansan la vista en sesiones largas |
 
 **Límite de la 20:** si el programa se cierra a la fuerza, la salida se queda con la frecuencia de la sesión.
 

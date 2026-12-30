@@ -41,6 +41,7 @@ pub struct Lobby {
     done: str = ""
     fresh: bool = false
     list: u64 = 0
+    beat: u64 = 0
 }
 
 /// Where new sessions go.
@@ -144,7 +145,7 @@ pub fn Lobby.settle(mut l: Lobby) {
 
 pub fn Lobby.act(mut l: Lobby, msg: Pick) {
     match msg {
-        .Tick => {}
+        .Tick => l.beat += 1
         .Name { text } => l.name = text.clone()
         .Create => {
             let taken: Vec<str> = [r.name.clone() for r in l.recents]
@@ -162,11 +163,11 @@ pub fn Lobby.act(mut l: Lobby, msg: Pick) {
 
 /// A line of a list with a mark on the chosen one.
 priv fn choice(mut v: ui.View<Pick>, ix: u64, i: Icon, label: str, note: str, on: bool, move msg: Pick) {
-    v.row_ix(ix, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(if on { rgb(0x303337) } else { ui.Color.clear() }), hover_bg: .Some(rgb(0x2A2E35)), border_w: 1.0, border: .Some(if on { rgb(0x4A505B) } else { ui.Color.clear() }) }) }) { mut v =>
+    v.row_ix(ix, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(if on { rgb(0x393A36) } else { ui.Color.clear() }), hover_bg: .Some(rgb(0x363733)), border_w: 1.0, border: .Some(if on { rgb(0x535450) } else { ui.Color.clear() }) }) }) { mut v =>
         v.on_click(move msg)
         v.describe_label("$label${if on { ", elegido" } else { "" }}")
         icon(mut v, "i", i, 17.0, 18.0, 32.0, rgb(if on { INK } else { DIM }))
-        v.text_box("t", label, .Fill, .Fixed { pt: 16.0 }, words(mut v, 12.5, if on { INK } else { 0xC3C7CE }, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }))
+        v.text_box("t", label, .Fill, .Fixed { pt: 16.0 }, words(mut v, 12.5, if on { INK } else { 0xC8C9C5 }, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }))
         if note != "" { v.text("n", note, words(mut v, 11.0, DIM, ui.FACE_REGULAR)) }
         if on { icon(mut v, "c", .Check, 16.0, 16.0, 32.0, rgb(GREEN)) }
     }
@@ -174,20 +175,23 @@ priv fn choice(mut v: ui.View<Pick>, ix: u64, i: Icon, label: str, note: str, on
 
 priv fn titled(mut v: ui.View<Pick>, key: str, text: str) { v.text(key, text, words(mut v, 11.5, DIM, ui.FACE_SEMIBOLD)) }
 
-priv fn mark(mut v: ui.View<Pick>, size: f32) {
-    // The program's own drawing: a waveform that is also a drop.
-    v.stack("mark", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: v.style(ui.Style { radius: size * 0.24, gradient: .Some(ui.Gradient { from: rgb(0xFF6A5C), to: rgb(0xB3182E), vertical: true }) }) }) { mut v =>
-        for k in 0..8u64 {
-            let hs: [f32; 8] = [0.12f32, 0.29, 0.50, 0.34, 0.64, 0.42, 0.24, 0.14]
-            let h = hs[k] * size
-            let w = size * 0.058
-            let _ = v.paint_rect(block(size * (0.121 + 0.1 * k.to_f32()), (size - h) / 2.0, w, h, rgb(0xFFF4EE), w / 2.0))
+/// Sixteen keys in the colours of the tracks, with a lamp that walks over them, one key per tick.
+priv fn steps(mut v: ui.View<Pick>, w: f32, beat: u64) {
+    v.stack("steps", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 54.0 } }) { mut v =>
+        let each = w / 16.0
+        for k in 0..16u64 {
+            let x = each * k.to_f32() + 2.0
+            let _ = v.paint_rect(block(x, 0.0, each - 4.0, 54.0, rgb(TINTS[k % TINTS.len()]), 4.0))
+            let _ = v.paint_rect(block(x, 49.0, each - 4.0, 5.0, rgb(0x000000).with_alpha(0.22), 4.0))
+            let on = beat % 16 == k
+            if on { let _ = v.paint_rect(block(x + each / 2.0 - 8.0, 6.0, 12.0, 12.0, rgb(0xFF5A3C).with_alpha(0.6), 6.0)) }
+            let _ = v.paint_rect(block(x + each / 2.0 - 5.0, 9.0, 6.0, 6.0, rgb(if on { 0xFFF0C8 } else { 0x3A0603 }), 3.0))
         }
     }
 }
 
 priv fn draw_recent(r: Recent, ix: u64, wide: bool, mut v: ui.View<Pick>) {
-    v.row_ix(ix, ui.Box { h: .Fixed { pt: 74.0 }, align: .Center, gap: 14.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(rgb(DECK)), hover_bg: .Some(rgb(0x202224)), pressed_bg: .Some(rgb(0x1F2123)), border_w: 1.0, border: .Some(rgb(LINE)) }) }) { mut v =>
+    v.row_ix(ix, ui.Box { h: .Fixed { pt: 74.0 }, align: .Center, gap: 14.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(rgb(DECK)), hover_bg: .Some(rgb(0x2B2C28)), pressed_bg: .Some(rgb(0x2A2B27)), border_w: 1.0, border: .Some(rgb(LINE)) }) }) { mut v =>
         v.on_click(.Open { dir: r.dir.clone() })
         v.describe_label("Abrir ${r.name}")
         v.stack("pic", ui.Box { w: .Fixed { pt: if wide { 116.0 } else { 70.0 } }, h: .Fixed { pt: 50.0 }, style: v.style(ui.Style { radius: 6.0, bg: .Some(rgb(WELL)), clip_children: true }) }) { mut v =>
@@ -201,7 +205,7 @@ priv fn draw_recent(r: Recent, ix: u64, wide: bool, mut v: ui.View<Pick>) {
             v.text_box("name", r.name, .Fill, .Fixed { pt: 19.0 }, words(mut v, 14.5, INK, ui.FACE_SEMIBOLD))
             v.text_box("line", r.line, .Fill, .Fixed { pt: 15.0 }, words(mut v, 11.5, DIM, ui.FACE_REGULAR))
         }
-        icon(mut v, "go", .Right, 18.0, 18.0, 40.0, rgb(0x7A7E83))
+        icon(mut v, "go", .Right, 18.0, 18.0, 40.0, rgb(0x7E7F7B))
     }
 }
 
@@ -210,7 +214,7 @@ priv fn draw_new(l: Lobby, wide: f32, mut v: ui.View<Pick>) {
     v.row("new", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         v.field("name", "Nombre de la sesión", l.name, ui.FieldSpec { w: .Fixed { pt: wide - 78.0 }, h: .Fixed { pt: 36.0 }, style: field_style(mut v) }, { move s => Pick.Name { text: s } })
         v.on_key(.Enter, ui.Mods {}, .Create)
-        knob(mut v, "make", "Crear", "Crear la sesión y abrirla", true, GREEN, 70.0, 36.0, .Create)
+        knob(mut v, "make", "Crear", "Crear la sesión y abrirla", true, BRAND, 70.0, 36.0, .Create)
     }
 }
 
@@ -272,7 +276,7 @@ pub fn draw_lobby(l: Lobby, mut v: ui.View<Pick>) {
     let side: f32 = if thin { v.vp().w } else { 348.0 }
     v.row("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BG)), color: .Some(rgb(INK)) }) }) { mut v =>
         if !thin {
-            v.col("left", ui.Box { w: .Fixed { pt: v.vp().w - side }, h: .Fill, gap: 18.0, pad: ui.Insets { left: 28.0, top: 26.0, right: 22.0, bottom: 0.0 } }) { mut v =>
+            v.col("left", ui.Box { w: .Fixed { pt: v.vp().w - side }, h: .Fill, gap: 18.0, pad: ui.Insets { left: 28.0, top: 26.0 + LIGHTS_H, right: 22.0, bottom: 0.0 } }) { mut v =>
                 v.row("brand", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
                     mark(mut v, 46.0)
                     v.col("t", ui.Box { gap: 2.0 }) { mut v =>
@@ -284,15 +288,15 @@ pub fn draw_lobby(l: Lobby, mut v: ui.View<Pick>) {
                 v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 20.0 } }) { mut v =>
                     for i in 0..l.recents.len() { draw_recent(l.recents[i], i, v.vp().w > 860.0, mut v) }
                     if l.recents.len() == 0 {
-                        v.col("none", ui.Box { w: .Fill, h: .Fixed { pt: 180.0 }, align: .Center, justify: .Center, gap: 10.0, style: v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(rgb(LINE)) }) }) { mut v =>
-                            icon(mut v, "i", .Folder, 30.0, 34.0, 34.0, rgb(0x5C6066))
+                        v.col("none", ui.Box { w: .Fill, h: .Fixed { pt: 200.0 }, align: .Center, justify: .Center, gap: 20.0, style: v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(rgb(LINE)) }) }) { mut v =>
+                            steps(mut v, std.f32.min(480.0, v.vp().w - side - 90.0), l.beat)
                             v.text("t", "Aquí van a salir tus sesiones", words(mut v, 12.5, DIM, ui.FACE_REGULAR))
                         }
                     }
                 }
             }
         }
-        v.scroll("side", ui.Box { w: .Fixed { pt: side }, h: .Fill, gap: 10.0, pad: ui.Insets.xy(20.0, 26.0), style: panel(mut v, DECK) }) { mut v =>
+        v.scroll("side", ui.Box { w: .Fixed { pt: side }, h: .Fill, gap: 10.0, pad: ui.Insets { left: 20.0, top: if thin { 26.0 + LIGHTS_H } else { 26.0 }, right: 20.0, bottom: 26.0 }, style: panel(mut v, DECK) }) { mut v =>
             if thin {
                 v.row("brand", ui.Box { align: .Center, gap: 12.0 }) { mut v => mark(mut v, 38.0); v.text("n", "OpenStudio", words(mut v, 19.0, INK, ui.FACE_BOLD)) }
                 complain(l, mut v)

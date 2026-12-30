@@ -235,7 +235,7 @@ priv fn icon_fx(kind: str) -> Icon {
         "util" => .Inspect, "au" => .Chip, _ => .Hush
     }
 }
-priv fn fx_hue(kind: str) -> u32 { match bdaw.fx_family(kind) { "Tono" => 0x5F9FE0, "Dinámica" => 0xD9AC55, "Color" => 0xE27D66, "Espacio" => 0xA184DB, "Plugins" => 0xD87AA3, _ => 0x4DB8A4 } }
+priv fn fx_hue(kind: str) -> u32 { match bdaw.fx_family(kind) { "Tono" => 0x5FB8E0, "Dinámica" => 0xD8A24A, "Color" => 0xF2701C, "Espacio" => 0xB794EE, "Plugins" => 0xE58FA8, _ => 0x46B9C4 } }
 
 /// Every effect, by family, with one line on what it is for.
 priv fn draw_browser(d: Desk, keys: Vec<Short>, strip: u64, mut v: ui.View<Msg>) {
@@ -273,7 +273,7 @@ priv fn draw_browser(d: Desk, keys: Vec<Short>, strip: u64, mut v: ui.View<Msg>)
                     for r in 0..(kinds.len() + cols - 1) / cols { v.row_ix(r, ui.Box { gap: 8.0 }) { mut v =>
                         for q in r * cols..std.num.min(kinds.len(), (r + 1) * cols) {
                             let k = kinds[q].clone()
-                            v.row_ix(q, ui.Box { w: .Fixed { pt: cell }, h: .Fixed { pt: 54.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0x202225)), hover_bg: .Some(rgb(0x303337)) }) }) { mut v =>
+                            v.row_ix(q, ui.Box { w: .Fixed { pt: cell }, h: .Fixed { pt: 54.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0x2B2C28)), hover_bg: .Some(rgb(0x393A36)) }) }) { mut v =>
                                 v.on_click(.NewFx { strip, kind: k.clone() })
                                 v.describe_label("Agregar ${bdaw.fx_name(k)}: ${bdaw.fx_about(k)}")
                                 tile(mut v, icon_fx(k), fx_hue(k), 36.0)
@@ -298,7 +298,7 @@ priv fn draw_catalog(d: Desk, strip: u64, cols: u64, cell: f32, mut v: ui.View<M
         for r in 0..(d.catalog.len() + cols - 1) / cols { v.row_ix(r, ui.Box { gap: 8.0 }) { mut v =>
             for q in r * cols..std.num.min(d.catalog.len(), (r + 1) * cols) {
                 let p = d.catalog[q].clone()
-                v.row_ix(q, ui.Box { w: .Fixed { pt: cell }, h: .Fixed { pt: 42.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0x202225)), hover_bg: .Some(rgb(0x303337)) }) }) { mut v =>
+                v.row_ix(q, ui.Box { w: .Fixed { pt: cell }, h: .Fixed { pt: 42.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0x2B2C28)), hover_bg: .Some(rgb(0x393A36)) }) }) { mut v =>
                     v.on_click(.NewFx { strip, kind: p.id.clone() })
                     v.describe_label("Agregar ${p.name}, de ${p.maker}")
                     icon(mut v, "i", .Chip, 18.0, 22.0, 26.0, rgb(fx_hue("au")))
@@ -316,7 +316,7 @@ priv fn draw_catalog(d: Desk, strip: u64, cols: u64, cell: f32, mut v: ui.View<M
 priv fn draw_plug_bar(d: Desk, f: bdaw.Fx, w: f32, mut v: ui.View<Msg>) {
     let at = d.plugs.find_index { p => p.0 == f.id }
     let (st, says, late) = if at is .Some(q) { (d.plugs[q].1, d.plugs[q].2.clone(), d.plugs[q].3) } else { (PLUG_LOADING, "Abriendo", 0u64) }
-    let hue = if st == PLUG_READY { 0x45C486 } else if st == PLUG_LOADING { 0xD9AC55 } else { 0xF0605A }
+    let hue = if st == PLUG_READY { 0x7FD08A } else if st == PLUG_LOADING { 0xD8A24A } else { 0xFF6A45 }
     let ms = std.f64.round(late.to_f64() * 10000.0 / d.s.rate.to_f64()) / 10.0
     let narrow = w < 560.0
     v.row("plug", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
@@ -335,7 +335,7 @@ priv fn shade(d: Desk, keys: Vec<Short>, mut v: ui.View<Msg>, key: str, w: f32, 
         v.on_click(.Shut)
         v.decorative()
         v.col("mid", ui.Box { w: .Fixed { pt: v.vp().w }, h: .Hug, align: .Center, pad: ui.Insets { left: 0.0, top: std.f32.max(6.0, (v.vp().h - h) * 0.6), right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.col("card", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, bg: .Some(rgb(0x191A1C)), radius: 13.0, border_w: 1.0, border: .Some(rgb(0x3D4045)), shadow_blur: 44.0, shadow_dy: 18.0, shadow_alpha: 0.65 }) }) { mut v => inside(mut v) }
+            v.col("card", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, bg: .Some(rgb(0x242521)), radius: 13.0, border_w: 1.0, border: .Some(rgb(0x454642)), shadow_blur: 44.0, shadow_dy: 18.0, shadow_alpha: 0.65 }) }) { mut v => inside(mut v) }
         }
     }
 }
@@ -399,7 +399,7 @@ priv fn draw_param(d: Desk, i: u64, f: bdaw.Fx, p: bdaw.Param, k: u64, tint: u32
             v.spacer("s", .Hug, .Fixed { pt: 7.0 })
             v.stack("on", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 24.0 } }) { mut v =>
                 let on = x > 0.5
-                let _ = v.paint_rect(block(1.0, 3.0, 32.0, 18.0, rgb(if on { tint } else { 0x3B3E43 }), 9.0))
+                let _ = v.paint_rect(block(1.0, 3.0, 32.0, 18.0, rgb(if on { tint } else { 0x434440 }), 9.0))
                 let _ = v.paint_rect(block(if on { 17.0 } else { 3.0 }, 5.0, 14.0, 14.0, rgb(0xF6F7F8), 7.0))
                 v.on_click(.SetFx { id, param: p.key.clone(), value: 1.0 - x })
                 v.describe_label("${p.label}: ${if on { "sí" } else { "no" }}")
@@ -458,8 +458,8 @@ priv fn draw_plugin(d: Desk, keys: Vec<Short>, i: u64, k: u64, mut v: ui.View<Ms
             for r in 0..rows.len() { v.row_ix(r, ui.Box { gap: 8.0 }) { mut v =>
                 for q in 0..rows[r].len() {
                     let g = rows[r][q]
-                    v.col_ix(q, ui.Box { w: .Fixed { pt: g.w }, h: .Fixed { pt: 100.0 }, gap: 6.0, pad: ui.Insets { left: 9.0, top: 7.0, right: 5.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0x202225)) }) }) { mut v =>
-                        v.text_box("t", if g.more { "" } else { g.name.clone() }, .Fill, .Fixed { pt: 13.0 }, words(mut v, 10.5, if g.name.starts_with("Banda ") { tint } else { 0x7F8388 }, ui.FACE_SEMIBOLD))
+                    v.col_ix(q, ui.Box { w: .Fixed { pt: g.w }, h: .Fixed { pt: 100.0 }, gap: 6.0, pad: ui.Insets { left: 9.0, top: 7.0, right: 5.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0x2B2C28)) }) }) { mut v =>
+                        v.text_box("t", if g.more { "" } else { g.name.clone() }, .Fill, .Fixed { pt: 13.0 }, words(mut v, 10.5, if g.name.starts_with("Banda ") { tint } else { 0x838480 }, ui.FACE_SEMIBOLD))
                         v.row("c", ui.Box { gap: 4.0 }) { mut v => for x in g.at { draw_param(d, i, f, ps[x], x, tint, mut v) } }
                     }
                 }
@@ -514,8 +514,8 @@ priv fn draw_picture(d: Desk, i: u64, f: bdaw.Fx, w: f32, h: f32, tint: u32, mut
     let square = f.kind == "comp" || f.kind == "gate" || f.kind == "image" || f.kind == "util"
     let side = if square && w > 560.0 { std.f32.min(h, 230.0) } else { 0.0 }
     let gw = if side > 0.0 { w - side - 8.0 } else { w }
-    let ink = rgb(if f.on { tint } else { 0x55585D })
-    v.stack("pic", ui.Box { w: .Fixed { pt: gw }, h: .Fixed { pt: h }, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(0x0B0C0D), to: rgb(0x111214), vertical: true }), radius: 9.0, border_w: 1.0, border: .Some(rgb(LINE)), clip_children: true }) }) { mut v =>
+    let ink = rgb(if f.on { tint } else { 0x595A56 })
+    v.stack("pic", ui.Box { w: .Fixed { pt: gw }, h: .Fixed { pt: h }, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(0x181915), to: rgb(0x1D1E1A), vertical: true }), radius: 9.0, border_w: 1.0, border: .Some(rgb(LINE)), clip_children: true }) }) { mut v =>
         match f.kind {
             "comp" | "limit" | "deess" | "gate" => draw_trail(d, f, gw, h, ink, mut v)
             "delay" => draw_echoes(d, f, gw, h, ink, mut v)
@@ -540,7 +540,7 @@ priv fn draw_picture(d: Desk, i: u64, f: bdaw.Fx, w: f32, h: f32, tint: u32, mut
     }
     if side > 0.0 {
         v.spacer("gap", .Fixed { pt: 8.0 }, .Hug)
-        v.stack("side", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(rgb(0x0B0C0D)), radius: 9.0, border_w: 1.0, border: .Some(rgb(LINE)), clip_children: true }) }) { mut v =>
+        v.stack("side", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(rgb(0x181915)), radius: 9.0, border_w: 1.0, border: .Some(rgb(LINE)), clip_children: true }) }) { mut v =>
             if f.kind == "comp" || f.kind == "gate" { draw_transfer(d, f, side, h, ink, mut v) } else { draw_width(d, side, h, ink, mut v) }
         }
     }
@@ -554,8 +554,8 @@ priv fn draw_handle(d: Desk, f: bdaw.Fx, q: Handle, w: f32, h: f32, held: bool, 
     let x = at_hz(std.f64.max(20.0, q.hz)) * w
     let y = std.f32.max(8.0, std.f32.min(h - 8.0, q.y * h))
     if q.form == 1 {
-        let _ = v.paint_rect(block(x - 0.75, 0.0, 1.5, h, rgb(if held { INK } else { 0x7F8388 }), 0.0))
-        let _ = v.paint_rect(block(x - 4.0, h - 22.0, 8.0, 14.0, rgb(if held { INK } else { 0x9A9EA3 }), 3.0))
+        let _ = v.paint_rect(block(x - 0.75, 0.0, 1.5, h, rgb(if held { INK } else { 0x838480 }), 0.0))
+        let _ = v.paint_rect(block(x - 4.0, h - 22.0, 8.0, 14.0, rgb(if held { INK } else { 0x9E9F9B }), 3.0))
         if q.label != "" { note(mut v, q.label, x + 5.0, 6.0, 60.0, DIM) }
         return
     }
@@ -581,7 +581,7 @@ priv fn draw_handle(d: Desk, f: bdaw.Fx, q: Handle, w: f32, h: f32, held: bool, 
     }
     let r: f32 = if mine { 10.0 } else { 8.0 }
     if mine { let _ = v.paint_rect(block(x - r - 3.0, y - r - 3.0, 2.0 * r + 6.0, 2.0 * r + 6.0, rgb(hue).with_alpha(0.28), r + 3.0)) }
-    let _ = v.paint_rect(block(x - r, y - r, 2.0 * r, 2.0 * r, rgb(if f.on { hue } else { 0x55585D }), r))
+    let _ = v.paint_rect(block(x - r, y - r, 2.0 * r, 2.0 * r, rgb(if f.on { hue } else { 0x595A56 }), r))
     let _ = v.paint_text(q.label, ui.PaintText { at: ui.Rect { x: x - 12.0, y: y - 6.5, w: 24.0, h: 13.0 }, color: rgb(0x14110B), font: face_mid(10.0, ui.FACE_SEMIBOLD) })
 }
 
@@ -591,15 +591,15 @@ priv fn spec_y(db: f32, h: f32) -> f32 { h * ui.clamp01((-10.0 - db) / 90.0) }
 priv fn draw_spectrum(d: Desk, f: bdaw.Fx, w: f32, h: f32, tint: u32, ink: ui.Color, mut v: ui.View<Msg>) {
     for hz in [30.0f64, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0] {
         let x = at_hz(hz) * w
-        let _ = v.paint_rect(block(x, 0.0, 1.0, h, rgb(0x1C1E20), 0.0))
-        note(mut v, if hz >= 1000.0 { "${(hz / 1000.0).to_u64()}k" } else { "${hz.to_u64()}" }, x + 3.0, h - 14.0, 26.0, 0x6E7277)
+        let _ = v.paint_rect(block(x, 0.0, 1.0, h, rgb(0x272824), 0.0))
+        note(mut v, if hz >= 1000.0 { "${(hz / 1000.0).to_u64()}k" } else { "${hz.to_u64()}" }, x + 3.0, h - 14.0, 26.0, 0x72736F)
     }
     let top = if f.kind == "eq" { eq_view(f).to_f32() } else if f.kind == "filter" { 24.0 } else { 12.0f32 }
     for k in 1..6u64 {
         let y = h * k.to_f32() / 6.0
         let db = top - 2.0 * top * k.to_f32() / 6.0
-        let _ = v.paint_rect(block(0.0, y, w, 1.0, rgb(if k == 3 { 0x33363A } else { 0x1C1E20 }), 0.0))
-        note(mut v, "${if db > 0.1 { "+" } else { "" }}${std.f32.round(db).to_i64()}", w - 24.0, y - 13.0, 22.0, 0x6E7277)
+        let _ = v.paint_rect(block(0.0, y, w, 1.0, rgb(if k == 3 { 0x3C3D39 } else { 0x272824 }), 0.0))
+        note(mut v, "${if db > 0.1 { "+" } else { "" }}${std.f32.round(db).to_i64()}", w - 24.0, y - 13.0, 22.0, 0x72736F)
     }
     if d.lens.pre.len() == SPEC {
         let cw = w / SPEC.to_f32()
@@ -633,7 +633,7 @@ priv fn draw_spectrum(d: Desk, f: bdaw.Fx, w: f32, h: f32, tint: u32, ink: ui.Co
         from = to
     }
     if d.lens.pre.len() == SPEC {
-        trace(mut v, "pre", d.lens.pre, w, h, rgb(0x9A9EA3).with_alpha(0.55), 1.0)
+        trace(mut v, "pre", d.lens.pre, w, h, rgb(0x9E9F9B).with_alpha(0.55), 1.0)
         trace(mut v, "post", d.lens.post, w, h, rgb(tint).with_alpha(0.75), 1.3)
     }
     match f.kind {
@@ -643,7 +643,7 @@ priv fn draw_spectrum(d: Desk, f: bdaw.Fx, w: f32, h: f32, tint: u32, ink: ui.Co
                     let was = ui.canvas.Pt.new(0.0, 0.0)
                     for q in 0..d.lens.curve.len() {
                         let p = ui.canvas.Pt.new(q.to_f32() / SPEC.to_f32() * w, std.f32.max(-4.0, std.f32.min(h + 4.0, h * (0.5 - d.lens.curve[q] / (2.0 * top)))))
-                        if q > 0 && !((was.y < 0.0 && p.y < 0.0) || (was.y > h && p.y > h)) { c.line(was, p, ui.canvas.StrokeStyle { width: 2.4, ink: rgb(if f.on { INK } else { 0x7F8388 }), caps: ui.CAP_ROUND }) }
+                        if q > 0 && !((was.y < 0.0 && p.y < 0.0) || (was.y > h && p.y > h)) { c.line(was, p, ui.canvas.StrokeStyle { width: 2.4, ink: rgb(if f.on { INK } else { 0x838480 }), caps: ui.CAP_ROUND }) }
                         was = p
                     }
                 })
@@ -663,7 +663,7 @@ priv fn draw_spectrum(d: Desk, f: bdaw.Fx, w: f32, h: f32, tint: u32, ink: ui.Co
                 for q in 0..121u64 {
                     let db = bdaw.eq_db(d.s.rate, g, std.f64.min(d.s.rate.to_f64() * 0.49, hz_at(q.to_f32() / 120.0))).to_f32()
                     let p = ui.canvas.Pt.new(q.to_f32() / 120.0 * w, std.f32.max(-4.0, std.f32.min(h + 4.0, h * (0.5 - db / 48.0))))
-                    if q > 0 { c.line(was, p, ui.canvas.StrokeStyle { width: 2.4, ink: rgb(if f.on { INK } else { 0x7F8388 }), caps: ui.CAP_ROUND }) }
+                    if q > 0 { c.line(was, p, ui.canvas.StrokeStyle { width: 2.4, ink: rgb(if f.on { INK } else { 0x838480 }), caps: ui.CAP_ROUND }) }
                     was = p
                 }
             })
@@ -675,7 +675,7 @@ priv fn draw_spectrum(d: Desk, f: bdaw.Fx, w: f32, h: f32, tint: u32, ink: ui.Co
                 for q in 0..32u64 {
                     let db = std.f32.max(-13.0, std.f32.min(13.0, d.lens.shown[8 + q]))
                     let p = ui.canvas.Pt.new(at_hz(bdaw.band32(q).to_f64()) * w, h * (0.5 - db / 24.0))
-                    if q > 0 { c.line(was, p, ui.canvas.StrokeStyle { width: 2.6, ink: rgb(if f.on { INK } else { 0x7F8388 }), caps: ui.CAP_ROUND }) }
+                    if q > 0 { c.line(was, p, ui.canvas.StrokeStyle { width: 2.6, ink: rgb(if f.on { INK } else { 0x838480 }), caps: ui.CAP_ROUND }) }
                     was = p
                 }
             })
@@ -699,14 +699,14 @@ priv fn trace(mut v: ui.View<Msg>, key: str, ys: Vec<f32>, w: f32, h: f32, ink: 
 /// The last seconds: how loud it came, how loud it left and how much was held back.
 priv fn draw_trail(d: Desk, f: bdaw.Fx, w: f32, h: f32, ink: ui.Color, mut v: ui.View<Msg>) {
     let lo: f64 = if f.kind == "gate" { -80.0 } else { -60.0 }
-    for k in 1..6u64 { let db = lo * k.to_f64() / 6.0; let y = place(db, lo, 0.0) * h; let _ = v.paint_rect(block(0.0, y, w, 1.0, rgb(0x1C1E20), 0.0)); note(mut v, "${std.f64.round(db).to_i64()}", w - 24.0, y - 13.0, 22.0, 0x6E7277) }
+    for k in 1..6u64 { let db = lo * k.to_f64() / 6.0; let y = place(db, lo, 0.0) * h; let _ = v.paint_rect(block(0.0, y, w, 1.0, rgb(0x272824), 0.0)); note(mut v, "${std.f64.round(db).to_i64()}", w - 24.0, y - 13.0, 22.0, 0x72736F) }
     let n = d.lens.trail.len()
     let cw = w / 200.0
     for i in 0..n {
         let x = w - (n - i).to_f32() * cw
         let t = d.lens.trail[i]
         let (a, b) = (place(bdaw.gain_to_db(t.0.to_f64()), lo, 0.0) * h, place(bdaw.gain_to_db(t.1.to_f64()), lo, 0.0) * h)
-        let _ = v.paint_rect(block(x, a, cw, h - a, rgb(0x9A9EA3).with_alpha(0.06), 0.0))
+        let _ = v.paint_rect(block(x, a, cw, h - a, rgb(0x9E9F9B).with_alpha(0.06), 0.0))
         let _ = v.paint_rect(block(x, b, cw, h - b, ink.with_alpha(0.06), 0.0))
         let down = std.f32.min(1.0, t.2.abs() / 24.0) * h * 0.6
         if down > 0.5 { let _ = v.paint_rect(block(x, 0.0, cw, down, rgb(RED).with_alpha(0.12), 0.0)) }
@@ -730,10 +730,10 @@ priv fn draw_transfer(d: Desk, f: bdaw.Fx, w: f32, h: f32, ink: ui.Color, mut v:
         let y = place(bdaw.gain_to_db(t.1.to_f64()), lo, 0.0) * h
         let _ = v.paint_rect(block(x - 4.0, y - 4.0, 8.0, 8.0, rgb(INK), 4.0))
     }
-    note(mut v, "Entra", w - 34.0, h - 15.0, 34.0, 0x6E7277)
-    note(mut v, "Sale", 6.0, 6.0, 34.0, 0x6E7277)
+    note(mut v, "Entra", w - 34.0, h - 15.0, 34.0, 0x72736F)
+    note(mut v, "Sale", 6.0, 6.0, 34.0, 0x72736F)
     v.canvas_static("c", ui.Size.new(w, h), { mut c =>
-        c.line(ui.canvas.Pt.new(0.0, h), ui.canvas.Pt.new(w, 0.0), ui.canvas.StrokeStyle { width: 1.0, ink: rgb(0x33363A) })
+        c.line(ui.canvas.Pt.new(0.0, h), ui.canvas.Pt.new(w, 0.0), ui.canvas.StrokeStyle { width: 1.0, ink: rgb(0x3C3D39) })
         let was = ui.canvas.Pt.new(0.0, h)
         for q in 0..61u64 {
             let x = lo * (1.0 - q.to_f64() / 60.0)
@@ -760,13 +760,13 @@ priv fn draw_width(d: Desk, w: f32, h: f32, ink: ui.Color, mut v: ui.View<Msg>) 
         let _ = v.paint_rect(block(x - 1.2, y - 1.2, 2.4, 2.4, ink.with_alpha(0.75), 1.2))
     }
     let same = if ll * rr > 0.0 { lr / std.f32.sqrt(ll * rr) } else { 1.0 }
-    let _ = v.paint_rect(block(12.0, h - 16.0, w - 24.0, 5.0, rgb(0x26282B), 2.5))
+    let _ = v.paint_rect(block(12.0, h - 16.0, w - 24.0, 5.0, rgb(0x30312D), 2.5))
     let x = 12.0 + (w - 24.0) * (same + 1.0) / 2.0
     let _ = v.paint_rect(block(x - 3.0, h - 19.0, 6.0, 11.0, rgb(if same < 0.0 { RED } else { GREEN }), 3.0))
-    note(mut v, "L", 6.0, 5.0, 12.0, 0x6E7277)
-    note(mut v, "R", w - 14.0, 5.0, 12.0, 0x6E7277)
+    note(mut v, "L", 6.0, 5.0, 12.0, 0x72736F)
+    note(mut v, "R", w - 14.0, 5.0, 12.0, 0x72736F)
     v.canvas_static("c", ui.Size.new(w, h), { mut c =>
-        let st = ui.canvas.StrokeStyle { width: 1.0, ink: rgb(0x33363A) }
+        let st = ui.canvas.StrokeStyle { width: 1.0, ink: rgb(0x3C3D39) }
         c.line(ui.canvas.Pt.new(cx - r * 0.707, cy - r * 0.707), ui.canvas.Pt.new(cx + r * 0.707, cy + r * 0.707), st)
         c.line(ui.canvas.Pt.new(cx + r * 0.707, cy - r * 0.707), ui.canvas.Pt.new(cx - r * 0.707, cy + r * 0.707), st)
         c.arc(ui.canvas.Pt.new(cx, cy), r, 0.0, std.f32.TAU, st)
@@ -778,8 +778,8 @@ priv fn draw_echoes(d: Desk, f: bdaw.Fx, w: f32, h: f32, ink: ui.Color, mut v: u
     let beat = 60000.0 / d.s.mix.bpm
     let ms = match f.at("sync").to_u64() { 0 => f.at("time"), 1 => beat * 4.0, 2 => beat * 2.0, 3 => beat, 4 => beat / 2.0, 5 => beat / 4.0, 6 => beat * 1.5, 7 => beat * 0.75, 8 => beat * 2.0 / 3.0, _ => beat / 3.0 }
     let span = 4000.0f64
-    let _ = v.paint_rect(block(0.0, h / 2.0, w, 1.0, rgb(0x33363A), 0.0))
-    for s in 1..4u64 { let x = w * s.to_f32() / 4.0; let _ = v.paint_rect(block(x, 0.0, 1.0, h, rgb(0x1C1E20), 0.0)); note(mut v, "$s s", x + 4.0, h - 15.0, 30.0, 0x6E7277) }
+    let _ = v.paint_rect(block(0.0, h / 2.0, w, 1.0, rgb(0x3C3D39), 0.0))
+    for s in 1..4u64 { let x = w * s.to_f32() / 4.0; let _ = v.paint_rect(block(x, 0.0, 1.0, h, rgb(0x272824), 0.0)); note(mut v, "$s s", x + 4.0, h - 15.0, 30.0, 0x72736F) }
     let skew = f.at("skew")
     let bounce = f.at("bounce").to_u64()
     let feed = f.at("feed")
@@ -802,7 +802,7 @@ priv fn draw_echoes(d: Desk, f: bdaw.Fx, w: f32, h: f32, ink: ui.Color, mut v: u
 }
 
 priv fn draw_swing(f: bdaw.Fx, w: f32, h: f32, ink: ui.Color, mut v: ui.View<Msg>) {
-    let _ = v.paint_rect(block(0.0, h / 2.0, w, 1.0, rgb(0x33363A), 0.0))
+    let _ = v.paint_rect(block(0.0, h / 2.0, w, 1.0, rgb(0x3C3D39), 0.0))
     let deep = f.at("depth").to_f32()
     let turn = f.at("spread").to_f32() / 360.0
     note(mut v, "Color: izquierda. Claro: derecha", 8.0, 6.0, 200.0, DIM)
@@ -827,8 +827,8 @@ priv fn draw_decay(f: bdaw.Fx, w: f32, h: f32, ink: ui.Color, mut v: ui.View<Msg
         let tall = h * 0.86 * std.f32.max(0.0, 1.0 - t / std.f32.max(0.1, secs))
         let _ = v.paint_rect(block(q.to_f32() * w / 90.0 + 1.0, h - tall, w / 90.0 - 2.0, tall, ink.with_alpha(0.16), 1.0))
     }
-    for hz in [100.0f64, 1000.0, 10000.0] { let x = at_hz(hz) * w; let _ = v.paint_rect(block(x, 0.0, 1.0, h, rgb(0x1C1E20), 0.0)); note(mut v, if hz >= 1000.0 { "${(hz / 1000.0).to_u64()}k" } else { "100" }, x + 3.0, h - 14.0, 26.0, 0x6E7277) }
-    let _ = v.paint_rect(block(0.0, h / 2.0, w, 1.0, rgb(0x33363A), 0.0))
+    for hz in [100.0f64, 1000.0, 10000.0] { let x = at_hz(hz) * w; let _ = v.paint_rect(block(x, 0.0, 1.0, h, rgb(0x272824), 0.0)); note(mut v, if hz >= 1000.0 { "${(hz / 1000.0).to_u64()}k" } else { "100" }, x + 3.0, h - 14.0, 26.0, 0x72736F) }
+    let _ = v.paint_rect(block(0.0, h / 2.0, w, 1.0, rgb(0x3C3D39), 0.0))
     let (lt, lh, ht, hh) = (std.f64.ln(f.at("low_time")), f.at("low_hz"), std.f64.ln(f.at("high_time")), f.at("high_hz"))
     note(mut v, "Línea: duración por tono. Barras: la cola en 4 segundos", 8.0, 6.0, 300.0, DIM)
     v.canvas_static("c", ui.Size.new(w, h), { mut c =>
@@ -1012,7 +1012,7 @@ priv fn draw_master(d: Desk, w: f32, mut v: ui.View<Msg>) {
                 let _ = v.paint_text(["Momento", "3 segundos", "Toda"][k], ui.PaintText { at: ui.Rect { x: k.to_f32() * cell, y: 38.0, w: cell, h: 12.0 }, color: rgb(DIM), font: face_mid(9.5, ui.FACE_REGULAR) })
             }
             // From -36 to 0 LUFS, with the goal marked.
-            let _ = v.paint_rect(block(12.0, 60.0, w - 24.0, 8.0, rgb(0x26282B), 4.0))
+            let _ = v.paint_rect(block(12.0, 60.0, w - 24.0, 8.0, rgb(0x30312D), 4.0))
             let _ = v.paint_rect(block(12.0, 60.0, std.f32.max(0.0, gauge(r.short, w) - 12.0), 8.0, rgb(if r.short > d.goal + 2.0 { AMBER } else { GREEN }), 4.0))
             let _ = v.paint_rect(block(gauge(d.goal, w) - 1.0, 56.0, 2.0, 16.0, rgb(INK), 1.0))
             let _ = v.paint_text("Pico real ${if r.peak > -100.0 { "${db_words(r.peak)} dB" } else { "—" }}   Rango ${decimals(r.range, 10.0)} LU", ui.PaintText { at: ui.Rect { x: 12.0, y: 80.0, w: w - 24.0, h: 14.0 }, color: rgb(if r.peak > -0.1 { RED } else { INK }), font: face(11.0, ui.FACE_REGULAR) })
