@@ -1,0 +1,126 @@
+/// Listens to a finished mix and prepares a chain that takes it to a loudness and a tone. It runs
+/// away from the audio thread and only proposes: the person hears it and decides.
+namespace bdaw
+
+/// Average level of the 32 bands of `band32`, in dB, and how alike both sides are below 120 Hz.
+pub struct Tone { pub bands: Vec<f32>, pub low: f64 }
+
+const LOOK: u64 = 8192
+
+pub fn tone_of(l: [f32], r: [f32], rate: u64) -> Tone {
+    let len = std.num.min(l.len(), r.len())
+    let z: Vec<f32> = Vec.filled(2 * LOOK + 2 * LOOK, 0.0)
+    fft_table(LOOK, mut z, 2 * LOOK)
+    let sum: Vec<f64> = Vec.filled(32, 0.0)
+    let (count, lr, ll, rr): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+    // At most 1500 looks, spread over the whole song.
+    let hop = std.num.max(LOOK, len / 1500)
+    let at: u64 = 0
+    while at + LOOK <= len {
+        // Both sides travel as one complex signal.
+        for i in 0..LOOK {
+            let w = 0.5 - 0.5 * std.f32.cos(6.2831853 * i.to_f32() / LOOK.to_f32())
+            z[i] = l[at + i] * w
+            z[LOOK + i] = r[at + i] * w
+        }
+        at += hop
+        fft(LOOK, mut z, 0, LOOK, 2 * LOOK)
+        let band: [f64; 32] = [0.0; 32]
+        let whole = 0.0f64
+        for b in 0..32u64 {
+            let hz = band32(b)
+            let from = std.num.max(1, (hz * 0.89 * LOOK.to_f32() / rate.to_f32()).to_u64())
+            let to = std.num.min(LOOK / 2 - 1, std.num.max(from, (hz * 1.11 * LOOK.to_f32() / rate.to_f32()).to_u64()))
+            let e = 0.0f64
+            for k in from..to + 1 {
+                let (a, c, d, f) = (z[k].to_f64(), z[LOOK + k].to_f64(), z[LOOK - k].to_f64(), z[2 * LOOK - k].to_f64())
+                e += (a * a + c * c + d * d + f * f) / 2.0
+                if hz < 120.0 {
+                    // Left is the even part and right the odd one.
+                    let (lx, ly, rx, ry) = ((a + d) / 2.0, (c - f) / 2.0, (c + f) / 2.0, (d - a) / 2.0)
+                    ll += lx * lx + ly * ly
+                    rr += rx * rx + ry * ry
+                    lr += lx * rx + ly * ry
+                }
+            }
+            band[b] = 10.0 * std.f64.log10(e / (to + 1 - from).to_f64() / (LOOK * LOOK).to_f64() * 8.0 + 0.0000000000001)
+            whole += band[b] / 32.0
+        }
+        if whole < -90.0 { continue }
+        for b in 0..32u64 { sum[b] += band[b] }
+        count += 1.0
+    }
+    Tone { bands: [if count > 0.0 { (x / count).to_f32() } else { -120.0f32 } for x in sum], low: if ll * rr > 0.0 { lr / std.f64.sqrt(ll * rr) } else { 1.0 } }
+}
+
+pub struct Goal { pub label: str, pub lufs: f64, pub about: str }
+pub fn goals() -> Vec<Goal> {
+    [Goal { label: "Streaming", lufs: -14.0, about: "Lo que piden la mayoría de las plataformas" }
+        Goal { label: "Fuerte", lufs: -9.0, about: "Compite con pop y electrónica actuales" }
+        Goal { label: "Con aire", lufs: -16.0, about: "Acústica, jazz y podcast" }]
+}
+
+/// A first chain for that mix, still without the gain of the maximizer, and why each part is there.
+pub fn master_chain(t: Tone, r: LoudReport, kind: u64) -> (Vec<Fx>, Vec<str>) {
+    let out: Vec<Fx> = []
+    let why: Vec<str> = []
+    let err: Vec<f64> = []
+    let mean = 0.0
+    for i in 0..32u64 {
+        let oct = std.f32.ln(band32(i) / 1000.0) * 1.4426951
+        let e = (tone_goal(oct, kind) - t.bands[i]).to_f64()
+        err.push(e)
+        // The ends say little about the balance.
+        if i > 3 && i < 29 { mean += e / 25.0 }
+    }
+    let eq = Fx.fresh("eq").with("b1.on", 1.0).with("b1.shape", LOW_CUT.to_f64()).with("b1.hz", 24.0).with("b1.slope", 2.0)
+    let zones: Vec<(f32, f32, f64, f64, f64, str)> = [(35.0, 110.0, 1.0, 100.0, 0.8, "graves"), (180.0, 450.0, 0.0, 300.0, 0.7, "medios graves"), (700.0, 1800.0, 0.0, 1100.0, 0.6, "medios"), (2400.0, 5200.0, 0.0, 3500.0, 0.7, "presencia"), (8000.0, 15000.0, 3.0, 9000.0, 0.7, "aire")]
+    let moved: Vec<str> = []
+    for k in 0..zones.len() {
+        let z = zones[k]
+        let (e, c) = (0.0f64, 0.0f64)
+        for i in 0..32u64 { if band32(i) >= z.0 && band32(i) <= z.1 { e += err[i] - mean; c += 1.0 } }
+        // Half of the way, and never more than 3 dB: the mix already says something on purpose.
+        let db = std.f64.round(std.f64.max(-3.0, std.f64.min(3.0, e / std.f64.max(1.0, c) * 0.5)) * 10.0) / 10.0
+        // Emptier than this there is only noise to lift.
+        if std.f64.abs(db) < 0.7 || (db > 0.0 && e / std.f64.max(1.0, c) > 25.0) { continue }
+        let b = "b${k + 2}"
+        eq = eq.with("$b.on", 1.0).with("$b.shape", z.2).with("$b.hz", z.3).with("$b.q", z.4).with("$b.gain", db)
+        moved.push("${z.5} ${if db > 0.0 { "+" } else { "" }}$db dB")
+    }
+    out.push(eq)
+    why.push("Ecualizador: quita lo que no se oye debajo de 24 Hz${if moved.len() > 0 { ", " } else { "" }}${std.text.join(moved, ", ")}")
+    if t.low < 0.8 { out.push(Fx.fresh("image").with("mono", 120.0)); why.push("Graves al centro debajo de 120 Hz, porque los lados no coinciden") }
+    if r.peak - r.whole > 15.0 || r.range > 9.0 {
+        out.push(Fx.fresh("comp").with("style", 11.0).with("threshold", std.f64.max(-60.0, std.f64.min(0.0, std.f64.round(r.short + 1.0)))).with("ratio", 1.6).with("attack", 30.0).with("release", 250.0).with("knee", 12.0).with("range", 4.0))
+        why.push("Compresor suave, porque hay mucha distancia entre lo quedito y lo fuerte")
+    }
+    out.push(Fx.fresh("limit").with("ceiling", -1.0).with("style", 1.0))
+    why.push("Maximizador con techo de -1 dB de pico real")
+    (out, why)
+}
+
+/// What the window needs to draw a spectrum: the table once, then `points` levels in dB from 20 Hz to
+/// 20 kHz, tilted 4.5 dB per octave, from two sides packed as one complex signal.
+pub fn fft_plan(n: u64, mut tab: [f32]) { fft_table(n, mut tab, 0) }
+pub fn spectrum(n: u64, mut z: [f32], tab: [f32], rate: u64, points: u64) -> Vec<f32> {
+    let all: Vec<f32> = Vec.filled(4 * n, 0.0)
+    for i in 0..2 * n { all[i] = z[i]; all[2 * n + i] = tab[i] }
+    fft(n, mut all, 0, n, 2 * n)
+    let out: Vec<f32> = Vec.with_capacity(points)
+    let unit_hz = rate.to_f32() / n.to_f32()
+    for i in 0..points {
+        let (a, b) = (20.0 * std.f32.pow(1000.0, i.to_f32() / points.to_f32()) / unit_hz, 20.0 * std.f32.pow(1000.0, (i + 1).to_f32() / points.to_f32()) / unit_hz)
+        let from = std.num.max(1, a.to_u64())
+        let to = std.num.min(n / 2 - 2, std.num.max(from, b.to_u64()))
+        let top: f32 = 0.0
+        for k in from..to + 1 { top = std.f32.max(top, power_at(all, n, k)) }
+        // Low notes fall between lines: join them.
+        if b - a < 1.0 { let f = unit(a - from.to_f32()); top = lerp(power_at(all, n, from), power_at(all, n, from + 1), f) }
+        let hz = (a + b) * 0.5 * unit_hz
+        out.push(4.3429448 * std.f32.ln(top * 8.0 / (n.to_f32() * n.to_f32()) + 0.0000000000001) + 4.5 * 1.4426951 * std.f32.ln(hz / 1000.0))
+    }
+    out
+}
+@inline
+priv fn power_at(z: Vec<f32>, n: u64, k: u64) -> f32 { (z[k] * z[k] + z[n + k] * z[n + k] + z[n - k] * z[n - k] + z[2 * n - k] * z[2 * n - k]) * 0.5 }

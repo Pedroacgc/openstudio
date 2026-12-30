@@ -1,0 +1,366 @@
+/// The tracks: ruler, heads, regions and what the mouse does to them.
+namespace bdaw_app
+
+/// The seconds in view: where they start and how many points each one takes.
+pub struct Span { left: f32, per: f32, fit: f32 }
+
+const LONGS: [f32; 10] = [16.0, 32.0, 64.0, 120.0, 300.0, 600.0, 1200.0, 3600.0, 7200.0, 21600.0]
+const MOST_PER: f32 = 600.0
+/// Height of a region's title, and of the zone where its corners make fades.
+const TITLE: f32 = 17.0
+
+pub fn span_of(d: Desk, w: f32) -> Span {
+    let rate = d.s.rate.to_f32()
+    let end = d.st[ST_POS]
+    for c in d.s.mix.clips { end = std.num.max(end, c.start + c.frames) }
+    for c in d.s.mix.takes { end = std.num.max(end, c.end()) }
+    if d.s.cues.cycle.on { end = std.num.max(end, d.s.cues.cycle.to) }
+    // Grows in steps, so nothing shrinks little by little while recording.
+    let need = end.to_f32() / rate * 1.08
+    let all = need
+    for k in 0..LONGS.len() { if LONGS[LONGS.len() - 1 - k] >= need { all = LONGS[LONGS.len() - 1 - k] } }
+    let fit = w / all
+    if d.per <= fit { return Span { left: 0.0, per: fit, fit } }
+    let wide = w / d.per
+    // Nothing slides under a hand that is holding a region.
+    let left = if d.follow && d.grab.is_none() { d.st[ST_POS].to_f32() / rate - wide / 2.0 } else { d.left }
+    Span { left: std.f32.max(0.0, std.f32.min(left, all - wide)), per: d.per, fit }
+}
+
+/// The same place under the pointer after zooming.
+pub fn zoomed(s: Span, x: f32, by: f32) -> Msg {
+    let per = std.f32.min(MOST_PER, s.per * by)
+    if per <= s.fit { return .Fit }
+    .See { left: std.f32.max(0.0, s.left + x / s.per - x / per), per }
+}
+
+/// Beats between lines that are at least `room` points apart: parts of a beat, beats, then bars.
+priv fn beats_step(d: Desk, per: f32, room: f32) -> f64 {
+    let one = 60.0 / d.s.mix.bpm * per.to_f64()
+    for q in [0.25f64, 0.5, 1.0] { if q * one >= room.to_f64() { return q } }
+    let bar = d.s.mix.beats.to_f64()
+    let n = bar
+    while n * one < room.to_f64() { n = n * 2.0 }
+    n
+}
+
+/// `secs` on the nearest line of the grid in view.
+pub fn snapped(d: Desk, per: f32, secs: f64) -> f64 {
+    if !d.snap { return std.f64.max(0.0, secs) }
+    let q = beats_step(d, per, 12.0) * 60.0 / d.s.mix.bpm
+    std.f64.max(0.0, std.f64.round(secs / q) * q)
+}
+
+priv fn bar_words(d: Desk, beats: f64) -> str {
+    let n = d.s.mix.beats
+    let b = std.f64.floor(beats + 0.0001).to_u64()
+    if b % n == 0 { "${b / n + 1}" } else { "${b / n + 1}.${b % n + 1}" }
+}
+
+priv fn draw_time(d: Desk, f: Frame, h: f32, mut v: ui.View<Msg>) {
+    let lane_w = std.f32.max(60.0, f.work - f.head)
+    let tall = ruler_h(d)
+    let s = span_of(d, lane_w)
+    let rate = d.s.rate.to_f32()
+    let at = (d.st[ST_POS].to_f32() / rate - s.left) * s.per
+    let tracks: u64 = 0
+    for x in d.s.mix.strips { if x.kind == "track" { tracks += 1 } }
+    let lane_h = std.f32.min(300.0, std.f32.max(68.0, std.f32.min(112.0, std.f32.max(68.0, (h - tall) / std.num.max(tracks, 1).to_f32())) * d.tall))
+    let mark = beats_step(d, s.per, 56.0)
+    let fine = beats_step(d, s.per, 12.0)
+    let beat = (60.0 / d.s.mix.bpm).to_f32() * s.per
+    v.col("time", ui.Box { h: .Fill }) { mut v =>
+        v.row("ruler", ui.Box { h: .Fixed { pt: tall }, style: v.style(ui.Style { bg: .Some(rgb(DECK)) }) }) { mut v =>
+            v.row("add", ui.Box { w: .Fixed { pt: f.head }, h: .Fill, align: .Center, gap: 5.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                tap(mut v, "plus", .Plus, "Agregar una pista, un bus o una mezcla de audífonos", d.menu.is_some() && d.menu_kind() == Aim.New, CAP, INK, 32.0, 24.0, .Menu { aim: .New, x: 8.0 + f.inspect, y: f.top + tall + 2.0 })
+                v.space()
+                if f.head > 200.0 { tap(mut v, "snap", .Grid, "Ajustar al compás lo que mueves (N)", d.snap, CAP, INK, 30.0, 24.0, .Snap) }
+                tap(mut v, "less", .Minus, "Alejar (Cmd ←)", false, GREEN, INK, 28.0, 24.0, zoomed(s, lane_w / 2.0, 0.6))
+                tap(mut v, "more", .Plus, "Acercar (Cmd →)", false, GREEN, INK, 28.0, 24.0, zoomed(s, if at > 0.0 && at < lane_w { at } else { lane_w / 2.0 }, 1.7))
+                if f.head > 200.0 { tap(mut v, "fit", .Fit, "Ver toda la sesión (Z)", d.per <= s.fit, CAP, INK, 30.0, 24.0, .Fit) }
+            }
+            v.stack("marks", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                v.on_drag { ev =>
+                    // What the hand took when it went down decides the whole drag.
+                    let band = band_at(d, ev.start_y - ev.rect.y)
+                    let (a, b) = (s.left + (ev.start_x - ev.rect.x) / s.per, s.left + (ev.x - ev.rect.x) / s.per)
+                    if band > 0 { return Option.Some(Msg.Rule { band, a: a.to_f64(), b: b.to_f64(), per: s.per, phase: if ev.kind is .End { 1 } else if ev.kind is .Cancel { 2 } else { 0 } }) }
+                    if ev.kind is .Cancel { .None } else { .Some(.Locate { at: b, left: s.left }) }
+                }
+                v.describe_label("Línea de tiempo. Haz clic para mover el cursor. Arrastra en la franja de arriba para dibujar el ciclo")
+                draw_stretches(d, s, lane_w, mut v)
+                let k = std.f64.floor(s.left.to_f64() * d.s.mix.bpm / 60.0 / fine)
+                while true {
+                    let b = k * fine
+                    let x = b.to_f32() * beat - s.left * s.per
+                    if x > lane_w { break }
+                    let big = std.f64.abs(b / mark - std.f64.round(b / mark)) < 0.001
+                    let _ = v.paint_rect(block(x, if big { tall - 20.0 } else { tall - 7.0 }, 1.0, tall, rgb(if big { 0x4A4D52 } else { 0x2F3236 }), 0.0))
+                    if big { let _ = v.paint_text(bar_words(d, b), ui.PaintText { at: ui.Rect { x: x + 5.0, y: tall - 25.0, w: 60.0, h: 14.0 }, color: rgb(if mark < 1.0 || !bar_words(d, b).contains(".") { 0xC6C8CB } else { DIM }), font: face(11.0, ui.FACE_MEDIUM) }) }
+                    k += 1.0
+                }
+                // The part already played, faintly.
+                let _ = v.paint_rect(block(0.0, tall - 2.0, std.f32.max(0.0, at), 2.0, rgb(if d.tr.rec > 0 { RED } else { CAP }).with_alpha(0.35), 0.0))
+                v.canvas("head", ui.Size.new(lane_w, tall), { mut c, _t =>
+                    let ink = rgb(if d.tr.rec > 0 { RED } else { INK })
+                    wedge(mut c, 1.0, at + 0.5, tall - 14.0, ink, [-4.5, 2.0, 4.5, 2.0, 0.0, 10.0])
+                })
+            }
+        }
+        v.scroll("lanes", ui.Box { h: .Fill }) { mut v =>
+            for i in 0..d.s.mix.strips.len() {
+                if d.s.mix.strips[i].kind == "track" { draw_lane(d, f, i, s, at, (beat, fine.to_f32(), mark.to_f32()), lane_w, lane_h, mut v); if d.curves { draw_curve(d, f, i, s, at, (beat, fine.to_f32(), mark.to_f32()), lane_w, mut v) }; if d.open == d.s.mix.strips[i].id { draw_takes(d, f, i, s, at, lane_w, mut v) } }
+            }
+            for i in 0..d.s.mix.strips.len() { if d.s.mix.strips[i].kind != "track" && d.curve_row(i) { draw_curve(d, f, i, s, at, (beat, fine.to_f32(), mark.to_f32()), lane_w, mut v) } }
+        }
+        v.on_input_masked(ui.InputMask.of(.Wheel), { move ev =>
+            if ev.kind is .Wheel { dx, dy, precise } {
+                if ev.mods.cmd || ev.mods.opt { return ui.Reply<Msg>.Send(zoomed(s, std.f32.max(0.0, ev.x - f.head), std.f32.exp(-dy * (if precise { 0.01 } else { 0.1 })))) }
+                if s.per > s.fit && std.f32.abs(dx) > std.f32.abs(dy) { return ui.Reply<Msg>.Send(.See { left: std.f32.max(0.0, s.left + dx / s.per), per: s.per }) }
+            }
+            ui.Reply<Msg>.Pass
+        })
+    }
+}
+
+/// What a drag on a region does.
+@derive(Copy, Eq)
+pub enum Mode { Move, Copy, Begin, End, FadeIn, FadeOut }
+
+/// A region held by the mouse. Nothing is sent until it is let go.
+pub struct Grab { mode: Mode, clip: str, x: f32, per: f32, secs: f64, lanes: i64, moved: bool }
+
+/// `c` as it would be if the mouse let go now.
+pub fn Desk.held(d: Desk, c: bdaw.Clip) -> bdaw.Clip {
+    let .Some(g) = d.grab else { return c.clone() }
+    if !g.moved { return c.clone() }
+    let r = d.s.rate.to_f64()
+    let shift = std.f64.round(g.secs * r)
+    match g.mode {
+        .Move | .Copy => {
+            if !d.sel.contains(c.id) { return c.clone() }
+            let to = c.clone()
+            to.start = std.f64.max(0.0, c.start.to_f64() + shift).to_u64()
+            to.strip = d.lane_from(c.strip, g.lanes)
+            to
+        }
+        _ => {
+            if c.id != g.clip { return c.clone() }
+            let to = c.clone()
+            match g.mode {
+                .Begin => {
+                    let least = c.start.to_f64() - std.num.min(c.offset, c.start).to_f64()
+                    let start = std.f64.min(std.f64.max(least, c.start.to_f64() + shift), c.end().to_f64() - bdaw.CLIP_MIN.to_f64()).to_u64()
+                    to.offset = c.offset + start - c.start
+                    to.frames = c.end() - start
+                    to.start = start
+                }
+                .End => to.frames = std.f64.min(std.f64.max(bdaw.CLIP_MIN.to_f64(), c.frames.to_f64() + shift), (c.file_frames() - c.offset).to_f64()).to_u64()
+                .FadeIn => to.fade_in = std.f64.min(std.f64.max(0.0, c.fade_in.to_f64() + shift), (c.frames - c.fade_out).to_f64()).to_u64()
+                _ => to.fade_out = std.f64.min(std.f64.max(0.0, c.fade_out.to_f64() - shift), (c.frames - c.fade_in).to_f64()).to_u64()
+            }
+            to
+        }
+    }
+}
+
+/// The track `by` places away from `strip`, stopping at the ends.
+pub fn Desk.lane_from(d: Desk, strip: str, by: i64) -> str {
+    if by == 0 { return strip.clone() }
+    let all: Vec<str> = []
+    for x in d.s.mix.strips { if x.kind == "track" { all.push(x.id.clone()) } }
+    let at = (all.find_index({ x => x == strip }) ?? 0).to_i64() + by
+    all[std.num.min(std.num.max(at, 0), all.len().to_i64() - 1).to_u64()].clone()
+}
+
+/// The region under a point of a lane, and what a drag from there would do.
+priv fn aim_at(d: Desk, strip: str, s: Span, lane_h: f32, x: f32, y: f32) -> Option<(u64, Mode)> {
+    let rate = d.s.rate.to_f32()
+    let k = d.s.mix.clips.len()
+    while k > 0 {
+        k -= 1
+        let c = d.s.mix.clips[k]
+        if c.strip != strip { continue }
+        let a = (c.start.to_f32() / rate - s.left) * s.per
+        let b = a + std.f32.max(2.0, c.frames.to_f32() / rate * s.per)
+        if x < a || x > b { continue }
+        let edge = std.f32.min(9.0, (b - a) / 4.0)
+        let high = y < 3.0 + TITLE
+        return .Some((k, if x < a + edge { if high { .FadeIn } else { .Begin } } else if x > b - edge { if high { .FadeOut } else { .End } } else { .Move }))
+    }
+    .None
+}
+
+priv fn draw_lane(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32, f32), lane_w: f32, lane_h: f32, mut v: ui.View<Msg>) {
+    let t = d.s.mix.strips[i]
+    let tint = tint_of(d.s.mix, i)
+    let mine = d.chosen() == i
+    let rate = d.s.rate.to_f32()
+    v.row_ix(i, ui.Box { h: .Fixed { pt: lane_h } }) { mut v =>
+        v.row("head", ui.Box { w: .Fixed { pt: f.head }, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { left: 13.0, top: 0.0, right: 14.0, bottom: 0.0 }, style: panel(mut v, if mine { 0x222427 } else { DECK }) }) { mut v =>
+            v.on_click(.Pick { strip: i })
+            let _ = v.paint_rect(block(0.0, 0.0, 3.0, lane_h - 1.0, if mine { rgb(tint) } else { rgb(tint).with_alpha(0.55) }, 0.0))
+            let _ = v.paint_rect(block(0.0, lane_h - 1.0, f.head, 1.0, rgb(BG), 0.0))
+            let up = travel(bdaw.gain_to_db(d.levels[t.slot * bdaw.METER_SLOT + 1].to_f64()).to_f32())
+            let tall = lane_h - 17.0
+            let _ = v.paint_rect(block(f.head - 8.0, 8.0, 3.0, tall, rgb(WELL), 1.5))
+            let _ = v.paint_rect(block(f.head - 8.0, 8.0 + (1.0 - up) * tall, 3.0, up * tall, rgb(if d.levels[t.slot * bdaw.METER_SLOT + 1] >= 1.0 { RED } else { GREEN }), 1.5))
+            if f.head > 200.0 { icon(mut v, "tile", icon_of(t), 23.0, 26.0, 34.0, rgb(tint)) }
+            v.col("b", ui.Box { gap: 7.0 }) { mut v =>
+                let room = f.head - (if f.head > 200.0 { 65.0 } else { 29.0 })
+                let kept: u64 = 0
+                for c in d.s.mix.takes { if c.strip == t.id { kept += 1 } }
+                v.row("t", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 18.0 }, align: .Center }) { mut v =>
+                if t.wide { icon(mut v, "wide", .Wide, 14.0, 18.0, 18.0, rgb(tint)) }
+                v.text_box("n", t.name, .Fill, .Fixed { pt: 16.0 }, words(mut v, 13.0, if mine { INK } else { 0xD3D5D8 }, ui.FACE_MEDIUM))
+                if kept > 1 || d.open == t.id { knob(mut v, "takes", if room > 150.0 { "$kept tomas" } else { "$kept" }, "Ver las $kept tomas de ${t.name} y elegir la mejor parte de cada una", d.open == t.id, tint, if room > 150.0 { 62.0 } else { 24.0 }, 18.0, .Open { strip: i }) }
+                }
+                v.row("k", ui.Box { gap: 3.0, align: .Center }) { mut v =>
+                    buttons(t, i, 24.0, 20.0, mut v)
+                    if f.head > 200.0 { slide(mut v, "vol", room - 114.0, travel(t.db.to_f32()), 0.0, 0x7C8085, "Volumen de ${t.name}, ${db_words(t.db)} dB", { x => Msg.Fader { strip: i, db: untravel(x) } }) }
+                }
+            }
+        }
+        // Attached after closing: this kind of handler belongs to the node just drawn.
+        v.on_input_masked(ui.InputMask.of(.Down), { move ev =>
+            if ev.kind is .Down { button, clicks } {
+                if button is .Right { return ui.Reply<Msg>.Send(.Menu { aim: .Strip { strip: i }, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }) }
+                if button is .Left && clicks == 2 && ev.y < lane_h * 0.45 { return ui.Reply<Msg>.Send(.Rename { aim: .Strip { strip: i } }) }
+            }
+            ui.Reply<Msg>.Pass
+        })
+        v.stack("lane", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(rgb(if mine { 0x121315 } else { BG })) }) }) { mut v =>
+            v.describe_label("Pista ${t.name}. Arrastra una región para moverla, sus orillas para recortarla y sus esquinas para los fundidos")
+            let (beat, fine, mark) = lines
+            let k = std.f32.floor(s.left * s.per / beat / fine)
+            while true {
+                let x = k * fine * beat - s.left * s.per
+                if x > lane_w { break }
+                let big = std.f32.abs(k * fine / mark - std.f32.round(k * fine / mark)) < 0.001
+                if big || beat * fine >= 20.0 { let _ = v.paint_rect(block(x, 0.0, 1.0, lane_h, rgb(if big { 0x1D1F21 } else { 0x141517 }), 0.0)) }
+                k += 1.0
+            }
+            let _ = v.paint_rect(block(0.0, lane_h - 1.0, lane_w, 1.0, rgb(0x1D1F21), 0.0))
+            shade_lane(d, s, t.arm, lane_w, lane_h, mut v)
+            let any = false
+            let slopes: Vec<(f32, f32, f32, f32)> = []
+            // What the mouse holds goes on top, as it will be when it lands.
+            for pass in 0..2u64 {
+                for c0 in d.s.mix.clips {
+                    let lifted = d.lifts(c0.id)
+                    if lifted != (pass == 1) { continue }
+                    let c = if lifted { d.held(c0) } else { c0.clone() }
+                    if c.strip != t.id { continue }
+                    any = true
+                    let x = (c.start.to_f32() / rate - s.left) * s.per
+                    let cw = std.f32.max(2.0, c.frames.to_f32() / rate * s.per)
+                    if x > lane_w || x + cw < 0.0 { continue }
+                    let title = if c.name != "" { c.name.clone() } else { "${t.name} ${c.take}${if c.lap > 0 { ".${c.lap}" } else { "" }}" }
+                    draw_region(x, cw, lane_h, tint, if c.db == 0.0 { title } else { "$title  ${db_words(c.db)} dB" }, lane_w, d.sel.contains(c.id), t.mute, mut v)
+                    for wv in d.waves { if wv.file == c.file { draw_wave(wv.peaks, c, x, cw, lane_w, lane_h, tint, t.mute, mut v) } }
+                    if c.fade_in > 0 { slopes.push((x, x + c.fade_in.to_f32() / rate * s.per, 1.0, 0.0)) }
+                    if c.fade_out > 0 { slopes.push((x + cw - c.fade_out.to_f32() / rate * s.per, x + cw, 0.0, 1.0)) }
+                }
+            }
+            if d.tr.rec > 0 && t.arm && d.st[ST_REC] > 0 {
+                let n: u64 = 0
+                for wv in d.live { if wv.file == t.id { n = wv.peaks.len() * WAVE_STEP } }
+                if rolling(d, n) is .Some(p) {
+                    let x = (p.start.to_f32() / rate - s.left) * s.per
+                    let till = if d.s.cues.punch.on { std.f32.min(at, (d.s.cues.punch.to.to_f32() / rate - s.left) * s.per) } else { at }
+                    draw_region(x, std.f32.max(2.0, till - x), lane_h, RED, "Grabando toma ${d.tr.rec}", lane_w, false, false, mut v)
+                    for wv in d.live { if wv.file == t.id {
+                        draw_wave(wv.peaks, bdaw.Clip { id: "", strip: "", take: 0, file: "", start: 0, offset: p.offset, frames: p.frames }, x, p.frames.to_f32() / rate * s.per, lane_w, lane_h, 0xFF8A8E, false, mut v)
+                    } }
+                }
+            } else if !any && t.arm && d.s.mix.clips.len() == 0 {
+                let _ = v.paint_text("Lista para grabar. Presiona R", ui.PaintText { at: ui.Rect { x: 18.0, y: lane_h / 2.0 - 8.0, w: lane_w, h: 16.0 }, color: rgb(DIM), font: face(12.0, ui.FACE_REGULAR) })
+            }
+            if slopes.len() > 0 {
+                v.canvas("fades", ui.Size.new(lane_w, lane_h), { mut c, _t =>
+                    let (top, low) = (3.0 + TITLE, lane_h - 5.0)
+                    for q in slopes {
+                        let (y0, y1) = (top + (low - top) * q.2, top + (low - top) * q.3)
+                        // Shade what the fade takes away.
+                        let shade = rgb(0x000000).with_alpha(0.42)
+                        let corner = if q.2 > q.3 { ui.canvas.Pt.new(q.0, top) } else { ui.canvas.Pt.new(q.1, top) }
+                        c.tri_solid(ui.canvas.Pt.new(q.0, y0), ui.canvas.Pt.new(q.1, y1), corner, shade, 0)
+                        c.line(ui.canvas.Pt.new(q.0, y0), ui.canvas.Pt.new(q.1, y1), ui.canvas.StrokeStyle { width: 1.5, ink: rgb(INK), caps: ui.CAP_ROUND })
+                    }
+                })
+            }
+            v.stack("line", ui.Box { h: .Fill }) { mut v =>
+                let _ = v.paint_rect(block(at, 0.0, 1.0, lane_h, rgb(if d.tr.rec > 0 { RED } else { INK }), 0.0))
+            }
+        }
+        v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel), { move ev =>
+            match ev.kind {
+                .Down { button, clicks } => {
+                    let hit = aim_at(d, t.id, s, lane_h, ev.x, ev.y)
+                    if button is .Right {
+                        let aim: Aim = if hit is .Some(p) { .Clip { id: d.s.mix.clips[p.0].id.clone() } } else { .Strip { strip: i } }
+                        return ui.Reply<Msg>.Send(.Menu { aim, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y })
+                    }
+                    let .Some(p) = hit else {
+                        if clicks == 2 { return ui.Reply<Msg>.Send(.Locate { at: snapped(d, s.per, (s.left + ev.x / s.per).to_f64()).to_f32(), left: s.left }) }
+                        return ui.Reply<Msg>.Send(.Clear { strip: i })
+                    }
+                    let id = d.s.mix.clips[p.0].id.clone()
+                    if clicks == 2 { return ui.Reply<Msg>.Send(.Rename { aim: .Clip { id } }) }
+                    ui.Reply<Msg>.Send(.Take { mode: if p.1 == .Move && ev.mods.opt { .Copy } else { p.1 }, id, x: ev.x, per: s.per, left: s.left, more: ev.mods.shift || ev.mods.cmd })
+                }
+                .Move => {
+                    if d.grab.is_some() {
+                        let here = lanes_away(d, t.id, ev.y, lane_h)
+                        return ui.Reply<Msg>.Send(.Haul { x: ev.x, lanes: here })
+                    }
+                    let shape: u64 = if aim_at(d, t.id, s, lane_h, ev.x, ev.y) is .Some(p) { if p.1 == .Move { 1 } else { 2 } } else { 0 }
+                    if shape != d.shape { ui.Reply<Msg>.Send(.Point { shape }) } else { ui.Reply<Msg>.Pass }
+                }
+                .Up { button } => if d.grab.is_some() { ui.Reply<Msg>.Send(.Let) } else { ui.Reply<Msg>.Pass }
+                .Cancel => if d.grab.is_some() { ui.Reply<Msg>.Send(.Shut) } else { ui.Reply<Msg>.Pass }
+                _ => ui.Reply<Msg>.Pass
+            }
+        })
+    }
+}
+
+/// Whether the mouse is changing this region now.
+pub fn Desk.lifts(d: Desk, id: str) -> bool {
+    let .Some(g) = d.grab else { return false }
+    g.clip == id || ((g.mode == .Move || g.mode == .Copy) && d.sel.contains(id))
+}
+
+/// A recorded stretch: one calm surface in the colour of its track, with its name over the wave.
+priv fn draw_region(x: f32, w: f32, lane_h: f32, tint: u32, title: str, lane_w: f32, picked: bool, mute: bool, mut v: ui.View<Msg>) {
+    let hue = if mute { 0x6C7075 } else { tint }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: 3.0, w, h: lane_h - 7.0 }, fill: ui.Color.over_srgb(rgb(BG), rgb(hue), if picked { 0.46 } else { 0.30 }), radius: 5.0, border_w: if picked { 1.5 } else { 0.0 }, border_color: rgb(0xF6F7F8) })
+    // The title stays in view while its region does.
+    let from = std.f32.max(x, 0.0)
+    if x + w - from > 34.0 { let _ = v.paint_text(title, ui.PaintText { at: ui.Rect { x: from + 8.0, y: 6.0, w: std.f32.min(x + w, lane_w) - from - 12.0, h: 14.0 }, color: ui.Color.over_srgb(rgb(hue), rgb(0xFFFFFF), 0.62), font: face(11.0, ui.FACE_MEDIUM) }) }
+}
+
+/// One column for every point, drawn from the loudest samples under it. Only what is in view.
+priv fn draw_wave(peaks: Vec<f32>, c: bdaw.Clip, x: f32, w: f32, lane_w: f32, lane_h: f32, tint: u32, mute: bool, mut v: ui.View<Msg>) {
+    let cols = w.to_u64()
+    if peaks.len() == 0 || cols == 0 { return }
+    let room = lane_h - 31.0
+    let mid = 5.0 + TITLE + room / 2.0
+    let first = if x < 0.0 { (-x).to_u64() } else { 0 }
+    let last = std.num.min(cols, first + std.f32.max(0.0, lane_w - std.f32.max(x, 0.0)).to_u64() + 1)
+    let ink = if mute { rgb(0x85898E) } else { ui.Color.over_srgb(rgb(tint), rgb(0xFFFFFF), 0.22) }
+    let gain = bdaw.db_to_gain(c.db).to_f32()
+    let per = c.frames / cols
+    for i in first..last {
+        let from = c.offset + i * c.frames / cols
+        let a = from / WAVE_STEP
+        if a >= peaks.len() { break }
+        let b = std.num.min(peaks.len(), std.num.max(a + 1, (from + per) / WAVE_STEP))
+        let top: f32 = 0.0
+        for k in a..b { top = std.f32.max(top, peaks[k]) }
+        // Seen from close, the outline goes from one measure to the next instead of in steps.
+        if per < WAVE_STEP && a + 1 < peaks.len() { top = peaks[a] + (peaks[a + 1] - peaks[a]) * ((from % WAVE_STEP).to_f32() / WAVE_STEP.to_f32()) }
+        let h = std.f32.max(1.0, std.f32.min(1.0, top * gain) * room)
+        let _ = v.paint_rect(block(x + i.to_f32(), mid - h / 2.0, 1.0, h, ink, 0.0))
+    }
+}

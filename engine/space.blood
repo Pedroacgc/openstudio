@@ -1,0 +1,434 @@
+/// Effects of time and place: delay, reverb, filter, modulation and stereo image. Runs on the audio thread.
+namespace bdaw
+
+/// Beats in each choice of the delay, and samples in one turn of a slow wave for the others.
+priv const DIVISIONS: [f32; 10] = [0.0, 4.0, 2.0, 1.0, 0.5, 0.25, 1.5, 0.75, 0.6666667, 0.33333334]
+
+/// Moves a phase from 0 to 1. Tied to the song when it follows the tempo, so every pass sounds the same.
+priv fn turn(sync: u64, hz: f32, c: Now, was: f32) -> (f32, f32) {
+    if sync > 0 && c.beat > 1.0 {
+        let len = c.beat * DIVISIONS[sync]
+        let t = c.pos.to_f64() / len.to_f64()
+        return (if c.play { (t - std.f64.floor(t)).to_f32() } else { was }, 1.0 / len)
+    }
+    (was, hz / c.rate)
+}
+
+// ---- Delay
+
+const DELAY_LEN: u64 = 128 + 4 * 2048
+
+fn run_delay(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let len = pow2((5.1 * c.rate.to_f64()).to_u64())
+    let smear = o + 128
+    let ring = smear + 4 * 2048
+    let sync = v[a].to_u64()
+    let base = if sync > 0 && c.beat > 1.0 { c.beat * DIVISIONS[sync] } else { v[a + 1] * c.rate / 1000.0 }
+    let most = 5.0 * c.rate
+    let want: [f32; 2] = [std.f32.min(most, base * (if v[a + 2] < 0.0 { 1.0 - v[a + 2] } else { 1.0 })), std.f32.min(most, base * (if v[a + 2] > 0.0 { 1.0 + v[a + 2] } else { 1.0 }))]
+    if first_time(mut z, h) { z[o + 1] = want[0]; z[o + 2] = want[1]; z[o + 3] = want[0]; z[o + 4] = want[1]; z[o + 5] = 1.0; z[o + 6] = v[a + 7] }
+    let frozen = v[a + 6] > 0.5
+    let feed = if frozen { 1.0 } else { v[a + 3] }
+    let bounce = v[a + 5].to_u64()
+    let cross = if bounce > 0 { 1.0 } else { v[a + 4] }
+    let (low, high) = (svf_high(v[a + 8], c.rate, v[a + 10]), svf_low(v[a + 9], c.rate, v[a + 10]))
+    let drive = from_db(v[a + 11])
+    let wide = v[a + 13]
+    let tape = v[a + 17] > 0.5
+    let slew = pace(180.0, c.rate, 1.0)
+    let duck = v[a + 16]
+    let (q1, q2) = (pace(5.0, c.rate, 1.0), pace(220.0, c.rate, 1.0))
+    let pos = z[o].to_u64()
+    let ph = z[o + 7]
+    let one: [f32; 1] = [0.0]
+    for i in 0..n {
+        let p = pos + i
+        ph = std.f32.fract(ph + v[a + 14] / c.rate)
+        let sway = v[a + 15] * v[a + 15] * 0.006 * c.rate
+        let out: [f32; 2] = [0.0; 2]
+        for ch in 0..2u64 {
+            let b = ring + ch * len
+            let lfo = sway * (1.0 + std.f32.sin((ph + (if ch == 1 { 0.23 } else { 0.0 })) * 6.2831855))
+            if tape {
+                // Changing the time changes the pitch, like a tape machine that speeds up.
+                z[o + 1 + ch] += (want[ch] - z[o + 1 + ch]) * slew
+                out[ch] = tap_at(z, b, len, p, z[o + 1 + ch] + lfo)
+            } else {
+                // Changing the time fades from one place to the other.
+                if z[o + 5] >= 1.0 && (want[ch] - z[o + 1 + ch]).abs() > 1.0 { z[o + 3] = z[o + 1]; z[o + 4] = z[o + 2]; z[o + 1] = want[0]; z[o + 2] = want[1]; z[o + 5] = 0.0 }
+                let t = z[o + 5]
+                out[ch] = tap_at(z, b, len, p, z[o + 1 + ch] + lfo) * (if t < 1.0 { t } else { 1.0 })
+                if t < 1.0 { out[ch] += tap_at(z, b, len, p, z[o + 3 + ch] + lfo) * (1.0 - t) }
+            }
+        }
+        if z[o + 5] < 1.0 { z[o + 5] = std.f32.min(1.0, z[o + 5] + 1.0 / (0.04 * c.rate)) }
+        let (x0, x1) = (w[i], w[n + i])
+        let top = std.f32.max(x0.abs(), x1.abs())
+        z[o + 8] += (top - z[o + 8]) * (if top > z[o + 8] { q1 } else { q2 })
+        for ch in 0..2u64 {
+            let back = lerp(out[ch], out[1 - ch], cross) * feed
+            let x = if frozen { 0.0 } else if bounce == 0 { w[ch * n + i] } else if bounce - 1 == ch { (x0 + x1) * 0.5 } else { 0.0 }
+            let y = x + back
+            if !frozen {
+                one[0] = y
+                svf(low, mut one, 0, 1, mut z, o + 16 + ch * 8)
+                svf(high, mut one, 0, 1, mut z, o + 20 + ch * 8)
+                y = one[0]
+                for k in 0..2u64 {
+                    // Two short echoes inside the loop blur every repeat a little more.
+                    let s = smear + (ch * 2 + k) * 2048
+                    let d = ((if k == 0 { 0.0113f32 } else { 0.0177 }) * c.rate).to_u64() + ch * 37
+                    let e = z[s + ((p + 2048 * 4 - std.num.min(d, 2047)) & 2047)]
+                    let g = v[a + 12] * 0.65
+                    let u = y - g * e
+                    z[s + (p & 2047)] = u
+                    y = e + g * u
+                    if v[a + 12] == 0.0 { y = u }
+                }
+                // Past 100 % it grows until it saturates, never without end.
+                y = if drive > 1.0 || feed > 0.95 { soft(y * drive * 0.5) * 2.0 / drive } else { y }
+            }
+            z[ring + ch * len + (p & (len - 1))] = y
+        }
+        let (m, s) = ((out[0] + out[1]) * 0.5, (out[0] - out[1]) * 0.5 * wide)
+        z[o + 6] += (v[a + 7] - z[o + 6]) * c.coef
+        let mix = z[o + 6]
+        let low_it = 1.0 / (1.0 + duck * 14.0 * z[o + 8])
+        let (dry, wet) = (std.f32.min(1.0, 2.0 - 2.0 * mix), std.f32.min(1.0, 2.0 * mix) * low_it)
+        w[i] = x0 * dry + (m + s) * wet
+        w[n + i] = x1 * dry + (m - s) * wet
+    }
+    z[o] = ((pos + n) & (len - 1)).to_f32()
+    z[o + 7] = ph
+    0.0
+}
+
+// ---- Reverb
+
+priv const LINE: u64 = 16384
+priv const ALL: u64 = 2048
+priv const PRE: u64 = 65536
+const REVERB_LEN: u64 = 128 + 8 * LINE + 8 * ALL + 2 * PRE
+/// Lengths in samples at 48 kHz: primes, so echoes do not pile up on one pitch. Room, plate, ambience.
+priv const LINES: [[u64; 8]; 3] = [[1153, 1361, 1597, 1847, 2113, 2399, 2689, 2999], [887, 1021, 1187, 1319, 1471, 1621, 1783, 1931], [431, 541, 653, 787, 919, 1069, 1231, 1423]]
+priv const SPREAD: [u64; 8] = [229, 173, 613, 449, 241, 181, 587, 467]
+/// First echoes off the walls: milliseconds and level.
+priv const WALLS: [[f32; 2]; 8] = [[4.3, 0.84], [7.9, 0.72], [11.7, 0.66], [17.1, 0.55], [23.9, 0.46], [31.3, 0.38], [41.9, 0.3], [53.7, 0.24]]
+
+/// A feedback delay network: diffusers into eight lines that feed each other, with its own length for
+/// lows, middle and highs.
+fn run_reverb(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let fresh = first_time(mut z, h)
+    let style = v[a + 4].to_u64()
+    let lines = o + 128
+    let alls = lines + 8 * LINE
+    let pres = alls + 8 * ALL
+    let size = v[a + 5] * c.rate / 48000.0
+    let frozen = v[a + 19] > 0.5
+    let time = v[a]
+    let len: [f32; 8] = [0.0; 8]
+    let (mid, low, high): ([f32; 8], [f32; 8], [f32; 8]) = ([0.0; 8], [0.0; 8], [0.0; 8])
+    // The damping of before is a shorter time for the highs.
+    let short = std.f32.max(0.05, v[a + 13] * (1.0 - v[a + 1] * 0.8))
+    for k in 0..8u64 {
+        len[k] = std.f32.min((LINE - 64).to_f32(), LINES[style][k].to_f32() * size)
+        if fresh { z[o + 64 + k] = len[k] }
+        z[o + 64 + k] += (len[k] - z[o + 64 + k]) * pace(250.0, c.rate, n.to_f32())
+        len[k] = z[o + 64 + k]
+        // Down 60 dB after its time, whatever the length of the line.
+        let loss = -3.0 * len[k] / (time * c.rate)
+        mid[k] = if frozen { 1.0 } else { std.f32.pow(10.0, loss) }
+        low[k] = if frozen { 1.0 } else { std.f32.pow(10.0, loss / v[a + 11]) }
+        high[k] = if frozen { 1.0 } else { std.f32.pow(10.0, loss / short) }
+    }
+    let (kl, kh) = (1.0 - std.f32.exp(-6.2831855 * v[a + 12] / c.rate), 1.0 - std.f32.exp(-6.2831855 * std.f32.min(v[a + 14], c.rate * 0.45) / c.rate))
+    let grain = (0.5 + v[a + 9] * 0.22) * (if style == 1 { 1.08 } else { 1.0 })
+    let pre = v[a + 3] * c.rate / 1000.0
+    let far = v[a + 8]
+    let sway = v[a + 7] * v[a + 7] * 14.0 * c.rate / 48000.0
+    let gate = v[a + 18] * c.rate / 1000.0
+    let duck = v[a + 17]
+    let (q1, q2) = (pace(4.0, c.rate, 1.0), pace(180.0, c.rate, 1.0))
+    if fresh { z[o + 1] = v[a + 2]; z[o + 6] = 1.0 }
+    let pos = z[o].to_u64()
+    let ph = z[o + 2]
+    for i in 0..n {
+        let p = pos + i
+        ph = std.f32.fract(ph + 0.55 / c.rate)
+        let (x0, x1) = (w[i], w[n + i])
+        z[pres + (p & (PRE - 1))] = x0
+        z[pres + PRE + (p & (PRE - 1))] = x1
+        let top = std.f32.max(x0.abs(), x1.abs())
+        z[o + 3] += (top - z[o + 3]) * (if top > z[o + 3] { q1 } else { q2 })
+        let back = pre.to_u64()
+        let e: [f32; 2] = [z[pres + ((p + PRE - back) & (PRE - 1))], z[pres + PRE + ((p + PRE - back) & (PRE - 1))]]
+        // What the walls give back first, heard more when the source is near.
+        let early: [f32; 2] = [0.0; 2]
+        if far < 1.0 {
+            for k in 0..8u64 {
+                let d = back + (WALLS[k][0] * size * 48.0).to_u64()
+                early[k & 1] += z[pres + (k & 1) * PRE + ((p + 2 * PRE - d) & (PRE - 1))] * WALLS[k][1]
+                early[1 - (k & 1)] += z[pres + (k & 1) * PRE + ((p + 2 * PRE - d - 11 * k) & (PRE - 1))] * WALLS[k][1] * 0.35
+            }
+        }
+        let into: [f32; 2] = [0.0; 2]
+        for ch in 0..2u64 {
+            let x = if frozen { 0.0 } else { e[ch] }
+            for k in 0..4u64 {
+                let b = alls + (ch * 4 + k) * ALL
+                let d = std.num.min(ALL - 1, (SPREAD[ch * 4 + k].to_f32() * c.rate / 48000.0).to_u64())
+                let old = z[b + ((p + ALL * 32 - d) & (ALL - 1))]
+                let u = x + grain * old
+                z[b + (p & (ALL - 1))] = u
+                x = old - grain * u
+            }
+            into[ch] = x
+        }
+        let out: [f32; 8] = [0.0; 8]
+        let sum: f32 = 0.0
+        for k in 0..8u64 {
+            let b = lines + k * LINE
+            let d = if sway > 0.0 { tap_at(z, b, LINE, p, len[k] - sway * (1.0 + std.f32.sin((ph * (if k & 1 == 0 { 1.0 } else { 2.0 }) + k.to_f32() * 0.137) * 6.2831855))) } else { z[b + ((p + 2 * LINE - len[k].to_u64()) & (LINE - 1))] }
+            // Apart into lows, middle and highs, each with its own loss.
+            let (l, m) = (z[o + 16 + k] + (d - z[o + 16 + k]) * kl, z[o + 24 + k] + (d - z[o + 24 + k]) * kh)
+            z[o + 16 + k] = l
+            z[o + 24 + k] = m
+            out[k] = l * low[k] + (m - l) * mid[k] + (d - m) * high[k]
+            sum += out[k]
+        }
+        for k in 0..8u64 { z[lines + k * LINE + (p & (LINE - 1))] = into[k & 1] + out[k] - sum * 0.25 }
+        let l = (out[0] - out[2] + out[4] - out[6]) * 0.5 * (0.35 + 0.65 * far) + early[0] * (1.0 - far) * 0.5
+        let r = (out[1] - out[3] + out[5] - out[7]) * 0.5 * (0.35 + 0.65 * far) + early[1] * (1.0 - far) * 0.5
+        // The gate stays open while there is sound and for the time asked after it.
+        if gate > 0.0 {
+            if z[o + 3] > 0.01 { z[o + 5] = gate } else { z[o + 5] = std.f32.max(0.0, z[o + 5] - 1.0) }
+            z[o + 6] += ((if z[o + 5] > 0.0 { 1.0 } else { 0.0 }) - z[o + 6]) * q1
+        } else { z[o + 6] = 1.0 }
+        let ride = z[o + 6] / (1.0 + duck * 14.0 * z[o + 3])
+        let (m, s) = ((l + r) * 0.5, (l - r) * 0.5 * v[a + 10])
+        w[6 * n + i] = (m + s) * ride
+        w[7 * n + i] = (m - s) * ride
+    }
+    let tilt = v[a + 6]
+    let m = o + 72
+    for ch in 0..2u64 {
+        let (f, t) = ((6 + ch) * n, (7 + ch) * n)
+        // Tone of the reverb alone: brightness, lows and highs.
+        shelf_fast(5000.0, tilt * 9.0 + v[a + 16], true, c.rate, mut w, f, t, mut z, m + ch * 8)
+        shelf_fast(220.0, v[a + 15], false, c.rate, mut w, f, t, mut z, m + 2 + ch * 8)
+    }
+    for i in 0..n {
+        z[o + 1] += (v[a + 2] - z[o + 1]) * c.coef
+        // Up to half, only the reverb grows; from there on the direct sound leaves.
+        let (dry, wet) = (std.f32.min(1.0, 2.0 - 2.0 * z[o + 1]), std.f32.min(1.0, 2.0 * z[o + 1]))
+        w[i] = w[i] * dry + w[6 * n + i] * wet
+        w[n + i] = w[n + i] * dry + w[7 * n + i] * wet
+    }
+    z[o] = ((pos + n) & (PRE - 1)).to_f32()
+    z[o + 2] = ph
+    0.0
+}
+
+/// A gentle shelf worked out on the spot.
+@inline
+fn shelf_fast(hz: f32, db: f32, high: bool, rate: f32, mut w: [f32], from: u64, to: u64, mut z: [f32], m: u64) {
+    let g = from_db(db) - 1.0
+    let f = if high { svf_high(hz, rate, 0.6) } else { svf_low(hz, rate, 0.6) }
+    // 1 + g * half would dip at the corner; the shelf below does not.
+    let a = std.f32.sqrt(1.0 + g)
+    let r = std.f32.sqrt(a)
+    let k = f[1]
+    if high { svf([f[0] * r, k, a * a, k * (a - a * a), 1.0 - a * a], mut w, from, to, mut z, m) }
+    else { svf([f[0] / r, k, 1.0, k * (a - 1.0), a * a - 1.0], mut w, from, to, mut z, m) }
+}
+
+// ---- Filter that moves
+
+fn run_filter(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let g = a + 14
+    let parallel = v[g] > 0.5
+    let drive = from_db(v[g + 1])
+    let (from, inc) = turn(v[g + 2].to_u64(), v[g + 3], c, z[o])
+    let ph = from
+    let wave = v[g + 4].to_u64()
+    if first_time(mut z, h) { z[o + 4] = 1.0 }
+    let (q1, q2) = (pace(v[g + 6], c.rate, 16.0), pace(v[g + 7], c.rate, 16.0))
+    if v[g + 1] > 0.0 { for i in 0..2 * n { w[i] = soft(w[i] * drive) / std.f32.sqrt(drive) } }
+    if parallel { for i in 0..2 * n { w[6 * n + i] = w[i]; w[8 * n + i] = 0.0 } }
+    let i: u64 = 0
+    while i < n {
+        let e = std.num.min(n, i + 16)
+        let top: f32 = 0.0
+        for k in i..e { top = std.f32.max(top, std.f32.max(w[4 * n + k].abs(), w[5 * n + k].abs())) }
+        z[o + 1] += (top - z[o + 1]) * (if top > z[o + 1] { q1 } else { q2 })
+        let was = ph
+        ph = std.f32.fract(ph + inc * (e - i).to_f32())
+        if ph < was {
+            // A new step of the random wave on every turn.
+            z[o + 2] = z[o + 3]
+            let s = (z[o + 4].to_u64().to_u32().wrapping_mul(1140671485).wrapping_add(12820163)) & 0xFFFFFF
+            z[o + 4] = s.to_f32()
+            z[o + 3] = s.to_f32() / 8388608.0 - 1.0
+        }
+        let env = unit((to_db(z[o + 1]) + 48.0) / 48.0)
+        for f in 0..2u64 {
+            let p = a + f * 7
+            let kind = v[p].to_u64()
+            if kind == 0 { continue }
+            for ch in 0..2u64 {
+                let t = std.f32.fract(ph + (if ch == 1 { v[g + 5] / 360.0 } else { 0.0 }))
+                let y = match wave { 0 => std.f32.sin(t * 6.2831855), 1 => 1.0 - 4.0 * (t - 0.5).abs(), 2 => 1.0 - 2.0 * t, 3 => if t < 0.5 { 1.0 } else { -1.0 }, _ => z[o + 3] }
+                // Square and random waves change in steps, softened so they do not click.
+                let to = std.f32.ln(v[p + 2]) + 0.6931472 * (y * v[p + 5] + env * v[p + 6])
+                let at = o + 8 + f * 32 + ch * 16
+                if z[at] == 0.0 { z[at] = to }
+                z[at] += (to - z[at]) * 0.25
+                let hz = std.f32.max(16.0, std.f32.min(std.f32.min(21000.0, c.rate * 0.45), std.f32.exp(z[at])))
+                if ch == 0 { z[h + Z_SHOW + f] = hz }
+                let res = v[p + 3]
+                let s = [1u64, 2, 4][v[p + 1].to_u64()]
+                let base = if parallel { 6 * n } else { 0 }
+                if parallel && f == 0 { for k in i..e { w[(10 + ch) * n + k] = w[(6 + ch) * n + k] } }
+                if parallel && f == 1 { for k in i..e { w[(10 + ch) * n + k] = w[(6 + ch) * n + k] } }
+                let to_ch = if parallel { (10 + ch) * n } else { base + ch * n }
+                for q in 0..s {
+                    let r = if q == 0 { res * 0.70710677 } else { 0.70710677 }
+                    let k = 1.0 / r
+                    let x = match kind {
+                        1 => svf_low(hz, c.rate, r), 2 => svf_high(hz, c.rate, r), 3 => svf_band(hz, c.rate, r)
+                        4 => { let b = svf_band(hz, c.rate, r); [b[0], b[1], 1.0, -b[3], 0.0] }
+                        _ => { let b = svf_band(hz, c.rate, r); if q > 0 { [b[0], b[1], 1.0, 0.0, 0.0] } else { [b[0], b[1], 1.0, k * (from_db(v[p + 4]) - 1.0), 0.0] } }
+                    }
+                    svf(x, mut w, to_ch + i, to_ch + e, mut z, at + 1 + q * 2)
+                }
+                if parallel { for k in i..e { w[(8 + ch) * n + k] += w[(10 + ch) * n + k] } }
+            }
+        }
+        i = e
+    }
+    if parallel { for i in 0..2 * n { w[i] = w[8 * n + i] } }
+    z[o] = ph
+    0.0
+}
+
+// ---- Chorus and family
+
+fn run_mod(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let kind = v[a].to_u64()
+    let (ph, inc) = turn(v[a + 1].to_u64(), v[a + 2], c, z[o])
+    let (depth, feed, spread) = (v[a + 3], v[a + 4], v[a + 5] / 360.0)
+    if first_time(mut z, h) { z[o + 1] = v[a + 6]; z[o + 2] = depth }
+    let pos = z[o + 3].to_u64()
+    let ring = o + 256
+    let ms = c.rate / 1000.0
+    for i in 0..n {
+        ph = std.f32.fract(ph + inc)
+        z[o + 1] += (v[a + 6] - z[o + 1]) * c.coef
+        z[o + 2] += (depth - z[o + 2]) * c.coef
+        let (mix, d) = (z[o + 1], z[o + 2])
+        for ch in 0..2u64 {
+            let x = w[ch * n + i]
+            let t = ph + (if ch == 1 { spread } else { 0.0 })
+            let s = std.f32.sin(t * 6.2831855)
+            let b = ring + ch * 8192
+            let p = pos + i
+            let y = match kind {
+                0 => {
+                    z[b + (p & 8191)] = x + clamp1(z[o + 4 + ch] * feed)
+                    let s2 = std.f32.sin((t * 0.81 + 0.37) * 6.2831855)
+                    let q = (tap_at(z, b, 8192, p, (13.0 + 6.0 * d * s) * ms) + tap_at(z, b, 8192, p, (21.0 + 7.0 * d * s2) * ms)) * 0.6
+                    z[o + 4 + ch] = q
+                    x * (1.0 - mix * 0.5) + q * mix
+                }
+                1 => {
+                    let q = tap_at(z, b, 8192, p, std.f32.max(1.0, (3.2 + 2.9 * d * s) * ms))
+                    z[b + (p & 8191)] = x + soft(q * feed)
+                    x * (1.0 - mix * 0.5) + q * mix
+                }
+                2 => {
+                    // Six stages that only turn the phase; mixed with the original they carve moving notches.
+                    let f = std.f32.min(c.rate * 0.45, 700.0 * std.f32.pow(2.0, 2.2 * d * s))
+                    let k = (std.f32.tan(3.1415927 * f / c.rate) - 1.0) / (std.f32.tan(3.1415927 * f / c.rate) + 1.0)
+                    let q = x + soft(z[o + 4 + ch] * feed)
+                    for g in 0..6u64 { let m = o + 16 + ch * 8 + g; let e = k * q + z[m]; z[m] = q - k * e; q = e }
+                    z[o + 4 + ch] = q
+                    x * (1.0 - mix * 0.5) + q * mix * 0.5
+                }
+                3 => x * (1.0 - mix * d * (0.5 - 0.5 * s))
+                4 => { let r = std.f32.sin(ph * 6.2831855) * d * mix; x * (if ch == 0 { std.f32.sqrt(1.0 - r) } else { std.f32.sqrt(1.0 + r) }) }
+                _ => { z[b + (p & 8191)] = x; tap_at(z, b, 8192, p, (4.0 + 3.6 * d * s) * ms) }
+            }
+            w[ch * n + i] = y
+        }
+    }
+    z[o] = ph
+    z[o + 3] = ((pos + n) & 8191).to_f32()
+    0.0
+}
+
+// ---- Stereo image
+
+fn run_image(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let bands = std.num.max(1, std.num.min(4, v[a].to_u64()))
+    let b1 = std.f32.max(v[a + 2], v[a + 1] * 1.05)
+    let hz: [f32; 5] = [v[a + 1], b1, std.f32.max(v[a + 3], b1 * 1.05), 0.0, 0.0]
+    split(hz, bands, c.rate, n, mut z, o, mut w, 6 * n)
+    turn_dry(hz, bands, c, mut z, o, mut w)
+    let m = o + SPLIT_LEN
+    let ring = o + 512
+    if first_time(mut z, h) { for b in 0..4u64 { z[m + b] = v[a + 4 + b] } }
+    let pos = z[m + 8].to_u64()
+    let spread = v[a + 8] * 0.7
+    let back = std.num.min(4095, (v[a + 9] * c.rate / 1000.0).to_u64())
+    for i in 0..n {
+        // The middle a little later goes in opposite to each side: wide, and gone again in mono.
+        z[ring + ((pos + i) & 4095)] = (w[i] + w[n + i]) * 0.5
+        w[18 * n + i] = z[ring + ((pos + i + 4096 - back) & 4095)] * spread
+    }
+    for i in 0..2 * n { w[i] = 0.0 }
+    for b in 0..bands {
+        let at = (6 + 2 * b) * n
+        let to = v[a + 4 + b]
+        for i in 0..n {
+            z[m + b] += (to - z[m + b]) * c.coef
+            let x = z[m + b]
+            let k = if x < 0.0 { 1.0 + x } else { 1.0 + x * x + x * 0.8 }
+            let (mid, s) = ((w[at + i] + w[at + n + i]) * 0.5, (w[at + i] - w[at + n + i]) * 0.5 * k)
+            w[i] += mid
+            w[n + i] += s
+        }
+    }
+    if spread > 0.0 {
+        // Only above 300 Hz: wide lows disappear on small speakers.
+        svf(svf_high(300.0, c.rate, 0.7), mut w, 18 * n, 19 * n, mut z, m + 10)
+        for i in 0..n { w[n + i] += w[18 * n + i] }
+    }
+    if v[a + 10] > 20.5 { for k in 0..2u64 { svf(svf_high(v[a + 10], c.rate, 0.7071), mut w, n, 2 * n, mut z, m + 12 + k * 2) } }
+    let (ll, rr, lr): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for i in 0..n {
+        let (x, y) = (w[i] + w[n + i], w[i] - w[n + i])
+        w[i] = x
+        w[n + i] = y
+        ll += x * x
+        rr += y * y
+        lr += x * y
+    }
+    // How alike both sides are, from -1 to 1.
+    let k = pace(300.0, c.rate, n.to_f32())
+    z[m + 20] += (ll - z[m + 20]) * k
+    z[m + 21] += (rr - z[m + 21]) * k
+    z[m + 22] += (lr - z[m + 22]) * k
+    z[h + Z_SHOW] = z[m + 22] / std.f32.max(0.0000001, std.f32.sqrt(z[m + 20] * z[m + 21]))
+    z[m + 8] = ((pos + n) & 4095).to_f32()
+    0.0
+}

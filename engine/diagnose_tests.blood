@@ -1,0 +1,44 @@
+namespace bdaw
+
+fn heard(st: Studio) -> Vec<f32> fails { PlanError } {
+    let r = Rig.new(64)
+    let _ = settle(mut r, plan_of(st, [])?, 100)
+    r.meters.clone()
+}
+
+test "a muted bus is found, repaired through a preview and undone" {
+    let st = Studio.new(Session.starter("s", "S"))
+    let _ = ask(mut st, "m", op("mute_set", Args { targets: ["voces"], on: .Some(true) }))
+    let broken = st.session.mix.clone()
+    let d = diagnose(st.session.mix, "voz", heard(st)?, false)
+    assert d.cause == "muted" && d.steps[d.steps.len() - 1].strip == "voces"
+    // The first silent point comes right after a point that had signal.
+    assert d.steps[d.steps.len() - 2].ok && !d.steps[d.steps.len() - 1].ok
+    let who = Actor.owner("asistente")
+    let p = st.handle(who, Request { request_id: "p", mode: "preview", revision: st.session.revision, operations: d.fix.clone() }, 1)
+    assert p.ok && p.changes.len() == 1
+    assert st.handle(who, Request { request_id: "c", mode: "commit", plan: p.plan.clone() }, 2).ok
+    assert diagnose(st.session.mix, "voz", heard(st)?, false).cause == "ok"
+    let _ = ask(mut st, "u", op("undo", Args {}))
+    assert st.session.mix == broken
+}
+
+test "each cause has its own answer" {
+    let cases: Vec<(str, Op)> = [
+        ("fader_down", op("fader_set", Args { targets: ["voz"], db: .Some(-120.0) }))
+        ("other_solo", op("solo_set", Args { targets: ["guitarra"], on: .Some(true) }))
+        ("no_output", op("output_set", Args { targets: ["voz"] }))
+        ("monitor_off", op("monitor_set", Args { targets: ["voz"], on: .Some(false) }))
+        ("no_input", op("input_set", Args { targets: ["voz"], input: 9 }))
+    ]
+    for c in cases {
+        let st = Studio.new(Session.starter("s", "S"))
+        assert ask(mut st, "x", c.1.clone()).ok
+        let d = diagnose(st.session.mix, "voz", heard(st)?, false)
+        assert d.cause == c.0
+        for o in d.fix {
+            assert ask(mut st, "fix", o.clone()).ok
+            assert diagnose(st.session.mix, "voz", heard(st)?, false).cause == "ok"
+        }
+    }
+}

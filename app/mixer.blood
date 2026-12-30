@@ -1,0 +1,205 @@
+/// The mixer: one channel for each strip, with everything it does from top to bottom.
+namespace bdaw_app
+
+priv const NARROW: f32 = 86.0
+priv const BROAD: f32 = 116.0
+
+/// Tracks, buses and headphone mixes in their order. The master has its own place.
+priv fn channel_order(m: bdaw.Mix) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for kind in ["track", "bus", "cue"] { for i in 0..m.strips.len() { if m.strips[i].kind == kind { out.push(i) } } }
+    out
+}
+
+priv fn buttons(s: bdaw.Strip, i: u64, w: f32, h: f32, mut v: ui.View<Msg>) {
+    if s.kind == "track" {
+        knob(mut v, "r", "R", if s.arm { "Quitar de la grabación: ${s.name}" } else { "Preparar ${s.name} para grabar (R de Rec)" }, s.arm, RED, w, h, .Flip { key: .Arm, strip: i })
+        knob(mut v, "e", "E", if s.monitor { "Dejar de escuchar la entrada de ${s.name}" } else { "Escuchar en vivo la entrada de ${s.name} (E de Entrada)" }, s.monitor, GREEN, w, h, .Flip { key: .Hear, strip: i })
+    }
+    knob(mut v, "m", "M", if s.mute { "Volver a oír ${s.name}" } else { "Silenciar ${s.name} (M de Mute)" }, s.mute, AMBER, w, h, .Flip { key: .Mute, strip: i })
+    if s.kind != "master" { knob(mut v, "s", "S", if s.solo { "Quitar el solo de ${s.name}" } else { "Oír solo ${s.name} (S de Solo)" }, s.solo, YELLOW, w, h, .Flip { key: .Solo, strip: i }) }
+}
+
+/// A flat slider `w` points wide. The colour starts at `from`.
+priv fn slide(mut v: ui.View<Msg>, key: str, w: f32, t: f32, from: f32, tint: u32, says: str, send: f32 -> Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 22.0 } }) { mut v =>
+        let x = 6.0 + t * (w - 12.0)
+        let zero = 6.0 + from * (w - 12.0)
+        let _ = v.paint_rect(block(0.0, 9.5, w, 3.0, rgb(0x34373B), 1.5))
+        let _ = v.paint_rect(block(std.f32.min(x, zero), 9.5, std.f32.abs(x - zero), 3.0, rgb(tint), 1.5))
+        let _ = v.paint_rect(block(x - 5.5, 6.5, 11.0, 11.0, rgb(0x000000).with_alpha(0.45), 5.5))
+        let _ = v.paint_rect(block(x - 5.5, 5.5, 11.0, 11.0, rgb(0xE6E8EA), 5.5))
+        v.on_drag { ev => if ev.kind is .Cancel { Option<Msg>.None } else if ev.kind is .End { .Some(.Drop) } else { .Some(send(ui.clamp01((ev.x - ev.rect.x - 6.0) / (w - 12.0)))) } }
+        v.describe_label(says)
+    }
+}
+
+priv fn draw_mixer(d: Desk, f: Frame, mut v: ui.View<Msg>) {
+    let order = channel_order(d.s.mix)
+    let n = order.len()
+    let all = (n + 1).to_f32() * (NARROW + 1.0) <= f.work
+    let room = if all { f.work } else { f.work - 53.0 }
+    let show = if all { n } else { std.num.max(1, (room / (NARROW + 1.0)).to_u64() - 1) }
+    // Channels widen to use the window instead of leaving it empty.
+    let w = std.f32.min(BROAD, room / (show + 1).to_f32() - 1.0)
+    let last = n - std.num.min(show, n)
+    let from = std.num.min(d.bank, last)
+    v.row("mixer", ui.Box { h: .Fixed { pt: f.mixer }, gap: 1.0, style: v.style(ui.Style { bg: .Some(rgb(BG)), pad: ui.Insets { left: 0.0, top: 1.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+        for k in from..std.num.min(from + show, n) { draw_channel(d, f, order[k], w, mut v) }
+        v.rect("rest", ui.Box { h: .Fill, style: panel(mut v, 0x131416) })
+        if !all {
+            v.col("bank", ui.Box { w: .Fixed { pt: 52.0 }, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(4.0, 12.0), style: panel(mut v, DECK) }) { mut v =>
+                tap(mut v, "prev", .Left, "Ver los canales anteriores", false, GREEN, INK, 40.0, 34.0, .Bank { first: from - std.num.min(show, from) })
+                tap(mut v, "next", .Right, "Ver los canales siguientes", false, GREEN, INK, 40.0, 34.0, .Bank { first: std.num.min(from + show, last) })
+                v.text("at", "${from + 1}-${from + show}", words(mut v, 11.0, INK, ui.FACE_REGULAR))
+                v.text("of", "de $n", words(mut v, 11.0, DIM, ui.FACE_REGULAR))
+            }
+        }
+        if d.s.mix.find("master") is .Some(i) { draw_channel(d, f, i, w, mut v) }
+    }
+}
+
+priv fn short_fx(kind: str) -> str {
+    match kind { "eq" => "EQ", "comp" => "Comp", "limit" => "Maxim", "multi" => "Multi", "deess" => "De-ess", "gate" => "Gate", "sat" => "Satura", "excite" => "Excita", "image" => "Imagen", "shaper" => "Suaviza", "match" => "Igualar", "rebal" => "Rebal", "vinteq" => "Bulbos", "mod" => "Modula", "util" => "Útil", "denoise" => "Ruido", _ => bdaw.fx_name(kind) }
+}
+
+priv fn draw_channel(d: Desk, f: Frame, i: u64, w: f32, mut v: ui.View<Msg>) {
+    let s = d.s.mix.strips[i]
+    let tint = tint_of(d.s.mix, i)
+    let mine = d.chosen() == i
+    // Rows for effects and for sends. A low mixer keeps room for the fader first.
+    let (fx, sends): (u64, u64) = if f.mixer < 320.0 { (0, 1) } else if f.mixer < 390.0 { (1, 2) } else if f.mixer < 520.0 { (2, 2) } else { (3, 4) }
+    let rows = (fx + sends).to_f32() * 20.0
+    let fader = std.f32.max(76.0, f.mixer - 133.0 - rows)
+    v.col_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { left: 6.0, top: 9.0, right: 6.0, bottom: 0.0 }, style: panel(mut v, if mine { 0x222427 } else { DECK }) }) { mut v =>
+        if rows > 0.0 {
+            v.col("rack", ui.Box { h: .Fixed { pt: rows - 3.0 }, gap: 3.0 }) { mut v =>
+                for k in 0..fx {
+                    v.row_ix(100 + k, ui.Box { w: .Fixed { pt: w - 12.0 }, h: .Fixed { pt: 17.0 } }) { mut v =>
+                        if k < s.fx.len() {
+                            let x = s.fx[k]
+                            let (id, on) = (x.id, x.on)
+                            if k + 1 == fx && s.fx.len() > fx { chip(mut v, "+${s.fx.len() - k} más", DIM, true, w - 12.0, "Ver los ${s.fx.len()} efectos de ${s.name}", .AddFx { strip: i }) }
+                            else {
+                                chip(mut v, if x.kind == "au" { x.label() } else { short_fx(x.kind) }, if x.on { fx_hue(x.kind) } else { 0x55585D }, x.on, w - 12.0, "${x.label()} de ${s.name}. Clic para abrirlo, clic derecho para ${if x.on { "apagarlo" } else { "encenderlo" }}", .OpenFx { id })
+                                v.on_input_masked(ui.InputMask.of(.Down), { move ev => if ev.kind is .Down { button, clicks } { if button is .Right { return ui.Reply<Msg>.Send(.FxOn { id, on: !on }) } }; ui.Reply<Msg>.Pass })
+                            }
+                        } else if k == s.fx.len() { chip(mut v, "+ Efecto", DIM, false, w - 12.0, "Agregar un efecto a ${s.name}", .Browse { strip: i }) }
+                    }
+                }
+                for k in 0..std.num.min(s.sends.len(), sends) { draw_send(d, i, k, w - 12.0, 17.0, 10.0, mut v) }
+            }
+        }
+        draw_pan(d, s, i, tint, mut v)
+        draw_fader(d, s, i, w - 14.0, fader, tint, mut v)
+        v.stack("db", ui.Box { w: .Fixed { pt: w - 12.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
+            let _ = v.paint_text(db_words(s.db), ui.PaintText { at: ui.Rect { x: 0.0, y: 1.0, w: w - 12.0, h: 14.0 }, color: rgb(if d.rides.find_index({ r => r.0 == s.id && r.1 == "db" }).is_some() { RED } else if s.rides("db") && s.ride != "off" { GREEN } else { REST }), font: face_mid(11.0, ui.FACE_TABULAR_MONO) })
+        }
+        v.row("b", ui.Box { w: .Hug, gap: 3.0 }) { mut v => buttons(s, i, std.f32.min(26.0, (w - 21.0) / 4.0), 20.0, mut v) }
+        // The plate: what this channel is, in its colour.
+        v.row("name", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 }, gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(rgb(DECK), rgb(tint), if mine { 0.42 } else { 0.17 })) }) }) { mut v =>
+            v.on_click(.Pick { strip: i })
+            let to = if d.s.mix.find(s.out) is .Some(x) { "sale a ${d.s.mix.strips[x].name}" } else if s.hw > 0 { "salida ${s.hw}-${s.hw + 1}" } else { "se oye solo en el celular" }
+            v.describe_label("${s.name}, $to")
+            let ink = ui.Color.over_srgb(rgb(tint), rgb(0xFFFFFF), if mine { 0.85 } else { 0.45 })
+            icon(mut v, "i", icon_of(s), 15.0, 16.0, 28.0, ink)
+            v.text_box("n", s.name, .Fixed { pt: w - 38.0 }, .Fixed { pt: 15.0 }, v.style(ui.Style { font: face(11.5, ui.FACE_MEDIUM), color: .Some(ink) }))
+        }
+    }
+    v.on_input_masked(ui.InputMask.of(.Down), { move ev =>
+        if ev.kind is .Down { button, clicks } { if button is .Right { return ui.Reply<Msg>.Send(.Menu { aim: .Strip { strip: i }, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }) } }
+        ui.Reply<Msg>.Pass
+    })
+}
+
+/// A small slot. One in use has a mark in the colour of what it holds.
+priv fn chip(mut v: ui.View<Msg>, label: str, ink: u32, on: bool, w: f32, says: str, move msg: Msg) {
+    v.stack("c", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 17.0 }, style: v.style(ui.Style { radius: 4.0, bg: .Some(if on { rgb(0x2C2E32) } else { rgb(0x000000).with_alpha(0.16) }), hover_bg: .Some(rgb(0x393C41)), clip_children: true }) }) { mut v =>
+        if on && ink != DIM { let _ = v.paint_rect(block(0.0, 0.0, 2.5, 17.0, rgb(ink), 0.0)) }
+        let _ = v.paint_text(label, ui.PaintText { at: ui.Rect { x: 8.0, y: 2.0, w: w - 11.0, h: 13.0 }, color: rgb(if on { INK } else { 0x7C8085 }), font: face(10.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }) })
+        v.on_click(move msg)
+        v.describe_label(says)
+    }
+}
+
+priv fn draw_send(d: Desk, i: u64, k: u64, w: f32, h: f32, size: f32, mut v: ui.View<Msg>) {
+    let s = d.s.mix.strips[i]
+    let x = s.sends[k]
+    let name = name_in(d.s.mix, x.bus)
+    let hue: u32 = if x.post { GREEN } else { CUE }
+    v.stack_ix(k, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(rgb(0x000000).with_alpha(0.28)), radius: 4.0, clip_children: true }) }) { mut v =>
+        let long = w * travel(x.db.to_f32())
+        let _ = v.paint_rect(block(0.0, 0.0, long, h, rgb(hue).with_alpha(0.20), 0.0))
+        let _ = v.paint_rect(block(0.0, h - 2.0, long, 2.0, rgb(hue), 0.0))
+        v.on_drag { ev => if ev.kind is .Cancel { Option<Msg>.None } else if ev.kind is .End { .Some(.Drop) } else { .Some(.Send { strip: i, send: k, db: untravel(ev.ratio_x()) }) } }
+        v.describe_label("Envío de ${s.name} a $name, ${db_words(x.db)} dB, ${if x.post { "después del fader" } else { "antes del fader" }}. Arrastra para cambiarlo")
+        v.row("t", ui.Box { h: .Fill, align: .Center, gap: 5.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            v.text_box("n", name, .Fill, .Hug, words(mut v, size, INK, ui.FACE_MEDIUM))
+            if w > 150.0 { v.text("db", db_words(x.db), words(mut v, size, INK, ui.FACE_TABULAR_MONO)) }
+        }
+    }
+}
+
+/// A dial that turns with the hand going up and down. Two clicks return it to `rest`.
+priv fn turner(mut v: ui.View<Msg>, d: Desk, key: str, size: f32, t: f32, from: f32, rest: f32, tint: u32, on: bool, says: str, send: f32 -> Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size } }) { mut v =>
+        dial(mut v, size, t, from, tint, on)
+        v.on_drag { ev =>
+            match ev.kind {
+                .Cancel => .None
+                .End => .Some(.Drop)
+                .Start => Option.Some(Msg.Hold { t })
+                .Move => .Some(send(ui.clamp01(d.hold + (ev.dx - ev.dy) / 150.0)))
+            }
+        }
+        v.describe_label(says)
+    }
+    v.on_input_masked(ui.InputMask.of(.Down), { move ev => if ev.kind is .Down { button, clicks } { if button is .Left && clicks == 2 { return ui.Reply<Msg>.Send(send(rest)) } }; ui.Reply<Msg>.Pass })
+}
+
+priv fn draw_pan(d: Desk, s: bdaw.Strip, i: u64, tint: u32, mut v: ui.View<Msg>) {
+    turner(mut v, d, "pan", 32.0, (s.pan.to_f32() + 1.0) / 2.0, 0.5, 0.5, tint, true, "Panorama de ${s.name}: ${pan_words(s.pan)}. Arrastra hacia arriba o abajo, dos clics al centro", { t =>
+        let p = t * 2.0 - 1.0
+        Msg.Pan { strip: i, pan: if std.f32.abs(p) < 0.03 { 0.0 } else { p } }
+    })
+}
+
+priv fn draw_fader(d: Desk, s: bdaw.Strip, i: u64, w: f32, h: f32, tint: u32, mut v: ui.View<Msg>) {
+    let room = h - 28.0
+    v.stack("fader", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        let t = travel(s.db.to_f32())
+        let y = 14.0 + (1.0 - t) * room
+        let mid = w * 0.34
+        let mx = w - 31.0
+        let _ = v.paint_rect(block(mid - 1.5, 8.0, 3.0, h - 16.0, rgb(WELL), 1.5))
+        // Level, with its brightest part held for a moment, and the numbers people mix by.
+        let at = s.slot * bdaw.METER_SLOT
+        let up = travel(bdaw.gain_to_db(d.levels[at + 1].to_f64()).to_f32())
+        let held = travel(bdaw.gain_to_db(d.holds[s.slot].to_f64()).to_f32())
+        let (hot, over) = (travel(-9.0), travel(-1.0))
+        let _ = v.paint_rect(block(mx, 14.0, 7.0, room, rgb(WELL), 2.0))
+        for z in [(0.0f32, hot, GREEN), (hot, over, YELLOW), (over, 1.0, RED)] {
+            let end = std.f32.min(up, z.1)
+            if end > z.0 { let _ = v.paint_rect(block(mx + 1.0, 14.0 + (1.0 - end) * room, 5.0, (end - z.0) * room, rgb(z.2), 0.0)) }
+        }
+        if held > 0.01 { let _ = v.paint_rect(block(mx + 1.0, 14.0 + (1.0 - held) * room, 5.0, 1.5, rgb(if d.holds[s.slot] >= 1.0 { RED } else if held > hot { YELLOW } else { GREEN }), 0.0)) }
+        // How much the compressor holds back, from the top down.
+        let down = d.levels[at + 2]
+        if down > 0.01 { let _ = v.paint_rect(block(mx - 5.0, 14.0, 3.0, std.f32.min(1.0, -bdaw.gain_to_db((1.0 - down).to_f64()).to_f32() / 24.0) * room, rgb(AMBER), 1.5)) }
+        for mark in [6.0f32, 0.0, -6.0, -12.0, -20.0, -40.0] {
+            let my = 14.0 + (1.0 - travel(mark)) * room
+            let _ = v.paint_rect(block(mid - 11.0, my, 22.0, 1.0, rgb(if mark == 0.0 { 0x6C7075 } else { 0x2D3033 }), 0.0))
+            if room > 110.0 { let _ = v.paint_text("${std.f32.abs(mark).to_u64()}", ui.PaintText { at: ui.Rect { x: mx + 11.0, y: my - 6.5, w: 20.0, h: 12.0 }, color: rgb(if mark == 0.0 { REST } else { 0x5C6066 }), font: face(9.0, ui.FACE_MEDIUM) }) }
+        }
+        cap(mut v, mid - 12.0, y - 14.0, 24.0, 28.0)
+        v.on_drag { ev =>
+            match ev.kind {
+                .Cancel | .End => .Some(.Drop)
+                .Start => Option.Some(Msg.Hold { t })
+                .Move => .Some(.Fader { strip: i, db: untravel(ui.clamp01(d.hold - ev.dy / room)) })
+            }
+        }
+        v.describe_label("Volumen de ${s.name}: ${db_words(s.db)} dB. Dos clics lo regresan a 0")
+    }
+    v.on_input_masked(ui.InputMask.of(.Down), { move ev => if ev.kind is .Down { button, clicks } { if button is .Left && clicks == 2 { return ui.Reply<Msg>.Send(.Fader { strip: i, db: 0.0 }) } }; ui.Reply<Msg>.Pass })
+}

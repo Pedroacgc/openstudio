@@ -1,0 +1,83 @@
+/// The mailbox of plugins, with the other side played here: it sends the sound back `trip` samples late.
+namespace bdaw
+
+priv struct Echo { line: Line, trip: u64, wait: u64, l: Vec<f32>, r: Vec<f32>, gain: f32 }
+priv fn echo(trip: u64, wait: u64, gain: f32, n: u64) -> Echo {
+    let f = Fx { trip, wait, ..Fx.fresh("aufx.test.test") }
+    Echo { line: Line.new([f], n), trip, wait, l: [], r: [], gain }
+}
+/// One block of `l`; `well` false when nothing comes back in time.
+priv fn Echo.step(mut e: Echo, l: [f32], well: bool) -> Vec<f32> {
+    let n = e.line.n
+    let o = LINE_POOL + HEAD + 2 * PLUG_DRY
+    let done = e.l.len()
+    e.line.state[o + X_GOOD] = if well { 1.0 } else { 0.0 }
+    for i in 0..n {
+        let k = done + i
+        let x: f32 = if k >= e.trip + e.wait { e.l[k - e.trip - e.wait] } else { 0.0 }
+        e.line.state[o + BOX_HEAD + 2 * BOX + i] = x * e.gain
+        e.line.state[o + BOX_HEAD + 3 * BOX + i] = x * e.gain
+    }
+    let x: Vec<f32> = []
+    for i in 0..n { x.push(l[i]) }
+    let (a, _) = e.line.run(x.clone(), x)
+    assert e.line.state[o + X_SENT] == n.to_f32()
+    for i in 0..n { e.l.push(e.line.state[o + BOX_HEAD + i]) }
+    a
+}
+
+test "a plugin sounds as late as the plan says" {
+    let e = echo(256, 100, 0.5, 128)
+    assert e.line.late == 356
+    let x = sine(440.0, 0.4, 128 * 100)
+    let y: Vec<f32> = []
+    for k in 0..100u64 { for v in e.step(x[k * 128..(k + 1) * 128], true) { y.push(v) } }
+    // Half as loud, moved by the trip and by its own delay.
+    for i in 4000..12000u64 { assert (y[i] - x[i - 356] * 0.5).abs() < 0.00001 }
+}
+
+test "without the plugin the sound goes on, no louder and without clicks" {
+    let e = echo(256, 0, 0.5, 128)
+    let x = sine(440.0, 0.4, 128 * 1200)
+    let y: Vec<f32> = []
+    for k in 0..1200u64 { for v in e.step(x[k * 128..(k + 1) * 128], k < 400 || k >= 800) { y.push(v) } }
+    let (step, top): (f32, f32) = (0.0, 0.0)
+    for i in 1000..y.len() { step = std.f32.max(step, (y[i] - y[i - 1]).abs()); top = std.f32.max(top, y[i].abs()) }
+    // The sine alone moves 0.0115 a sample at this level.
+    assert step < 0.02
+    assert top < 0.23
+    // It keeps the time of the plan and the level the plugin had.
+    for i in 60000..100000u64 { assert (y[i] - x[i - 256] * 0.5).abs() < 0.02 }
+    for i in 110000..150000u64 { assert (y[i] - x[i - 256] * 0.5).abs() < 0.0001 }
+}
+
+test "a plugin that never started lets the sound through, never over full scale" {
+    let e = echo(128, 0, 1.0, 128)
+    let x = sine(440.0, 3.0, 128 * 60)
+    let y: Vec<f32> = []
+    for k in 0..60u64 { for v in e.step(x[k * 128..(k + 1) * 128], false) { y.push(v) } }
+    let top: f32 = 0.0
+    for v in y { top = std.f32.max(top, v.abs()) }
+    assert top <= 1.0 && top > 0.9
+}
+
+test "a plugin joins the chain by its name, and its text brings it back" {
+    let st = Studio.new(Session.starter("a", "a"))
+    assert ask(mut st, "p1", op("fx_add", Args { targets: ["voz"], fx: "aufx.dcmp.appl", label: "AUDynamicsProcessor" })).ok
+    let i = st.session.mix.find("voz") ?? 999
+    let f = st.session.mix.strips[i].fx[st.session.mix.strips[i].fx.len() - 1].clone()
+    assert f.kind == "au" && f.plug == "aufx.dcmp.appl" && f.label() == "AUDynamicsProcessor"
+    let g = f.with("blend", 0.5)
+    assert fx_code(g) == "aufx.dcmp.appl blend=0.5"
+    let .Some(back) = Fx.read(fx_code(g)) else { assert false; return }
+    assert back.plug == f.plug && back.values == g.values
+    assert !ask(mut st, "p2", op("fx_add", Args { targets: ["voz"], fx: "aufx.dc/p.appl" })).ok
+    assert !ask(mut st, "p3", op("fx_add", Args { targets: ["voz"], fx: "au" })).ok
+    let s = st.session.clone()
+    for k in 0..s.mix.strips[i].fx.len() { if s.mix.strips[i].fx[k].kind == "au" { s.mix.strips[i].fx[k].door = 3; s.mix.strips[i].fx[k].trip = 256; s.mix.strips[i].fx[k].wait = 44 } }
+    let .Ok(p) = (try plan_for(s, Transport {}, [], [], 1, 128, 0)) else { assert false; return }
+    assert p.ints[H_PLUGS] == 1
+    let at = p.ints[H_PLUGS_AT]
+    assert at + P_LEN == p.ints.len() && p.ints[at] == 3 && p.ints[at + 2] == 256
+    assert p.ints[H_LATE] >= 300
+}

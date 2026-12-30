@@ -1,0 +1,245 @@
+/// The keyboard: one table says which keys there are, what each one does and how the help shows it.
+/// Everyday keys are the ones people already know from other studios.
+namespace bdaw_app
+
+/// `show` is what the help prints, with a space between keys that go down together. Empty for a
+/// second way to do the same.
+pub struct Short { group: u64, key: ui.KeyIn, mods: ui.Mods, msg: Msg, show: str = "", says: str = "" }
+
+const GROUPS: [str; 5] = ["Transporte", "Regiones", "Canales", "Ver", "Sesión"]
+
+const PLAIN: ui.Mods = ui.Mods {}
+const CMD: ui.Mods = ui.Mods { cmd: true }
+const SHIFT: ui.Mods = ui.Mods { shift: true }
+const OPT: ui.Mods = ui.Mods { opt: true }
+const CTRL: ui.Mods = ui.Mods { ctrl: true }
+const CMD_SHIFT: ui.Mods = ui.Mods { cmd: true, shift: true }
+const CMD_OPT: ui.Mods = ui.Mods { cmd: true, opt: true }
+const OPT_SHIFT: ui.Mods = ui.Mods { opt: true, shift: true }
+
+priv fn ch(c: u32) -> ui.KeyIn { .Char { ch: c } }
+
+/// `s` is what the tracks show now and `w` how wide they are.
+pub fn shorts(d: Desk, f: Frame, s: Span, w: f32) -> Vec<Short> {
+    let at = d.chosen()
+    let head = (d.st[ST_POS].to_f32() / d.s.rate.to_f32() - s.left) * s.per
+    let mid = if head > 0.0 && head < w { head } else { w / 2.0 }
+    let out: Vec<Short> = [
+        Short { group: 0, key: .Space, mods: PLAIN, msg: .Play, show: "Espacio", says: "Reproducir o detener. También termina la toma" }
+        Short { group: 0, key: ch('r'), mods: PLAIN, msg: .Rec, show: "R", says: "Grabar o terminar la toma" }
+        Short { group: 0, key: .Enter, mods: PLAIN, msg: .Start, show: "Enter", says: "Volver al inicio" }
+        Short { group: 0, key: .Home, mods: PLAIN, msg: .Start }
+        Short { group: 0, key: .End, mods: PLAIN, msg: .Finish, show: "Fin", says: "Ir al final" }
+        Short { group: 0, key: ch(','), mods: PLAIN, msg: .Bars { by: -1 }, show: ",", says: "Un compás atrás" }
+        Short { group: 0, key: ch('.'), mods: PLAIN, msg: .Bars { by: 1 }, show: ".", says: "Un compás adelante" }
+        Short { group: 0, key: ch(','), mods: OPT, msg: .Bars { by: -4 }, show: "Opción ,", says: "Cuatro compases atrás" }
+        Short { group: 0, key: ch('.'), mods: OPT, msg: .Bars { by: 4 }, show: "Opción .", says: "Cuatro compases adelante" }
+        Short { group: 0, key: ch('c'), mods: PLAIN, msg: .Loop, show: "C", says: "Ciclo" }
+        Short { group: 0, key: ch('u'), mods: PLAIN, msg: .Around, show: "U", says: "Ciclo sobre las regiones elegidas" }
+        Short { group: 0, key: ch('p'), mods: PLAIN, msg: .Punch, show: "P", says: "Punch" }
+        Short { group: 0, key: ch('k'), mods: PLAIN, msg: .Click, show: "K", says: "Metrónomo" }
+        Short { group: 0, key: ch('k'), mods: SHIFT, msg: .Count, show: "Mayús K", says: "Cuenta antes de grabar" }
+
+        Short { group: 2, key: .Up, mods: PLAIN, msg: .Step { down: false }, show: "↑", says: "Canal anterior" }
+        Short { group: 2, key: .Down, mods: PLAIN, msg: .Step { down: true }, show: "↓", says: "Canal siguiente" }
+        Short { group: 2, key: ch('m'), mods: PLAIN, msg: .Flip { key: .Mute, strip: at }, show: "M", says: "Silenciar" }
+        Short { group: 2, key: ch('s'), mods: PLAIN, msg: .Flip { key: .Solo, strip: at }, show: "S", says: "Solo" }
+        Short { group: 2, key: ch('m'), mods: OPT, msg: .Quiet { solo: false }, show: "Opción M", says: "Quitar todos los silencios" }
+        Short { group: 2, key: ch('s'), mods: OPT, msg: .Quiet { solo: true }, show: "Opción S", says: "Quitar todos los solos" }
+        Short { group: 2, key: ch('r'), mods: CTRL, msg: .Flip { key: .Arm, strip: at }, show: "Control R", says: "Preparar para grabar" }
+        Short { group: 2, key: ch('i'), mods: CTRL, msg: .Flip { key: .Hear, strip: at }, show: "Control I", says: "Oír la entrada" }
+        Short { group: 2, key: .Up, mods: SHIFT, msg: .Louder { strip: at, by: 1.0 }, show: "Mayús ↑", says: "Subir 1 dB" }
+        Short { group: 2, key: .Down, mods: SHIFT, msg: .Louder { strip: at, by: -1.0 }, show: "Mayús ↓", says: "Bajar 1 dB" }
+        Short { group: 2, key: ch('e'), mods: PLAIN, msg: .Browse { strip: at }, show: "E", says: "Agregar un efecto" }
+        Short { group: 2, key: ch('a'), mods: CMD_OPT, msg: .Add { kind: "track" }, show: "Cmd Opción A", says: "Pista de audio nueva" }
+        Short { group: 2, key: ch('n'), mods: CMD_OPT, msg: .Menu { aim: .New, x: 8.0 + f.inspect, y: f.top + ruler_h(d) + 2.0 }, show: "Cmd Opción N", says: "Pista, bus o audífonos nuevos" }
+        Short { group: 2, key: .Enter, mods: SHIFT, msg: .Rename { aim: .Strip { strip: at } }, show: "Mayús Enter", says: "Cambiar el nombre" }
+        Short { group: 2, key: .Backspace, mods: CMD, msg: .Remove { strip: at }, show: "Cmd Borrar", says: "Borrar el canal" }
+
+        Short { group: 3, key: ch('x'), mods: PLAIN, msg: .Mixer { single: f.single }, show: "X", says: "Mezclador" }
+        Short { group: 3, key: ch('i'), mods: PLAIN, msg: .Inspect { docks: f.docks }, show: "I", says: "Ajustes del canal" }
+        Short { group: 3, key: ch('a'), mods: PLAIN, msg: .Curves, show: "A", says: "Automatización" }
+        Short { group: 3, key: ch('b'), mods: CMD, msg: .Mastering, show: "Cmd B", says: "Masterizar y exportar" }
+        Short { group: 3, key: ch('z'), mods: PLAIN, msg: .Look { w }, show: "Z", says: "Ver lo elegido o toda la sesión" }
+        Short { group: 3, key: .Right, mods: CMD, msg: zoomed(s, mid, 1.5), show: "Cmd →", says: "Acercar" }
+        Short { group: 3, key: .Left, mods: CMD, msg: zoomed(s, mid, 1.0 / 1.5), show: "Cmd ←", says: "Alejar" }
+        Short { group: 3, key: .Down, mods: CMD, msg: .Tall { by: 1.25 }, show: "Cmd ↓", says: "Pistas más altas" }
+        Short { group: 3, key: .Up, mods: CMD, msg: .Tall { by: 0.8 }, show: "Cmd ↑", says: "Pistas más bajas" }
+        Short { group: 3, key: ch('n'), mods: PLAIN, msg: .Snap, show: "N", says: "Ajustar al compás" }
+
+        Short { group: 4, key: ch('z'), mods: CMD, msg: .Undo, show: "Cmd Z", says: "Deshacer" }
+        Short { group: 4, key: ch('z'), mods: CMD_SHIFT, msg: .Redo, show: "Mayús Cmd Z", says: "Rehacer" }
+        Short { group: 4, key: ch('i'), mods: CMD, msg: .Import, show: "Cmd I", says: "Importar audio" }
+        Short { group: 4, key: ch('i'), mods: CMD_SHIFT, msg: .Import }
+        Short { group: 4, key: ch('s'), mods: CMD, msg: .Saved, show: "Cmd S", says: "Todo se guarda solo" }
+        Short { group: 4, key: ch('?'), mods: SHIFT, msg: .Help, show: "?", says: "Ver estos atajos" }
+        Short { group: 4, key: ch('?'), mods: PLAIN, msg: .Help }
+        Short { group: 4, key: ch('k'), mods: OPT, msg: .Help }
+        Short { group: 4, key: .Escape, mods: PLAIN, msg: .Shut, show: "Esc", says: "Cerrar lo que está abierto" }
+    ]
+    // The same key gives another character in each keyboard: zoom answers to both.
+    for m in [CMD, CMD_SHIFT] { for c in [43u32, 61] { out.push(Short { group: 3, key: ch(c), mods: m, msg: zoomed(s, mid, 1.5) }) } }
+    out.push(Short { group: 3, key: ch('-'), mods: CMD, msg: zoomed(s, mid, 1.0 / 1.5) })
+    let clips: Vec<Short> = [
+        Short { group: 1, key: .Left, mods: PLAIN, msg: .Near { next: false }, show: "←", says: "Región anterior de la pista" }
+        Short { group: 1, key: .Right, mods: PLAIN, msg: .Near { next: true }, show: "→", says: "Región siguiente" }
+        Short { group: 1, key: ch('a'), mods: CMD, msg: .All { on: true }, show: "Cmd A", says: "Elegir todas" }
+        Short { group: 1, key: ch('a'), mods: CMD_SHIFT, msg: .All { on: false }, show: "Mayús Cmd A", says: "No elegir ninguna" }
+        Short { group: 1, key: ch('t'), mods: CMD, msg: .Cut, show: "T", says: "Dividir en el cursor. También Cmd T" }
+        Short { group: 1, key: ch('t'), mods: PLAIN, msg: .Cut }
+        Short { group: 1, key: ch('x'), mods: CMD, msg: .Snip, show: "Cmd X", says: "Cortar" }
+        Short { group: 1, key: ch('c'), mods: CMD, msg: .Keep, show: "Cmd C", says: "Copiar" }
+        Short { group: 1, key: ch('v'), mods: CMD, msg: .Paste, show: "Cmd V", says: "Pegar en el cursor" }
+        Short { group: 1, key: ch('d'), mods: CMD, msg: .Twice, show: "Cmd D", says: "Repetir. También Cmd R" }
+        Short { group: 1, key: ch('r'), mods: CMD, msg: .Twice }
+        Short { group: 1, key: .Left, mods: OPT, msg: .Nudge { by: -1, bar: false }, show: "Opción ←", says: "Mover un tiempo atrás" }
+        Short { group: 1, key: .Right, mods: OPT, msg: .Nudge { by: 1, bar: false }, show: "Opción →", says: "Mover un tiempo adelante" }
+        Short { group: 1, key: .Left, mods: OPT_SHIFT, msg: .Nudge { by: -1, bar: true }, show: "Mayús Opción ←", says: "Mover un compás atrás" }
+        Short { group: 1, key: .Right, mods: OPT_SHIFT, msg: .Nudge { by: 1, bar: true }, show: "Mayús Opción →", says: "Mover un compás adelante" }
+        Short { group: 1, key: .Up, mods: OPT, msg: .Lane { by: -1 }, show: "Opción ↑", says: "Pasar a la pista de arriba" }
+        Short { group: 1, key: .Down, mods: OPT, msg: .Lane { by: 1 }, show: "Opción ↓", says: "Pasar a la pista de abajo" }
+        Short { group: 1, key: ch(';'), mods: PLAIN, msg: .Here, show: ";", says: "Llevar al cursor" }
+        Short { group: 1, key: ch(';'), mods: SHIFT, msg: .Here }
+        Short { group: 1, key: ch('n'), mods: SHIFT, msg: .Rename { aim: .Clip { id: if d.sel.len() > 0 { d.sel[0].clone() } else { "" } } }, show: "Mayús N", says: "Cambiar el nombre" }
+        Short { group: 1, key: .Backspace, mods: PLAIN, msg: .Erase, show: "Borrar", says: "Quitar" }
+        Short { group: 1, key: .Delete, mods: PLAIN, msg: .Erase }
+    ]
+    for x in clips { if !(x.msg is .Rename { .. }) || d.sel.len() > 0 || d.help { out.push(x.clone()) } }
+    out
+}
+
+/// Makes the table work. Letters answer with the capitals lock on, and typed capitals with Shift.
+/// Whatever covers the window has to call this too: it keeps the keys of what is under it.
+pub fn bind_keys(d: Desk, all: Vec<Short>, mut v: ui.View<Msg>) {
+    let over = d.help || d.lens.id > 0 || d.browse != ""
+    for x in all {
+        // Over something else, these would change regions nobody sees.
+        if over && x.group == 1 && !(x.msg is .Erase && d.lens.id > 0) { continue }
+        v.key(x.key, x.mods, x.msg.clone())
+        if x.key is .Char { ch } {
+            if ch >= 97 && ch <= 122 && (x.mods == PLAIN || x.mods == SHIFT) { v.key(.Char { ch: ch - 32 }, x.mods, x.msg.clone()) }
+        }
+    }
+}
+
+/// Every key there is, by what it is for.
+pub fn draw_help(d: Desk, all: Vec<Short>, mut v: ui.View<Msg>) {
+    let cols: u64 = if v.vp().w >= 1130.0 { 3 } else if v.vp().w >= 760.0 { 2 } else { 1 }
+    let w = std.f32.min(v.vp().w - 20.0, if cols == 3 { 1100.0 } else { 760.0 })
+    let h = std.f32.min(v.vp().h - 40.0, 706.0)
+    let cell = (w - 40.0 - (cols - 1).to_f32() * 28.0) / cols.to_f32()
+    // Which groups go in each column, so they come out even.
+    let plan: Vec<Vec<u64>> = match cols { 3 => [[0, 3], [1], [2, 4]], 2 => [[0, 3, 4], [1, 2]], _ => [[0, 1, 2, 3, 4]] }
+    shade(d, all, mut v, "help", w, h, { mut v =>
+        v.row("h", ui.Box { h: .Fixed { pt: 50.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+            v.text("t", "Atajos de teclado", words(mut v, 16.0, INK, ui.FACE_SEMIBOLD))
+            v.space()
+            bare(mut v, "x", .Close, "Cerrar (Esc)", INK, 28.0, .Shut)
+        }
+        v.scroll("list", ui.Box { h: .Fill }) { mut v => v.row("in", ui.Box { h: .Hug, gap: 28.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 18.0 } }) { mut v =>
+            for c in 0..plan.len() { v.col_ix(c, ui.Box { w: .Fixed { pt: cell }, h: .Hug, gap: 16.0 }) { mut v =>
+                for g in plan[c] { v.col_ix(g, ui.Box { h: .Hug, gap: 0.0 }) { mut v =>
+                    v.text_box("name", GROUPS[g], .Fill, .Fixed { pt: 24.0 }, words(mut v, 12.0, DIM, ui.FACE_SEMIBOLD))
+                    for k in 0..all.len() { if all[k].group == g && all[k].show != "" { draw_short(all[k], k, mut v) } }
+                } }
+            } }
+        } }
+    })
+}
+
+priv fn draw_short(x: Short, k: u64, mut v: ui.View<Msg>) {
+    v.row_ix(k, ui.Box { h: .Fixed { pt: 25.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        v.text_box("says", x.says, .Fill, .Fixed { pt: 16.0 }, words(mut v, 12.0, INK, ui.FACE_REGULAR))
+        let n: u64 = 0
+        for part in x.show.split(" ") {
+            v.row_ix(n, ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(RAISED)), radius: 5.0 }) }) { mut v =>
+                v.text("k", part, words(mut v, 11.0, 0xC6C8CB, ui.FACE_MEDIUM))
+            }
+            n += 1
+        }
+    }
+}
+
+/// Where the last region ends, in samples.
+fn Desk.last(d: Desk) -> u64 {
+    let end: u64 = 0
+    for c in d.s.mix.clips { end = std.num.max(end, c.end()) }
+    end
+}
+
+priv fn Desk.tell(mut d: Desk, text: str) needs { Audio } { d.said = text.clone(); d.said_at = Audio.now() }
+
+/// Moves the chosen regions as a hand would.
+fn Desk.push_by(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, secs: f64, lanes: i64) needs { Audio } {
+    if d.sel.len() == 0 { d.tell("Elige primero una región"); return }
+    let (first, _) = d.bounds(d.sel)
+    let least = -(first.to_f64() / d.s.rate.to_f64())
+    d.grab = .Some(Grab { mode: .Move, clip: d.sel[0].clone(), x: 0.0, per: 1.0, secs: std.f64.max(secs, least), lanes, moved: true })
+    d.drop_region(live)
+}
+
+/// What the keys do that no button did before.
+pub fn Desk.act_keys(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, msg: Msg) needs { Audio } {
+    let rate = d.s.rate.to_f64()
+    let beat = 60.0 / d.s.mix.bpm
+    let bar = beat * d.s.mix.beats.to_f64()
+    match msg {
+        .Help => d.help = !d.help
+        .Saved => d.tell("No hace falta guardar: cada cambio queda guardado solo")
+        .Finish => { d.follow = true; d.op(live, "locate", bdaw.Args { pos: d.last() }, "") }
+        .Bars { by } => {
+            let now = d.st[ST_POS].to_f64() / rate / bar
+            let whole = std.f64.floor(now + 0.0001)
+            // Back goes to the start of this bar first, unless it has just begun.
+            let from = if by < 0 && (now - whole) * bar > 0.35 { whole + 1.0 } else { whole }
+            let to = std.f64.max(0.0, from + by.to_f64()) * bar * rate
+            d.follow = true
+            d.op(live, "locate", bdaw.Args { pos: std.f64.round(to).to_u64() }, "")
+        }
+        .Around => {
+            if d.sel.len() == 0 { d.tell("Elige primero una región para ponerle el ciclo"); return }
+            let (a, b) = d.bounds(d.sel)
+            d.op(live, "cycle_set", bdaw.Args { on: .Some(true), pos: a, frames: b - a }, "")
+        }
+        .Look { w } => {
+            if d.sel.len() == 0 || d.looked { d.per = 0.0; d.left = 0.0; d.follow = true; d.looked = false; return }
+            let (a, b) = d.bounds(d.sel)
+            let secs = (std.num.max(b, a + 1) - a).to_f32() / d.s.rate.to_f32()
+            d.per = std.f32.min(MOST_PER, w / (secs * 1.1))
+            d.left = std.f32.max(0.0, a.to_f32() / d.s.rate.to_f32() - secs * 0.05)
+            d.follow = false
+            d.looked = true
+        }
+        .Tall { by } => d.tall = std.f32.min(4.0, std.f32.max(0.5, d.tall * by))
+        .All { on } => { d.sel = []; if on { for c in d.s.mix.clips { d.sel.push(c.id.clone()) } } }
+        .Near { next } => {
+            let id = d.s.mix.strips[d.chosen()].id.clone()
+            // From the chosen one of this track, or from the playhead.
+            let from = d.st[ST_POS].to_i64()
+            let mine = ""
+            for c in d.s.mix.clips { if c.strip == id && d.sel.contains(c.id) { from = c.start.to_i64(); mine = c.id.clone() } }
+            let best: Option<bdaw.Clip> = .None
+            for c in d.s.mix.clips {
+                if c.strip != id || c.id == mine { continue }
+                let x = c.start.to_i64()
+                if if next { x < from } else { x > from } { continue }
+                let nearer = if best is .Some(b) { if next { c.start < b.start } else { c.start > b.start } } else { true }
+                if nearer { best = .Some(c.clone()) }
+            }
+            if best is .Some(b) {
+                d.sel = [b.id.clone()]
+                let secs = b.start.to_f32() / d.s.rate.to_f32()
+                if d.per > 0.0 && (secs < d.left || secs > d.left + 500.0 / d.per) { d.follow = false; d.left = std.f32.max(0.0, secs - 60.0 / d.per) }
+            }
+        }
+        .Nudge { by, bar: whole } => d.push_by(live, by.to_f64() * (if whole { bar } else { beat }), 0)
+        .Lane { by } => d.push_by(live, 0.0, by)
+        .Here => { let (a, _) = d.bounds(d.sel); d.push_by(live, if d.sel.len() == 0 { 0.0 } else { (d.st[ST_POS].to_f64() - a.to_f64()) / rate }, 0) }
+        .Quiet { solo } => {
+            let ids: Vec<str> = []
+            for x in d.s.mix.strips { if if solo { x.solo } else { x.mute } { ids.push(x.id.clone()) } }
+            if ids.len() > 0 { d.op(live, if solo { "solo_set" } else { "mute_set" }, bdaw.Args { targets: ids, on: .Some(false) }, "") }
+        }
+        _ => {}
+    }
+}

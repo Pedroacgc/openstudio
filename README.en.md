@@ -1,0 +1,41 @@
+# OpenStudio
+
+[Español](README.md) · [Website](https://openstudio.fronios.dev) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+
+An open source recording studio (DAW) that you can change to fit the way you work. It records, edits, mixes and masters, and it is written in [Blood](https://github.com/anomalyco/blood).
+
+![Main window](docs/img/ventana.png)
+
+> [!WARNING]
+> This is a **prototype**. It runs on Apple Silicon Macs and has only been tested with virtual audio devices, not a physical interface. Windows and Linux are goals, but their audio layers don't exist yet. There is no installer: you build it yourself. The interface is in Spanish for now.
+
+## What works today
+
+- Multitrack recording with count-in, cycle, punch, takes and comping. Takes survive a crash.
+- Non-destructive editing, crossfades, automation and undo.
+- 24 built-in effects, including Carrete, a 3D tape machine, plus LUFS metering and a mastering assistant.
+- Audio Units from other makers, each in its own process.
+- Mixing and headphone mixes from a phone's browser.
+- A command line tool and an MCP server. An assistant's proposals wait for a person to approve them.
+
+## Build it
+
+You need macOS 15 or later on Apple Silicon and the Xcode Command Line Tools.
+
+```bash
+curl -fsSL https://blood-lang.org/install.sh | sh
+```
+
+```bash
+export PATH="$HOME/.blood/bin:$PATH"
+```
+
+```bash
+blood build bdaw_app.main -o build/openstudio && python3 tools/make_app.py && open build/OpenStudio.app
+```
+
+Run the tests with `blood test`. The internal packages keep the short name `bdaw`, from the project's first name, Blood DAW.
+
+## Contribute
+
+Everyone is welcome, in Spanish or English. Every change goes through a pull request, with tests and a review before it is merged. See [CONTRIBUTING.md](CONTRIBUTING.md).

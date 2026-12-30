@@ -1,0 +1,232 @@
+/// Distortion, from a hint of warmth to destruction, always worked out at four times the rate so the
+/// harmonics that do not fit are removed instead of folding back. Runs on the audio thread.
+namespace bdaw
+
+/// One sample through a curve. Quiet sound keeps its level in all of them.
+@inline
+priv fn bend(style: u64, x: f32) -> f32 {
+    match style {
+        0 => x / std.f32.sqrt(1.0 + 0.12 * x * x) + 0.02 * x * x / (1.0 + x * x)
+        1 => soft(x * 0.6) / 0.6
+        2 => { let y = x + 0.18 * x * x / (1.0 + x.abs()); soft(y * 0.9) / 0.9 }
+        3 => { let y = x + 0.35 * x * x / (1.0 + x.abs()); if y > 0.0 { std.f32.min(y, 0.55 + 0.45 * soft((y - 0.55) * 2.0)) } else { soft(y * 1.4) / 1.4 } }
+        4 => x / std.f32.sqrt(1.0 + 0.35 * x * x)
+        5 => soft(x)
+        6 => soft(soft(x * 1.3) * 1.2) / 1.56
+        7 => { let a = x.abs(); x / std.f32.sqrt(std.f32.sqrt(1.0 + a * a * a * a * 0.6)) + 0.04 * x * a / (1.0 + a) }
+        8 => if x > 0.0 { 1.0 - std.f32.exp(-x) } else { soft(x * 0.7) / 0.7 }
+        9 => { let y = if x > 0.0 { 1.0 - std.f32.exp(-x) } else { soft(x * 0.7) / 0.7 }; let q = -y * 1.4; -(if q > 0.0 { 1.0 - std.f32.exp(-q) } else { soft(q * 0.7) / 0.7 }) / 1.4 }
+        10 => { let y = soft(x * 0.8) / 0.8; y + 0.06 * y * y }
+        11 => { let y = soft(x * 1.5 + 0.1) - 0.0997; soft(y * 1.4) / 2.1 }
+        12 => { let y = soft(x * 3.0 + 0.15) - 0.1489; let q = soft(y * 2.5 - 0.1) + 0.0997; q / 7.5 }
+        13 => std.f32.sin(x * 1.2) / 1.2
+        14 => x * 0.35 + 0.65 * (x.abs() * 2.0 - 0.0) * (if x > 0.0 { 1.0 } else { 0.55 })
+        _ => { let q = 24.0f32; let y = std.f32.round(clamp1(x * 0.25) * q) / q * 4.0; y }
+    }
+}
+
+priv const FEED: u64 = 4096
+/// Per band: gains and levels, three tone filters, and both channels of the four times filters.
+priv const CB_TONE: u64 = 32
+priv const CB_OVER: u64 = CB_TONE + 3 * EQ_BAND_LEN
+priv const CB_LEN: u64 = CB_OVER + 2 * OVER_LEN + 2 * FEED
+const SAT_LEN: u64 = SPLIT_LEN + 16 + OVER_TABLE + 4 * CB_LEN
+
+@derive(Copy)
+priv struct Paint { style: u64, drive: f32, mix: f32, level: f32, dynamics: f32, feed: f32, feed_hz: f32, tone: [f32; 3], fine: bool }
+
+/// Colours the pair at `w[at..]`. `m` is the band's memory, `tab` the filter table and `pos` counts samples.
+priv fn paint(p: Paint, c: Now, tab: u64, m: u64, at: u64, pos: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let d = from_db(p.drive)
+    // Compared at a normal level, so more drive is more colour and not just more volume.
+    let back = 0.25 / std.f32.max(0.02, bend(p.style, 0.25 * d).abs())
+    let gain = from_db(p.level)
+    if z[m] == 0.0 { z[m] = d; z[m + 1] = back * gain; z[m + 2] = p.mix; z[m + 3] = 1.0 }
+    let k = pace(4.0, c.rate, 1.0)
+    let quick = pace(3.0, c.rate, 1.0)
+    let slow = pace(130.0, c.rate, 1.0)
+    let turn = std.num.min(FEED - 1, (c.rate / p.feed_hz).to_u64())
+    let hit: f32 = 0.0
+    for i in 0..n {
+        z[m] += (d - z[m]) * k
+        z[m + 1] += (back * gain - z[m + 1]) * k
+        z[m + 2] += (p.mix - z[m + 2]) * k
+        let (drive, out, mix) = (z[m], z[m + 1], z[m + 2])
+        let top = std.f32.max(w[at + i].abs(), w[at + n + i].abs())
+        z[m + 4] += (top - z[m + 4]) * (if top > z[m + 4] { quick } else { slow })
+        let ride: f32 = 1.0
+        if p.dynamics != 0.0 {
+            let lev = to_db(z[m + 4])
+            // Right of the middle it squeezes and lifts, left of it it closes on quiet sound.
+            ride = if p.dynamics > 0.0 { from_db((-18.0 - std.f32.max(-60.0, lev)) * p.dynamics * 0.8) } else { from_db(std.f32.min(0.0, lev + 30.0) * -p.dynamics * 4.0) }
+        }
+        for ch in 0..2u64 {
+            let x = w[at + ch * n + i] * ride
+            let f = m + CB_OVER + 2 * OVER_LEN + ch * FEED
+            if p.feed > 0.0 { x += z[f + ((pos + i + FEED - turn) & (FEED - 1))] * p.feed }
+            let y: f32 = 0.0
+            let dry = x
+            let q = m + CB_OVER + ch * OVER_LEN
+            if p.fine {
+                z[q + ((pos + i) & 15)] = x
+                let u = over_up(tab, z, q, (pos + i) & 15)
+                let e: [f32; 4] = [0.0; 4]
+                for t in 0..4u64 { e[t] = bend(p.style, u[t] * drive) }
+                y = over_down(tab, mut z, q + 16, pos + i, e) * out
+                // The untouched part waits for the filters.
+                dry = z[m + 16 + ch]
+                z[m + 16 + ch] = z[q + ((pos + i + 1) & 15)]
+            } else { y = bend(p.style, x * drive) * out }
+            if p.feed > 0.0 { z[f + ((pos + i) & (FEED - 1))] = clamp1(y * 0.9) }
+            w[at + ch * n + i] = dry + (y - dry) * mix
+            hit = std.f32.max(hit, (y - dry).abs())
+        }
+    }
+    for ch in 0..2u64 { svf(svf_high(5.0, c.rate, 0.7), mut w, at + ch * n, at + (ch + 1) * n, mut z, m + 8 + ch * 2) }
+    let hz: [f32; 3] = [220.0, 1000.0, 4200.0]
+    for t in 0..3u64 {
+        let b = m + CB_TONE + t * EQ_BAND_LEN
+        if p.tone[t] == 0.0 && z[b] == 0.0 { continue }
+        band_design(if t == 0 { 1.0 } else if t == 1 { 0.0 } else { 3.0 }, 2, hz[t], p.tone[t], if t == 1 { 0.8 } else { 1.0 }, pace(12.0, c.rate, n.to_f32()), c.rate, b, mut z)
+        for ch in 0..2u64 { band_run(b, ch, at + ch * n, at + (ch + 1) * n, mut z, mut w) }
+    }
+    hit
+}
+priv fn edges_of(v: [f32], at: u64) -> [f32; 5] {
+    let (a, b) = (v[at], std.f32.max(v[at + 1], v[at] * 1.05))
+    [a, b, std.f32.max(v[at + 2], b * 1.05), 0.0, 0.0]
+}
+
+fn run_sat(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let bands = std.num.max(1, std.num.min(4, v[a].to_u64()))
+    let head = o + SPLIT_LEN
+    let tab = head + 16
+    if first_time(mut z, h) { over_table(mut z, tab) }
+    let pos = z[head].to_u64()
+    split(edges_of(v, a + 1), bands, c.rate, n, mut z, o, mut w, 6 * n)
+    turn_dry(edges_of(v, a + 1), bands, c, mut z, o, mut w)
+    for i in 0..2 * n { w[i] = 0.0 }
+    for b in 0..bands {
+        let q = a + 5 + b * 10
+        let at = (6 + 2 * b) * n
+        let p = Paint { style: v[q].to_u64(), drive: v[q + 1], mix: v[q + 2], level: v[q + 3], dynamics: v[q + 4], feed: v[q + 5] * 0.95, feed_hz: v[q + 6], tone: [v[q + 7], v[q + 8], v[q + 9]], fine: v[a + 4] > 0.5 }
+        z[h + Z_SHOW + b] = to_db(paint(p, c, tab, tab + OVER_TABLE + b * CB_LEN, at, pos, mut z, mut w))
+        for i in 0..2 * n { w[i] += w[at + i] }
+    }
+    z[head] = ((pos + n) & (FEED - 1)).to_f32()
+    0.0
+}
+
+fn run_excite(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let bands = std.num.max(1, std.num.min(4, v[a].to_u64()))
+    let head = o + SPLIT_LEN
+    let tab = head + 16
+    if first_time(mut z, h) { over_table(mut z, tab) }
+    let pos = z[head].to_u64()
+    split(edges_of(v, a + 1), bands, c.rate, n, mut z, o, mut w, 6 * n)
+    turn_dry(edges_of(v, a + 1), bands, c, mut z, o, mut w)
+    for i in 0..2 * n { w[i] = 0.0 }
+    let kinds: [u64; 6] = [1, 7, 5, 2, 8, 9]
+    for b in 0..bands {
+        let q = a + 6 + b * 3
+        let at = (6 + 2 * b) * n
+        let much = v[q + 1]
+        // Off is exactly off, only later by the same amount.
+        let p = Paint { style: kinds[v[q].to_u64()], drive: much * 1.7, mix: v[q + 2] * std.f32.min(1.0, much / 3.0), level: much * 0.12, dynamics: 0.0, feed: 0.0, feed_hz: 400.0, tone: [0.0, 0.0, 0.0], fine: true }
+        z[h + Z_SHOW + b] = to_db(paint(p, c, tab, tab + OVER_TABLE + b * CB_LEN, at, pos, mut z, mut w))
+        for i in 0..2 * n { w[i] += w[at + i] }
+    }
+    z[head] = ((pos + n) & (FEED - 1)).to_f32()
+    // Its shelf only softens what it added.
+    let m = tab + OVER_TABLE + CB_TONE
+    if v[a + 5] < 0.0 || z[m] != 0.0 {
+        band_design(3.0, 2, v[a + 4], v[a + 5], 1.0, pace(12.0, c.rate, n.to_f32()), c.rate, m, mut z)
+        for i in 0..2 * n { w[i] -= w[DRY * n + i] }
+        for ch in 0..2u64 { band_run(m, ch, ch * n, (ch + 1) * n, mut z, mut w) }
+        for i in 0..2 * n { w[i] += w[DRY * n + i] }
+    }
+    0.0
+}
+
+const TAPE_LEN: u64 = 128 + OVER_TABLE + 4 * EQ_BAND_LEN + 2 * OVER_LEN + 2 * 4096
+
+fn run_tape(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let tab = o + 128
+    let bands = tab + OVER_TABLE
+    let over = bands + 4 * EQ_BAND_LEN
+    let ring = over + 2 * OVER_LEN
+    if first_time(mut z, h) { over_table(mut z, tab) }
+    let speed = v[a + 2].to_u64()
+    let bump: [f32; 3] = [45.0, 70.0, 110.0]
+    let roof: [f32; 3] = [11000.0, 17000.0, 22000.0]
+    let k = pace(12.0, c.rate, n.to_f32())
+    // Highs reach the tape louder and come back softer, so they are the first to round off.
+    band_design(3.0, 2, 4000.0, 6.0, 0.8, k, c.rate, bands, mut z)
+    for ch in 0..2u64 { band_run(bands, ch, ch * n, (ch + 1) * n, mut z, mut w) }
+    let d = from_db(v[a] - 6.0)
+    let (bias, harm) = (v[a + 1], v[a + 3])
+    let grip = 0.12 + 0.12 * (1.0 - bias)
+    let pos = z[o].to_u64()
+    for ch in 0..2u64 {
+        let q = over + ch * OVER_LEN
+        let last = z[o + 1 + ch]
+        for i in 0..n {
+            z[q + ((pos + i) & 15)] = w[ch * n + i]
+            let u = over_up(tab, z, q, (pos + i) & 15)
+            let e: [f32; 4] = [0.0; 4]
+            for t in 0..4u64 {
+                // What is already magnetised pulls on what comes, which is what makes tape lag.
+                let x = u[t] * d
+                let y = soft(x * (1.0 + 0.15 * bias) + grip * (last - x * 0.5))
+                last += (y - last) * 0.6
+                e[t] = lerp(x, y, 0.35 + 0.65 * std.f32.min(1.0, 0.4 + harm)) + harm * 0.12 * y * y
+            }
+            w[ch * n + i] = over_down(tab, mut z, q + 16, pos + i, e) / d
+        }
+        z[o + 1 + ch] = last
+    }
+    dc_out(o + 4, c, mut z, mut w)
+    band_design(3.0, 2, 4000.0, -6.0 + v[a + 5], 0.8, k, c.rate, bands + EQ_BAND_LEN, mut z)
+    band_design(0.0, 2, bump[speed], v[a + 4], 1.6, k, c.rate, bands + 2 * EQ_BAND_LEN, mut z)
+    band_design(4.0, 2, std.f32.min(c.rate * 0.47, roof[speed]), 0.0, 0.9, k, c.rate, bands + 3 * EQ_BAND_LEN, mut z)
+    for t in 1..4u64 { for ch in 0..2u64 { band_run(bands + t * EQ_BAND_LEN, ch, ch * n, (ch + 1) * n, mut z, mut w) } }
+    let wow = v[a + 6]
+    z[o + 12] += (wow - z[o + 12]) * k
+    if z[o + 12] > 0.0005 || wow > 0.0 {
+        let (p1, p2) = (z[o + 10], z[o + 11])
+        for i in 0..n {
+            p1 = std.f32.fract(p1 + 0.7 / c.rate)
+            p2 = std.f32.fract(p2 + 6.3 / c.rate)
+            let t = z[o + 12] * c.rate * 0.0012 * (1.0 + 0.85 * std.f32.sin(p1 * 6.2831855) + 0.15 * std.f32.sin(p2 * 6.2831855))
+            for ch in 0..2u64 {
+                let b = ring + ch * 4096
+                z[b + ((pos + i) & 4095)] = w[ch * n + i]
+                w[ch * n + i] = tap_at(z, b, 4096, pos + i, t)
+            }
+        }
+        z[o + 10] = p1
+        z[o + 11] = p2
+    } else { for ch in 0..2u64 { for i in 0..n { z[ring + ch * 4096 + ((pos + i) & 4095)] = w[ch * n + i] } } }
+    z[o] = ((pos + n) & 4095).to_f32()
+    0.0
+}
+
+/// The sound `back` samples before `pos`, between samples too, in a ring of `len` at `b`.
+@inline
+fn tap_at(z: [f32], b: u64, len: u64, pos: u64, back: f32) -> f32 {
+    let t = std.f32.max(0.0, std.f32.min((len - 4).to_f32(), back))
+    let k = std.f32.floor(t)
+    let f = t - k
+    let i = pos + 2 * len - k.to_u64()
+    let m = len - 1
+    let (x0, x1, x2, x3) = (z[b + ((i + (if k < 1.0 { 0 } else { 1 })) & m)], z[b + (i & m)], z[b + ((i - 1) & m)], z[b + ((i - 2) & m)])
+    let (c1, c2, c3) = ((x2 - x0) * 0.5, x0 - 2.5 * x1 + 2.0 * x2 - 0.5 * x3, (x3 - x0) * 0.5 + (x1 - x2) * 1.5)
+    ((c3 * f + c2) * f + c1) * f + x1
+}

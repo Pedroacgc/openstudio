@@ -1,0 +1,374 @@
+/// Turns the session into the flat plan `render_block` reads. Runs on the control side only.
+namespace bdaw
+
+/// What the transport should be doing. The audio thread applies it at the next block.
+@derive(Copy, Eq, Show)
+pub struct Transport {
+    pub play: bool = false
+    /// The take being recorded, or zero.
+    pub rec: u64 = 0
+    pub locate_seq: u64 = 0
+    pub locate_pos: u64 = 0
+    /// Beats counted before the take starts.
+    pub count: u64 = 0
+}
+
+/// Where a recorded file sits in the preloaded media pool.
+@derive(Eq, Show)
+pub struct MediaRef {
+    pub file: str, pub offset: u64, pub frames: u64
+    /// With two sides, the right one follows the whole left one.
+    pub wide: bool = false
+}
+
+pub struct Plan {
+    pub ints: Vec<u64>, pub floats: Vec<f32>
+    /// Samples every output runs behind the transport, the longest of them.
+    pub late: u64
+    /// Stretches of the state its effects use (start and length), so the host can bring them to memory.
+    pub uses: Vec<(u64, u64)>
+}
+
+@derive(Eq, Show)
+pub enum PlanError { Feedback { strip: str }, TooBig }
+
+/// Is anything soloed? Solo in place silences the other tracks after the fader. Buses keep passing
+/// audio and sends taken before the fader keep feeding headphones.
+priv fn any_solo(m: Mix) -> bool { m.strips.find_index({ s => s.solo && s.is_track() }).is_some() }
+
+/// Whether the strip's fader stage lets audio through.
+pub fn Mix.audible(m: Mix, s: Strip) -> bool {
+    !s.mute && (!s.is_track() || s.solo || !any_solo(m))
+}
+
+/// Strips in an order where every source comes before what it feeds.
+pub fn Mix.order(m: Mix) -> Vec<u64> fails { PlanError } {
+    let n = m.strips.len()
+    let waits: Vec<u64> = Vec.filled(n, 0)
+    for s in m.strips {
+        if m.find(s.out) is .Some(d) { waits[d] += 1 }
+        for x in s.sends { if x.on && m.find(x.bus) is .Some(d) { waits[d] += 1 } }
+    }
+    // What drives an effect of another strip has to be ready before it.
+    for i in 0..n { for f in m.strips[i].fx { if m.find(f.side).is_some() { waits[i] += 1 } } }
+    let done: Vec<bool> = Vec.filled(n, false)
+    let out: Vec<u64> = []
+    while out.len() < n {
+        let moved = false
+        for i in 0..n {
+            if done[i] || waits[i] != 0 { continue }
+            done[i] = true
+            moved = true
+            out.push(i)
+            if m.find(m.strips[i].out) is .Some(d) { waits[d] -= 1 }
+            for x in m.strips[i].sends { if x.on && m.find(x.bus) is .Some(d) { waits[d] -= 1 } }
+            for d in 0..n { for f in m.strips[d].fx { if f.side == m.strips[i].id { waits[d] -= 1 } } }
+        }
+        if !moved {
+            for i in 0..n { if !done[i] { fail PlanError.Feedback { strip: m.strips[i].id.clone() } } }
+        }
+    }
+    out
+}
+
+/// Gain per side. Tracks are mono and use constant power (-3 dB in the middle). Stereo strips use
+/// balance, so a centred bus passes its samples unchanged.
+pub fn pan_gains(track: bool, pan: f64) -> (f64, f64) {
+    let p = std.f64.clamp(pan, -1.0, 1.0)
+    if track {
+        let a = (p + 1.0) * std.f64.PI / 4.0
+        (std.f64.cos(a), std.f64.sin(a))
+    } else {
+        (std.f64.min(1.0, 1.0 - p), std.f64.min(1.0, 1.0 + p))
+    }
+}
+
+/// One pole per sample that covers 63% of a gain change in 5 ms.
+pub fn glide_coef(rate: u64) -> f64 { 1.0 - std.f64.exp(-1.0 / (0.005 * rate.to_f64())) }
+
+/// A stretch of one region as it sounds: what is heard of it, with its fades.
+pub struct Part { pub clip: u64, pub start: u64, pub offset: u64, pub frames: u64, pub fade_in: u64, pub fade_out: u64 }
+
+/// What sounds on `strip`. Where two regions touch, both go on a little under the other and cross.
+/// Any other edge cut through sound gets 2 ms so it does not click. Where the same file goes on in the
+/// next region, as after a split, nothing changes.
+pub fn Mix.parts(m: Mix, strip: str, rate: u64) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let all = m.heard(strip)
+    for h in all {
+        let c = m.clips[h.clip]
+        out.push(Part { clip: h.clip, start: h.start, offset: c.offset + (h.start - c.start), frames: h.frames, fade_in: 0, fade_out: 0 })
+    }
+    for i in 0..all.len() {
+        let c = m.clips[all[i].clip]
+        let (start, end) = (all[i].start, all[i].start + all[i].frames)
+        let soft = std.num.min(rate / 500, all[i].frames / 2)
+        if start == c.start && c.fade_in > 0 { out[i].fade_in = std.num.min(c.fade_in, all[i].frames) } else {
+            let from = c.offset + (start - c.start)
+            if from > 0 { out[i].fade_in = soft }
+            if all.find_index({ p => p.start + p.frames == start }) is .Some(k) {
+                let o = m.clips[all[k].clip]
+                let last = o.offset + (start - o.start)
+                if o.file == c.file && o.db == c.db && last == from { out[i].fade_in = 0 } else if o.file != c.file || last != from {
+                    // Half of the crossing on each side, as far as both files reach.
+                    let own = if start == o.end() && o.fade_out > 0 { 0 } else { std.num.min(m.cross(rate) / 2, all[k].frames / 2) }
+                    let half = std.num.min(std.num.min(own, all[i].frames / 2), std.num.min(from, o.file_frames() - std.num.min(last, o.file_frames())))
+                    if half >= 16 {
+                        out[i].start -= half
+                        out[i].offset -= half
+                        out[i].frames += half
+                        out[i].fade_in = 2 * half
+                        out[k].frames += half
+                        out[k].fade_out = 2 * half
+                    }
+                }
+            }
+        }
+        if out[i].fade_out == 0 {
+            if end == c.end() && c.fade_out > 0 { out[i].fade_out = std.num.min(c.fade_out, all[i].frames) } else if !(end == c.end() && c.offset + c.frames == c.file_frames()) {
+                let goes = all.find_index({ p => p.start == end && m.clips[p.clip].file == c.file && m.clips[p.clip].db == c.db && m.clips[p.clip].offset + (end - m.clips[p.clip].start) == c.offset + (end - c.start) })
+                if goes.is_none() { out[i].fade_out = soft }
+            }
+        }
+    }
+    out
+}
+
+/// Samples two regions share where they touch.
+fn Mix.cross(m: Mix, rate: u64) -> u64 { (m.cross_ms / 1000.0 * rate.to_f64()).to_u64() }
+
+/// What is left of `p` outside the stretch `gone`, with short fades where it was cut.
+priv fn open_parts(p: Part, gone: (u64, u64)) -> Vec<Part> {
+    let (a, b) = gone
+    let end = p.start + p.frames
+    if b <= a || end <= a || p.start >= b { return [Part { ..p }] }
+    let out: Vec<Part> = []
+    if p.start < a { let n = a - p.start; out.push(Part { frames: n, fade_in: std.num.min(p.fade_in, n), fade_out: std.num.min(96, n), ..p }) }
+    if end > b { let n = end - b; out.push(Part { start: b, offset: p.offset + b - p.start, frames: n, fade_in: std.num.min(96, n), fade_out: std.num.min(p.fade_out, n), ..p }) }
+    out
+}
+
+/// When each strip's sound is ready, in samples behind the transport: as it comes in, and after its effects.
+/// How many samples late the sound of each strip leaves it.
+pub fn Mix.lateness(m: Mix, rate: u64) -> Vec<u64> fails { PlanError } { times(m, m.order()?, rate).1 }
+
+priv fn times(m: Mix, order: Vec<u64>, rate: u64) -> (Vec<u64>, Vec<u64>) {
+    let n = m.strips.len()
+    let ins: Vec<u64> = Vec.filled(n, 0)
+    let outs: Vec<u64> = Vec.filled(n, 0)
+    for i in order {
+        outs[i] = ins[i]
+        for f in m.strips[i].fx { outs[i] += fx_latency(f, rate) }
+        if m.find(m.strips[i].out) is .Some(d) { ins[d] = std.num.max(ins[d], outs[i]) }
+        for x in m.strips[i].sends { if x.on && m.find(x.bus) is .Some(d) { ins[d] = std.num.max(ins[d], outs[i]) } }
+    }
+    (ins, outs)
+}
+
+pub fn build_plan(s: Session, t: Transport, taps: Vec<str>, media: Vec<MediaRef>, seq: u64) -> Plan fails { PlanError } {
+    plan_for(s, t, taps, media, seq, 4096, 0)?
+}
+
+/// The same for blocks of up to `block` samples, with the sound around effect `watch` kept for its picture.
+pub fn plan_for(s: Session, t: Transport, taps: Vec<str>, media: Vec<MediaRef>, seq: u64, block: u64, watch: u64) -> Plan fails { PlanError } {
+    let m = s.mix
+    let order = m.order()?
+    let slots: u64 = 0
+    let nsends: u64 = 0
+    for x in m.strips {
+        slots = std.num.max(slots, x.slot + 1)
+        nsends += x.sends.len()
+        for e in x.sends { if e.state >= MAX_SENDS { fail PlanError.TooBig } }
+    }
+    if slots > MAX_SLOTS || nsends > MAX_SENDS { fail PlanError.TooBig }
+
+    let head: Vec<u64> = Vec.filled(H_LEN, 0)
+    head[H_MAGIC] = PLAN_MAGIC
+    head[H_SLOTS] = slots
+    head[H_ORDER] = order.len()
+    head[H_PLAY] = if t.play { 1 } else { 0 }
+    head[H_LOCATE_SEQ] = t.locate_seq
+    head[H_LOCATE_POS] = t.locate_pos
+    head[H_REC] = t.rec
+    head[H_SEQ] = seq
+    let beat = std.f64.round(s.rate.to_f64() * 60.0 / m.bpm * 65536.0).to_u64()
+    head[H_BEAT] = beat
+    head[H_BAR] = m.beats
+    head[H_CLICK] = if m.click { 1 } else { 0 }
+    head[H_WAIT] = (t.count * beat) >> 16
+    if s.cues.cycle.on && s.cues.cycle.to >= s.cues.cycle.from + CYCLE_MIN { head[H_FROM] = s.cues.cycle.from; head[H_TO] = s.cues.cycle.to }
+    for i in 0..std.num.min(TAPS, taps.len()) {
+        if m.find(taps[i]) is .Some(k) { head[H_TAP0 + i] = m.strips[k].slot + 1 }
+    }
+
+    let (ins, outs) = times(m, order, s.rate)
+    let late: u64 = 0
+    for i in 0..m.strips.len() { if m.strips[i].hw > 0 { late = std.num.max(late, outs[i]); if m.strips[i].hw == 1 { head[H_LATE] = outs[i] } } }
+    // Rings: only for strips whose sound waits somewhere or drives another one.
+    let uses: Vec<(u64, u64)> = []
+    let rings: Vec<(u64, u64)> = Vec.filled(m.strips.len(), (0u64, 0u64))
+    let ring_top: u64 = 0
+    for i in order {
+        let x = m.strips[i]
+        let most: u64 = 0
+        let drives = false
+        if m.find(x.out) is .Some(d) { most = ins[d] - outs[i] }
+        for e in x.sends { if e.on && m.find(e.bus) is .Some(d) { most = std.num.max(most, ins[d] - outs[i]) } }
+        for d in 0..m.strips.len() {
+            let at = ins[d]
+            for f in m.strips[d].fx { if f.side == x.id { drives = true; if at > outs[i] { most = std.num.max(most, at - outs[i]) } }; at += fx_latency(f, s.rate) }
+        }
+        if most == 0 && !drives { continue }
+        let len = pow2(most + block)
+        let size = (RING_HEAD + 2 * len + PAGE - 1) / PAGE
+        rings[i] = (ring_top + 1, len)
+        uses.push((RINGS_AT + ring_top * PAGE, size * PAGE))
+        ring_top += size
+        if ring_top * PAGE > RINGS { fail PlanError.TooBig }
+    }
+
+    let recs: Vec<u64> = Vec.filled(slots * S_LEN, 0)
+    let sends: Vec<u64> = []
+    let clips: Vec<u64> = []
+    let gains: Vec<f32> = Vec.filled(slots * F_SLOT, 0.0)
+    let send_gains: Vec<f32> = []
+    let nclips: u64 = 0
+    // What a curve moves, which one, its strip, its place there and how late the sound is.
+    let lanes: Vec<(u64, u64, u64, u64, u64)> = []
+    for i in order {
+        let x = m.strips[i]
+        let r = x.slot * S_LEN
+        recs[r + S_ACTIVE] = 1
+        recs[r + S_KIND] = if x.is_track() { 0 } else { 1 }
+        recs[r + S_INPUT] = x.input
+        recs[r + S_MONITOR] = if x.monitor { 1 } else { 0 }
+        recs[r + S_WIDE] = if x.is_track() && x.wide { 1 } else { 0 }
+        if m.find(x.out) is .Some(d) { recs[r + S_OUT] = m.strips[d].slot + 1 }
+        recs[r + S_HW] = x.hw
+        recs[r + S_RING] = rings[i].0
+        recs[r + S_RLEN] = rings[i].1
+        if m.find(x.out) is .Some(d) { recs[r + S_WAIT] = ins[d] - outs[i] }
+        recs[r + S_SEND0] = send_gains.len()
+        for e in x.sends {
+            if m.find(e.bus) is .Some(d) && e.on {
+                sends.push(m.strips[d].slot)
+                sends.push(if e.post { 1 } else { 0 })
+                sends.push(e.state)
+                sends.push(ins[d] - outs[i])
+                if x.rides("send:${e.bus}") { lanes.push((W_SEND, send_gains.len(), i, x.lane("send:${e.bus}") ?? 0, 0)) }
+                send_gains.push(db_to_gain(e.db).to_f32())
+            }
+        }
+        recs[r + S_SENDN] = send_gains.len() - recs[r + S_SEND0]
+        recs[r + S_CLIP0] = nclips
+        for p in m.parts(x.id, s.rate) {
+            // What a take replaces is silent while it is recorded.
+            for w in open_parts(p, if t.rec != 0 && x.arm { s.cues.window() } else { (0, 0) }) {
+                let c = m.clips[w.clip]
+                if media.find_index({ f => f.file == c.file }) is .Some(k) {
+                    if w.offset >= media[k].frames { continue }
+                    clips.push(w.start)
+                    clips.push(media[k].offset + w.offset)
+                    clips.push(std.num.min(w.frames, media[k].frames - w.offset))
+                    clips.push(std.f32.to_bits(db_to_gain(c.db).to_f32()).to_u64())
+                    clips.push(w.fade_in)
+                    clips.push(w.fade_out)
+                    clips.push(if media[k].wide { media[k].frames } else { 0 })
+                    nclips += 1
+                }
+            }
+        }
+        recs[r + S_CLIPN] = nclips - recs[r + S_CLIP0]
+        let f = x.slot * F_SLOT
+        let (l, rr) = pan_gains(x.is_track() && !x.wide, x.pan)
+        gains[f] = if m.audible(x) { db_to_gain(x.db).to_f32() } else { 0.0 }
+        gains[f + 1] = l.to_f32()
+        gains[f + 2] = rr.to_f32()
+        gains[f + 3] = if m.audible(x) { 1.0 } else { 0.0 }
+        recs[r + S_LATE] = outs[i]
+        for w in [("db", W_GAIN), ("pan", W_PAN), ("mute", W_MUTE)] { if x.rides(w.0) { lanes.push((w.1, 0, i, x.lane(w.0) ?? 0, 0)) } }
+    }
+    head[H_SENDS] = send_gains.len()
+    head[H_CLIPS] = nclips
+
+    let plugs: Vec<u64> = []
+    let floats: Vec<f32> = [glide_coef(s.rate).to_f32(), 0.25, s.rate.to_f32(), (s.rate.to_f64() * 60.0 / m.bpm).to_f32()]
+    for v in gains { floats.push(v) }
+    for v in send_gains { floats.push(v) }
+    for i in order {
+        let x = m.strips[i]
+        if x.fx.len() == 0 { continue }
+        recs[x.slot * S_LEN + S_FX] = floats.len()
+        floats.push(x.fx.len().to_f32())
+        let at = ins[i]
+        for f in x.fx {
+            let (side, side_len, wait) = if m.find(f.side) is .Some(d) { (rings[d].0, rings[d].1, if at > outs[d] { at - outs[d] } else { 0 }) } else { (0u64, 0u64, 0u64) }
+            let lat = fx_latency(f, s.rate)
+            for l in 0..x.lanes.len() {
+                let p = x.lanes[l].key.split(":")
+                if p[0] != "fx" || p[1] != "${f.id}" || !x.rides(x.lanes[l].key) { continue }
+                let n = if p[2] == "on" { R_ON } else { R_HEAD + (fx_params(f.kind).find_index({ q => q.key == p[2] }) ?? 9999) }
+                if n < R_HEAD + fx_count(f) { lanes.push((W_FX, floats.len() + n, i, l, at)) }
+            }
+            push_fx(mut floats, f, s.rate, [side, side_len, wait, lat, if f.id == watch && watch > 0 { 1 } else { 0 }])
+            uses.push((fx_state(f), fx_size(f, s.rate)))
+            if f.kind == "au" { for x in [f.door, plug_box(f), f.trip] { plugs.push(x) } }
+            at += lat
+        }
+    }
+
+    // Curves of the same strip go together.
+    let first = H_LEN + order.len() + recs.len() + sends.len() + clips.len()
+    let dots_at = first + lanes.len() * A_LEN
+    let recs_a: Vec<u64> = []
+    let dots: Vec<u64> = []
+    let nlanes: u64 = 0
+    for i in order {
+        let r = m.strips[i].slot * S_LEN
+        for l in lanes {
+            if l.2 != i { continue }
+            let key = m.strips[i].lanes[l.3].key.clone()
+            let .Some(c) = m.control(i, key, s.rate) else { continue }
+            if recs[r + S_LANEN] == 0 { recs[r + S_LANE0] = first + nlanes * A_LEN }
+            recs[r + S_LANEN] += 1
+            nlanes += 1
+            for v in [l.0, l.1, dots_at + dots.len(), m.strips[i].lanes[l.3].dots.len(), c.shape, l.4] { recs_a.push(v) }
+            for d in m.strips[i].lanes[l.3].dots {
+                dots.push(d.at)
+                dots.push(std.f32.to_bits((match c.shape { M_FADER => fader_place(d.v), M_LOG => std.f64.ln(d.v), _ => d.v }).to_f32()).to_u64())
+            }
+        }
+    }
+    while recs_a.len() < lanes.len() * A_LEN { recs_a.push(0) }
+    head[H_LANES] = lanes.len()
+
+    let ints = move head
+    for i in order { ints.push(m.strips[i].slot) }
+    for v in recs { ints.push(v) }
+    for v in sends { ints.push(v) }
+    for v in clips { ints.push(v) }
+    for v in recs_a { ints.push(v) }
+    for v in dots { ints.push(v) }
+    ints[H_PLUGS] = plugs.len() / P_LEN
+    ints[H_PLUGS_AT] = ints.len()
+    for v in plugs { ints.push(v) }
+    if watch > 0 { uses.push((WATCH_AT, WATCH_LEN)) }
+    Plan { ints, floats, late, uses }
+}
+
+priv fn fx_count(f: Fx) -> u64 {
+    let count = f.values.len()
+    if f.kind == "eq" { while count > EQ_AT && f.values[count - EQ_F + E_ON] < 0.5 { count -= EQ_F } }
+    count
+}
+
+/// Writes the record of one effect. Bands of an equaliser after the last one in use are left out.
+priv fn push_fx(mut out: Vec<f32>, f: Fx, rate: u64, more: [u64; 5]) {
+    let kind = FX_KINDS.find_index { k => k == f.kind } ?? (if f.kind == "au" { K_PLUG } else { K_UTIL })
+    let count = fx_count(f)
+    for x in [R_HEAD + count, kind, if f.on { 1 } else { 0 }, f.state, f.id % 1048576 + 1, fx_size(f, rate)] { out.push(x.to_f32()) }
+    for x in more { out.push(x.to_f32()) }
+    for i in 0..count { out.push(f.values[i].to_f32()) }
+}
+/// Where the memory of an effect starts in the state.
+pub fn fx_state(f: Fx) -> u64 { POOL_AT + f.state * PAGE }

@@ -1,0 +1,8 @@
+/// OpenStudio core: session model, commands, graph planning, realtime mixing, diagnosis and WAV.
+/// It has no host access: every byte in or out goes through the caller.
+Package {
+    name: "bdaw"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio]
+    ffi: Ffi { symbols: ["bdaw_*"] }
+}

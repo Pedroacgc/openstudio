@@ -1,0 +1,378 @@
+/// Building blocks of the effects: filter design, crossovers, level conversion and the Fourier
+/// transform. Everything here may run on the audio thread: it only touches the slices it is given.
+///
+/// Every filter is a state variable one with five numbers (g, k, m0, m1, m2), which keeps its
+/// precision in single floats even at 10 Hz. Curves follow the analogue shape up to the top of the
+/// spectrum: poles by impulse invariance and zeros that match the magnitude at three frequencies,
+/// after Martin Vicanek's "Matched Second Order Digital Filters".
+namespace bdaw
+
+priv const ROOT2: f64 = 1.4142135623730951
+
+pub const BELL: u64 = 0
+pub const LOW_SHELF: u64 = 1
+pub const LOW_CUT: u64 = 2
+pub const HIGH_SHELF: u64 = 3
+pub const HIGH_CUT: u64 = 4
+pub const NOTCH: u64 = 5
+pub const BAND: u64 = 6
+pub const TILT: u64 = 7
+pub const FLAT_TILT: u64 = 8
+pub const PHASE: u64 = 9
+
+/// Most sections a band may need.
+pub const SECTIONS: u64 = 8
+
+/// Magnitude squared of (n2 s² + n1 s + n0) / (d2 s² + d1 s + d0) at s = j x.
+@inline
+priv fn analog2(n: [f64; 3], d: [f64; 3], x: f64) -> f64 {
+    let (a, b) = (n[2] - n[0] * x * x, n[1] * x)
+    let (c, e) = (d[2] - d[0] * x * x, d[1] * x)
+    (a * a + b * b) / (c * c + e * e)
+}
+
+/// Turns one analogue section, with frequencies relative to `w0` radians per sample, into (g, k, m0, m1, m2).
+priv fn matched(w0: f64, n: [f64; 3], d: [f64; 3], mut out: [f64], at: u64) {
+    let (a1, a2): (f64, f64) = if d[0] == 0.0 { (-std.f64.exp(-w0 * d[2] / d[1]), 0.0) } else {
+        let (h, q) = (d[1] / d[0] * 0.5, d[2] / d[0])
+        let x = h * h - q
+        let r = std.f64.exp(-h * w0)
+        // Two real poles are taken apart, or the larger term would swallow the smaller one.
+        if x > 0.0 {
+            let s = std.f64.sqrt(x)
+            let (p1, p2) = (std.f64.exp(-(h + s) * w0), std.f64.exp(-(q / (h + s)) * w0))
+            (-(p1 + p2), p1 * p2)
+        } else { (-2.0 * r * std.f64.cos(std.f64.min(3.1, w0 * std.f64.sqrt(-x))), r * r) }
+    }
+    let wm = std.f64.min(w0, 2.6)
+    let f1 = std.f64.sin(wm / 2.0) * std.f64.sin(wm / 2.0)
+    let f0 = 1.0 - f1
+    let f2 = 4.0 * f0 * f1
+    let (c0, c1, c2) = ((1.0 + a1 + a2) * (1.0 + a1 + a2), (1.0 - a1 + a2) * (1.0 - a1 + a2), -4.0 * a2)
+    let b0 = c0 * analog2(n, d, 0.0)
+    let b1 = c1 * analog2(n, d, std.f64.PI / w0)
+    let bm = (c0 * f0 + c1 * f1 + c2 * f2) * analog2(n, d, wm / w0)
+    let b2 = (bm - b0 * f0 - b1 * f1) / f2
+    let (r0, r1) = (std.f64.sqrt(b0), std.f64.sqrt(b1))
+    let w = (r0 + r1) * 0.5
+    let y0 = (w + std.f64.sqrt(std.f64.max(0.0, w * w + b2))) * 0.5
+    let y1 = (r0 - r1) * 0.5
+    let y2 = if y0 > 0.0 { -b2 / (4.0 * y0) } else { 0.0 }
+    // A steep cut needs both of its zeros exactly at 0 Hz.
+    if n[1] == 0.0 && n[2] == 0.0 { y0 = std.f64.sqrt(bm) / (4.0 * f1); y1 = -2.0 * y0; y2 = y0 }
+    // The same transfer function in the structure that keeps its precision.
+    let (al, be, ga) = ((1.0 - a1 + a2) * 0.25, (1.0 - a2) * 0.5, (1.0 + a1 + a2) * 0.25)
+    let g = std.f64.sqrt(ga / al)
+    let k = be * g / ga
+    let hp = (y0 - y1 + y2) * 0.25 / al
+    let bp = (y0 - y2) * 0.5 * g / ga
+    let lp = (y0 + y1 + y2) * 0.25 / ga
+    out[at] = g
+    out[at + 1] = k
+    out[at + 2] = hp
+    out[at + 3] = bp - hp * k
+    out[at + 4] = lp - hp
+}
+
+/// Damping of pole pair `i` of a Butterworth filter of `order`.
+@inline
+priv fn damping(order: u64, i: u64) -> f64 { 2.0 * std.f64.sin(std.f64.PI * (2 * i + 1).to_f64() / (2 * order).to_f64()) }
+
+/// A shelf of any order around `w0`. The gain spreads evenly over its sections.
+priv fn shelf_into(w0: f64, db: f64, q: f64, order: u64, high: bool, mut out: [f64], from: u64) -> u64 {
+    let z = std.f64.pow(10.0, db / (40.0 * order.to_f64()))
+    let p = 1.0 / z
+    let at = from
+    for i in 0..order / 2 {
+        let c = damping(order, i) / (if i == 0 { q } else { 1.0 })
+        if high { matched(w0, [z * z / (p * p), c * z / (p * p), 1.0 / (p * p)], [1.0, c / p, 1.0 / (p * p)], mut out, at) }
+        else { matched(w0, [1.0, c * z, z * z], [1.0, c * p, p * p], mut out, at) }
+        at += 5
+    }
+    if order % 2 == 1 {
+        if high { matched(w0, [0.0, z / p, 1.0 / p], [0.0, 1.0, 1.0 / p], mut out, at) }
+        else { matched(w0, [0.0, 1.0, z], [0.0, 1.0, p], mut out, at) }
+        at += 5
+    }
+    at
+}
+
+/// Writes the sections of one band and returns how many. `order` counts 6 dB per octave each, from
+/// 1 to 16. A `q` of 1 is the neutral width.
+pub fn design(shape: u64, rate: f64, hz: f64, db: f64, q: f64, order: u64, mut out: [f64]) -> u64 {
+    let w0 = std.f64.TAU * std.f64.min(hz, rate * 0.49) / rate
+    let n = std.num.max(1, std.num.min(16, order))
+    if (shape == BELL || shape == LOW_SHELF || shape == HIGH_SHELF || shape == TILT || shape == FLAT_TILT) && std.f64.abs(db) < 0.005 { return 0 }
+    match shape {
+        BELL => {
+            if n <= 2 {
+                let a = std.f64.pow(10.0, db / 40.0)
+                let c = ROOT2 / q
+                matched(w0, [1.0, c * a, 1.0], [1.0, c / a, 1.0], mut out, 0)
+                return 1
+            }
+            // Steeper bells are two shelves that meet: flat on top with the slope asked on both sides.
+            let r = 1.0 / (ROOT2 * q)
+            let half = std.f64.ln(r + std.f64.sqrt(r * r + 1.0))
+            let m = n / 2
+            let ask = db
+            let end: u64 = 0
+            // Where they meet they have not reached their full gain, so a little more is asked of them.
+            for _k in 0..4u64 {
+                let at = shelf_into(std.f64.min(3.0, w0 * std.f64.exp(half)), ask, 1.0, m, false, mut out, 0)
+                end = shelf_into(w0 * std.f64.exp(-half), -ask, 1.0, m, false, mut out, at)
+                let got = 0.0
+                for i in 0..end / 5 { got += section_db(out, i * 5, w0) }
+                ask = ask * std.f64.min(2.0, db / got)
+            }
+            end / 5
+        }
+        LOW_SHELF => shelf_into(w0, db, q, std.num.min(n, 16), false, mut out, 0) / 5
+        HIGH_SHELF => shelf_into(w0, db, q, std.num.min(n, 16), true, mut out, 0) / 5
+        TILT => {
+            let at = shelf_into(w0, 2.0 * db, q, std.num.min(n, 16), true, mut out, 0)
+            scale_first(mut out, std.f64.pow(10.0, -db / 20.0))
+            at / 5
+        }
+        FLAT_TILT => {
+            // Eight gentle steps that add up to a straight line from 20 Hz to 20 kHz.
+            for i in 0..8u64 {
+                let f = 20.0 * std.f64.pow(10.0, 3.0 * (i.to_f64() + 0.5) / 8.0)
+                let _ = shelf_into(std.f64.TAU * std.f64.min(f, rate * 0.49) / rate, db / 4.0, 1.0, 1, true, mut out, i * 5)
+            }
+            let here = 0.0
+            for i in 0..8u64 { here += section_db(out, i * 5, w0) }
+            scale_first(mut out, std.f64.pow(10.0, -here / 20.0))
+            8
+        }
+        LOW_CUT | HIGH_CUT => {
+            let at: u64 = 0
+            for i in 0..n / 2 {
+                let c = damping(n, i) / (if i == 0 { q } else { 1.0 })
+                matched(w0, if shape == LOW_CUT { [1.0, 0.0, 0.0] } else { [0.0, 0.0, 1.0] }, [1.0, c, 1.0], mut out, at)
+                at += 5
+            }
+            if n % 2 == 1 { matched(w0, if shape == LOW_CUT { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] }, [0.0, 1.0, 1.0], mut out, at); at += 5 }
+            at / 5
+        }
+        NOTCH | BAND => {
+            let m = std.num.max(1, n / 2)
+            // Several in a row get narrower, so each one is wider.
+            let c = ROOT2 / q / (if shape == BAND { 1.0 } else { m.to_f64() }) * (if shape == BAND { 1.0 / std.f64.sqrt(std.f64.pow(2.0, 1.0 / m.to_f64()) - 1.0) } else { 1.0 })
+            for i in 0..m { matched(w0, if shape == BAND { [0.0, c, 0.0] } else { [1.0, 0.0, 1.0] }, [1.0, c, 1.0], mut out, i * 5) }
+            m
+        }
+        _ => {
+            let m = std.num.max(1, n / 2)
+            let k = ROOT2 / q
+            for i in 0..m { out[i * 5] = std.f64.tan(w0 / 2.0); out[i * 5 + 1] = k; out[i * 5 + 2] = 1.0; out[i * 5 + 3] = -2.0 * k; out[i * 5 + 4] = 0.0 }
+            m
+        }
+    }
+}
+
+priv fn scale_first(mut out: [f64], by: f64) { for i in 2..5u64 { out[i] = out[i] * by } }
+
+/// Gain in dB of the section at `at`, at `w` radians per sample.
+pub fn section_db(c: [f64], at: u64, w: f64) -> f64 {
+    let t = std.f64.tan(std.f64.min(w, 3.1415) * 0.5) / c[at]
+    let (dr, di) = (1.0 - t * t, c[at + 1] * t)
+    // H = m0 + (m2 + m1 j t) / D
+    let (nr, ni) = (c[at + 2] * dr + c[at + 4], c[at + 2] * di + c[at + 3] * t)
+    10.0 * std.f64.log10(std.f64.max(0.000000000001, (nr * nr + ni * ni) / (dr * dr + di * di)))
+}
+
+/// Runs one section over `x[from..to]`. `z` keeps its two memories at `m`.
+@inline
+fn svf(c: [f32; 5], mut x: [f32], from: u64, to: u64, mut z: [f32], m: u64) {
+    let (g, k, m0, m1, m2) = (c[0], c[1], c[2], c[3], c[4])
+    let a1 = 1.0 / (1.0 + g * (g + k))
+    let a2 = g * a1
+    let a3 = g * a2
+    let (s1, s2) = (z[m], z[m + 1])
+    for i in from..to {
+        let v0 = x[i]
+        let v3 = v0 - s2
+        let v1 = a1 * s1 + a2 * v3
+        let v2 = s2 + a2 * s1 + a3 * v3
+        s1 = 2.0 * v1 - s1
+        s2 = 2.0 * v2 - s2
+        x[i] = m0 * v0 + m1 * v1 + m2 * v2
+    }
+    z[m] = s1
+    z[m + 1] = s2
+}
+
+@inline
+fn svf_low(hz: f32, rate: f32, q: f32) -> [f32; 5] { [std.f32.tan(3.1415927 * std.f32.min(hz / rate, 0.49)), 1.0 / q, 0.0, 0.0, 1.0] }
+@inline
+fn svf_high(hz: f32, rate: f32, q: f32) -> [f32; 5] { let k = 1.0 / q; [std.f32.tan(3.1415927 * std.f32.min(hz / rate, 0.49)), k, 1.0, -k, -1.0] }
+@inline
+fn svf_all(hz: f32, rate: f32, q: f32) -> [f32; 5] { let k = 1.0 / q; [std.f32.tan(3.1415927 * std.f32.min(hz / rate, 0.49)), k, 1.0, -2.0 * k, 0.0] }
+/// The band around `hz` with a gain of one at its centre.
+@inline
+fn svf_band(hz: f32, rate: f32, q: f32) -> [f32; 5] { let k = 1.0 / q; [std.f32.tan(3.1415927 * std.f32.min(hz / rate, 0.49)), k, 0.0, k, 0.0] }
+
+/// Memories `split` needs.
+const SPLIT_LEN: u64 = 160
+priv const SPLIT_TURN: u64 = 120
+
+/// Splits the stereo pair at the start of `w` into up to six bands of 24 dB per octave that add up
+/// to the original with its loudness intact. Band b goes to `w[to + b * 2n..]`.
+fn split(hz: [f32; 5], bands: u64, rate: f32, n: u64, mut z: [f32], m: u64, mut w: [f32], to: u64) {
+    let s = 2 * n
+    for i in 0..s { w[to + i] = w[i] }
+    let at = m
+    for x in 0..bands - 1 {
+        let (lo, hi) = (to + x * s, to + (x + 1) * s)
+        let (l, h) = (svf_low(hz[x], rate, 0.70710677), svf_high(hz[x], rate, 0.70710677))
+        for i in 0..s { w[hi + i] = w[lo + i] }
+        for ch in 0..2u64 {
+            let (a, b) = (ch * n, (ch + 1) * n)
+            for _p in 0..2u64 {
+                svf(l, mut w, lo + a, lo + b, mut z, at)
+                svf(h, mut w, hi + a, hi + b, mut z, at + 2)
+                at += 4
+            }
+        }
+        // The bands below turn their phase like the ones above, so nothing cancels when they meet again.
+        let p = svf_all(hz[x], rate, 0.70710677)
+        for b in 0..x {
+            for ch in 0..2u64 { svf(p, mut w, to + b * s + ch * n, to + b * s + (ch + 1) * n, mut z, at); at += 2 }
+        }
+    }
+}
+
+/// Turns the phase of the untouched sound like `split` turned the bands, so mixing both adds up.
+fn turn_dry(hz: [f32; 5], bands: u64, c: Now, mut z: [f32], m: u64, mut w: [f32]) {
+    for x in 0..bands - 1 {
+        let p = svf_all(hz[x], c.rate, 0.70710677)
+        for ch in 0..2u64 { svf(p, mut w, (DRY + ch) * c.n, (DRY + ch + 1) * c.n, mut z, m + SPLIT_TURN + x * 4 + ch * 2) }
+    }
+}
+
+/// Fast enough to follow a level every few samples, and right within 0.01 dB.
+@inline
+fn to_db(x: f32) -> f32 { 8.685889638 * std.f32.ln(std.f32.max(x, 0.0000001)) }
+@inline
+fn from_db(x: f32) -> f32 { std.f32.exp(x * 0.11512925465) }
+/// Share of the way to go in each of `rate / step` steps a second to cover 63 % in `ms`.
+@inline
+fn pace(ms: f32, rate: f32, step: f32) -> f32 { 1.0 - std.f32.exp(-1000.0 * step / (std.f32.max(ms, 0.01) * rate)) }
+@inline
+fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+@inline
+fn clamp1(x: f32) -> f32 { std.f32.max(-1.0, std.f32.min(1.0, x)) }
+@inline
+fn unit(x: f32) -> f32 { std.f32.max(0.0, std.f32.min(1.0, x)) }
+/// Follows tanh closely and costs a division.
+@inline
+fn soft(x: f32) -> f32 { let v = std.f32.max(-3.0, std.f32.min(3.0, x)); v * (27.0 + v * v) / (27.0 + 9.0 * v * v) }
+
+/// Twiddle factors for `fft`, one run per stage: `n` cosines and `n` sines.
+fn fft_table(n: u64, mut tab: [f32], at: u64) {
+    let half: u64 = 1
+    let k = at
+    while half < n {
+        for i in 0..half {
+            let a = std.f64.PI * i.to_f64() / half.to_f64()
+            tab[k + i] = std.f64.cos(a).to_f32()
+            tab[k + n + i] = std.f64.sin(a).to_f32()
+        }
+        k += half
+        half *= 2
+    }
+}
+
+/// In place transform of `n` complex numbers, a power of two. Forward, without scaling. Swapping the
+/// two parts gives the inverse. All the slices are places inside `z`.
+fn fft(n: u64, mut z: [f32], re: u64, im: u64, tab: u64) {
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n >> 1
+        while j & bit != 0 { j ^= bit; bit >>= 1 }
+        j ^= bit
+        if i < j {
+            let (a, b) = (z[re + i], z[im + i])
+            z[re + i] = z[re + j]
+            z[im + i] = z[im + j]
+            z[re + j] = a
+            z[im + j] = b
+        }
+    }
+    let half: u64 = 1
+    let k = tab
+    while half < n {
+        let s: u64 = 0
+        while s < n {
+            let i: u64 = 0
+            while i + 4 <= half {
+                let (c, d) = (std.simd.f32x4.load_slice(z, k + i), std.simd.f32x4.load_slice(z, k + n + i))
+                let (p, q) = (s + i, s + i + half)
+                let (xr, xi) = (std.simd.f32x4.load_slice(z, re + q), std.simd.f32x4.load_slice(z, im + q))
+                let tr = xr * c + xi * d
+                let ti = xi * c - xr * d
+                let (ur, ui) = (std.simd.f32x4.load_slice(z, re + p), std.simd.f32x4.load_slice(z, im + p))
+                std.simd.f32x4.store_slice(ur + tr, mut z, re + p)
+                std.simd.f32x4.store_slice(ui + ti, mut z, im + p)
+                std.simd.f32x4.store_slice(ur - tr, mut z, re + q)
+                std.simd.f32x4.store_slice(ui - ti, mut z, im + q)
+                i += 4
+            }
+            while i < half {
+                let (c, d) = (z[k + i], z[k + n + i])
+                let (p, q) = (s + i, s + i + half)
+                let tr = z[re + q] * c + z[im + q] * d
+                let ti = z[im + q] * c - z[re + q] * d
+                z[re + q] = z[re + p] - tr
+                z[im + q] = z[im + p] - ti
+                z[re + p] += tr
+                z[im + p] += ti
+                i += 1
+            }
+            s += 2 * half
+        }
+        k += half
+        half *= 2
+    }
+}
+
+/// Taps of the filter that works at four times the rate, and the samples it takes going up and down.
+const OVER_TAPS: u64 = 64
+const OVER_DELAY: u64 = 16
+/// The taps in both orders.
+const OVER_TABLE: u64 = 128
+/// Memory of one channel: its last 16 inputs, then its last 64 outputs at four times the rate, twice
+/// so that they can always be read in one piece.
+const OVER_LEN: u64 = 16 + 128
+
+/// A windowed sinc that passes to 0.9 of the original top.
+fn over_table(mut tab: [f32], at: u64) {
+    let sum = 0.0
+    let c: [f64; 64] = [0.0; 64]
+    for i in 0..OVER_TAPS {
+        let x = (i.to_f64() - 32.0) / 4.0 * 0.92
+        let u = i.to_f64() / 64.0
+        let win = 0.35875 - 0.48829 * std.f64.cos(std.f64.TAU * u) + 0.14128 * std.f64.cos(2.0 * std.f64.TAU * u) - 0.01168 * std.f64.cos(3.0 * std.f64.TAU * u)
+        c[i] = (if i == 32 { 1.0 } else { std.f64.sin(std.f64.PI * x) / (std.f64.PI * x) }) * win
+        sum += c[i]
+    }
+    for i in 0..OVER_TAPS { tab[at + i] = (c[i] / sum).to_f32(); tab[at + 127 - i] = (c[i] / sum).to_f32() }
+}
+
+/// Four samples between the last ones: `h` holds the last 16 inputs, newest at `w`.
+@inline
+fn over_up(tab: u64, z: [f32], h: u64, w: u64) -> [f32; 4] {
+    let o = std.simd.f32x4.splat(0.0)
+    for i in 0..16u64 { o = o + std.simd.f32x4.splat(z[h + ((w + 16 - i) & 15)] * 4.0) * std.simd.f32x4.load_slice(z, tab + i * 4) }
+    std.simd.f32x4.to_array(o)
+}
+/// Keeps four new samples at four times the rate and gives one at the original rate. `w` counts samples.
+@inline
+fn over_down(tab: u64, mut z: [f32], h: u64, w: u64, x: [f32; 4]) -> f32 {
+    let p = (w & 15) * 4
+    for i in 0..4u64 { z[h + p + i] = x[i]; z[h + p + 64 + i] = x[i] }
+    let y = std.simd.f32x4.splat(0.0)
+    for i in 0..16u64 { y = y + std.simd.f32x4.load_slice(z, h + p + 4 + i * 4) * std.simd.f32x4.load_slice(z, tab + 64 + i * 4) }
+    std.simd.f32x4.reduce_add(y)
+}

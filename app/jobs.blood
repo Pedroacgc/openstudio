@@ -1,0 +1,430 @@
+/// Work that takes a while: measuring the master, bringing in files, writing the mix to disk and
+/// preparing a master. It runs beside the audio thread and never holds the studio while it works.
+namespace bdaw_app
+
+/// `import`, `reference`, `export` or `master`. `text` is a file, `goal` the loudness or the bits.
+pub struct Job { pub kind: str, pub text: str = "", pub strip: str = "", pub goal: f64 = 0.0, pub tone: u64 = 0
+    /// For `export`: `wav`, `flac` or `aac`; every channel to its own file; only the cycle.
+    pub format: str = "wav", pub apart: bool = false, pub part: bool = false }
+
+/// Follows the loudness of the main output.
+pub fn listen_master(live: std.sync.Shared<std.sync.Mutex<Core>>) needs { Audio, std.sys.Clock } {
+    let m = bdaw.Loudness.new(std.sync.Shared.with_mutex(live, { c => c.studio.session.rate }))
+    let cursor: u64 = 0
+    let buf: Vec<f32> = Vec.filled(16384, 0.0)
+    let l: Vec<f32> = []
+    let r: Vec<f32> = []
+    let round: u64 = 0
+    while true {
+        loop {
+            let n = Audio.tap(0, mut cursor, mut buf)
+            if n == 0 { break }
+            l.clear()
+            r.clear()
+            for i in 0..n { l.push(buf[i * 2]); r.push(buf[i * 2 + 1]) }
+            m.add(l, r)
+        }
+        round += 1
+        let now = m.report()
+        let (on, again) = std.sync.Shared.with_mutex(live, { mut c => c.loud = now; let a = c.loud_again; c.loud_again = false; (c.running, a) })
+        if again { m.reset() }
+        if !on { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+pub fn worker(live: std.sync.Shared<std.sync.Mutex<Core>>, home: str) needs { Audio, std.sys.Fs, std.sys.Clock } {
+    let dir = std.sync.Shared.with_mutex(live, { c => c.dir.clone() })
+    load_own(live, home)
+    let all = plug_list()
+    std.sync.Shared.with_mutex(live, { mut c => c.catalog = all.clone() })
+    while std.sync.Shared.with_mutex(live, { c => c.running }) {
+        let next = std.sync.Shared.with_mutex(live, { mut c => if c.jobs.len() > 0 { let j = (try c.jobs.remove(0)).ok(); if j is .Some(x) { c.doing = match x.kind { "export" => "Exportando", "master" => "Escuchando la mezcla", "keep" => "Guardando", _ => "Leyendo el archivo" } }; j } else { Option<Job>.None } })
+        if next is .Some(j) {
+            // Without a path, the person chooses the file. The panel waits here, away from the window and the audio.
+            if (j.kind == "import" || j.kind == "reference") && j.text == "" { j.text = chosen_file() }
+            let said = if (j.kind == "import" || j.kind == "reference") && j.text == "" { "" } else { match j.kind {
+                "keep" => keep_own(live, home, j.text)
+                "export" => export_mix(live, dir, j)
+                "master" => prepare_master(live, j)
+                "reference" => take_reference(live, j)
+                _ => bring_in(live, dir, j)
+            } }
+            std.sync.Shared.with_mutex(live, { mut c => if c.trouble != "" { c.notes.push(c.trouble.clone()); c.trouble = ""; c.doing = ""; c.done = 0.0; return }; c.doing = ""; c.done = 0.0; if said != "" { c.notes.push(said.clone()) } })
+        }
+        std.sys.Clock.sleep(std.time.millis(30))
+    }
+}
+
+priv fn blame(live: std.sync.Shared<std.sync.Mutex<Core>>, why: str) { std.sync.Shared.with_mutex(live, { mut c => c.trouble = why.clone() }) }
+
+priv fn progress(live: std.sync.Shared<std.sync.Mutex<Core>>, x: f64) -> bool { std.sync.Shared.with_mutex(live, { mut c => c.done = x; c.running }) }
+
+/// Any file the system reads, as two sides at `rate`, and how many channels it had.
+pub fn read_audio(path: str, rate: u64) -> Option<(Vec<f32>, Vec<f32>, u64)> needs { Audio } {
+    provide { std.mem.Arena } {
+        let .Ok(p) = (try std.ffi.CStr.from_str(path)) else { return .None }
+        let info: Vec<u64> = Vec.filled(2, 0)
+        let none: Vec<f32> = []
+        let most = Audio.decode(p, rate.to_u32(), mut none, mut info)
+        // Two hours are plenty.
+        if most <= 0 || most > (rate * 7200).to_i64() { return .None }
+        let buf: Vec<f32> = Vec.filled(most.to_u64() * 2, 0.0)
+        let n = Audio.decode(p, rate.to_u32(), mut buf, mut info)
+        if n <= 0 { return .None }
+        let l: Vec<f32> = Vec.with_capacity(n.to_u64())
+        let r: Vec<f32> = Vec.with_capacity(n.to_u64())
+        for i in 0..n.to_u64() { l.push(buf[i * 2]); r.push(buf[i * 2 + 1]) }
+        .Some((l, r, info[0]))
+    }
+}
+
+/// Plays `s` from the start as fast as it can. Ends when the last region and its tails have died.
+priv fn play_all(live: std.sync.Shared<std.sync.Mutex<Core>>, s: bdaw.Session, refs: Vec<bdaw.MediaRef>, media: Vec<f32>, from: f64, to: f64) -> Option<(Vec<f32>, Vec<f32>)> needs { Audio, std.sys.Clock } {
+    let .Some(all) = play_taps(live, s, refs, media, ["master"], from, to) else { return .None }
+    .Some(((try all.remove(0)).ok()?))
+}
+
+/// The same for several channels at once. The first one says how long they all are.
+priv fn play_taps(live: std.sync.Shared<std.sync.Mutex<Core>>, s: bdaw.Session, refs: Vec<bdaw.MediaRef>, media: Vec<f32>, taps: Vec<str>, from: f64, to: f64) -> Option<Vec<(Vec<f32>, Vec<f32>)>> needs { Audio, std.sys.Clock } {
+    let x = s.clone()
+    x.mix.click = false
+    x.cues = bdaw.Cues {}
+    for i in 0..x.mix.strips.len() { x.mix.strips[i].monitor = false }
+    // Effects look at their curves once in each block.
+    let n: u64 = 1024
+    for t in x.mix.strips { if t.lanes.len() > 0 { n = 128 } }
+    let end: u64 = 0
+    for c in x.mix.clips { end = std.num.max(end, c.end()) }
+    if end == 0 { return .None }
+    let (doors, bad) = bounce_plugs(live, mut x, n)
+    if bad != "" {
+        for q in doors { Audio.plug_close(q) }
+        blame(live, bad)
+        return .None
+    }
+    let out = play_plan(live, x, refs, media, taps, from, to, n, end)
+    for q in doors { Audio.plug_close(q) }
+    out
+}
+priv fn play_plan(live: std.sync.Shared<std.sync.Mutex<Core>>, x: bdaw.Session, refs: Vec<bdaw.MediaRef>, media: Vec<f32>, taps: Vec<str>, from: f64, to: f64, n: u64, end: u64) -> Option<Vec<(Vec<f32>, Vec<f32>)>> needs { Audio, std.sys.Clock } {
+    let s = x
+    let .Ok(p) = (try bdaw.plan_for(x, bdaw.Transport { play: true }, taps.clone(), refs, 1, n, 0)) else { return .None }
+    if Audio.bounce_open(0) != 0 { return .None }
+    let late = p.ints[bdaw.H_LATE]
+    let buf: Vec<f32> = Vec.filled(bdaw.TAPS * 2 * n, 0.0)
+    let .Ok(outs) = (try x.mix.lateness(s.rate)) else { return .None }
+    let lag: Vec<u64> = [if x.mix.find(t) is .Some(i) { outs[i] } else { 0 } for t in taps]
+    let ls: Vec<Vec<f32>> = []
+    let rs: Vec<Vec<f32>> = []
+    for _t in taps { ls.push(Vec.with_capacity(end + s.rate)); rs.push(Vec.with_capacity(end + s.rate)) }
+    let (done, quiet): (u64, u64) = (0, 0)
+    let ok = true
+    while done < end + late || (quiet < s.rate && done < end + late + 20 * s.rate) {
+        let e = Audio.bounce(p.ints, p.floats, media, mut buf)
+        if e != 0 { if e == 98 { blame(live, "Un plugin dejó de responder mientras se exportaba. No se guardó nada") }; ok = false; break }
+        let top: f32 = 0.0
+        for i in 0..n {
+            top = std.f32.max(top, std.f32.max(buf[i].abs(), buf[n + i].abs()))
+        }
+        for t in 0..taps.len() { for i in 0..n { if done + i >= lag[t] { ls[t].push(buf[2 * t * n + i]); rs[t].push(buf[(2 * t + 1) * n + i]) } } }
+        quiet = if top < 0.0003 { quiet + n } else { 0 }
+        done += n
+        if done % 65536 == 0 { if !progress(live, from + (to - from) * std.f64.min(1.0, done.to_f64() / (end + late).to_f64())) { ok = false; break } }
+    }
+    Audio.bounce_close()
+    if !ok { return .None }
+    // Without the silence at the end.
+    let keep = std.num.max(end, ls[0].len() - std.num.min(ls[0].len(), quiet))
+    let out: Vec<(Vec<f32>, Vec<f32>)> = []
+    while ls.len() > 0 {
+        let l = (try ls.remove(0)).ok() ?? []
+        let r = (try rs.remove(0)).ok() ?? []
+        l.truncate(keep)
+        r.truncate(keep)
+        out.push((move l, move r))
+    }
+    .Some(out)
+}
+
+priv fn snapshot(live: std.sync.Shared<std.sync.Mutex<Core>>) -> (bdaw.Session, Vec<bdaw.MediaRef>) {
+    std.sync.Shared.with_mutex(live, { c =>
+        let refs: Vec<bdaw.MediaRef> = [bdaw.MediaRef { file: m.file.clone(), offset: m.offset, frames: m.frames, wide: m.wide } for m in c.media]
+        (c.studio.sounding(), refs)
+    })
+}
+
+priv fn le(mut b: Vec<u8>, x: u64, n: u64) { for k in 0..n { b.push(((x >> (8 * k)) & 255).to_u8()) } }
+
+/// A header for whole numbers of 16 or 24 bits, or floats of 32.
+priv fn song_header(rate: u64, bits: u64, frames: u64) -> Vec<u8> {
+    let b: Vec<u8> = []
+    let bytes = frames * 2 * bits / 8
+    b.push_bytes("RIFF")
+    le(mut b, bytes + 36, 4)
+    b.push_bytes("WAVEfmt ")
+    le(mut b, 16, 4)
+    le(mut b, if bits == 32 { 3 } else { 1 }, 2)
+    le(mut b, 2, 2)
+    le(mut b, rate, 4)
+    le(mut b, rate * 2 * bits / 8, 4)
+    le(mut b, 2 * bits / 8, 2)
+    le(mut b, bits, 2)
+    b.push_bytes("data")
+    le(mut b, bytes, 4)
+    b
+}
+
+pub fn song_bytes(l: [f32], r: [f32], rate: u64, bits: u64) -> Vec<u8> {
+    let b = song_header(rate, bits, l.len())
+    let seed: u32 = 1
+    let top = if bits == 16 { 32767.0f64 } else { 8388607.0f64 }
+    for i in 0..l.len() {
+        for ch in 0..2u64 {
+            let x = if ch == 0 { l[i] } else { r[i] }
+            if bits == 32 { let w = x.to_bits().to_u64(); for k in 0..4u64 { b.push(((w >> (8 * k)) & 255).to_u8()) }; continue }
+            // Two dice make the rounding a steady hiss instead of distortion.
+            let d = 0.0f64
+            for _k in 0..2u64 { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); d += (seed >> 8).to_f64() / 16777216.0 - 0.5 }
+            let y = std.f64.max(-top - 1.0, std.f64.min(top, std.f64.round(x.to_f64() * top + d))).to_i64()
+            let w = (y + 16777216).to_u64()
+            for k in 0..bits / 8 { b.push(((w >> (8 * k)) & 255).to_u8()) }
+        }
+    }
+    b
+}
+
+priv fn tenths(x: f64) -> f64 { std.f64.round(x * 10.0) / 10.0 }
+pub fn loud_words(r: bdaw.LoudReport) -> str { "${tenths(r.whole)} LUFS, pico real ${tenths(r.peak)} dB, rango ${tenths(r.range)} LU" }
+
+/// One file in the format asked for. Says if it could.
+priv fn write_song(path: str, l: [f32], r: [f32], rate: u64, j: Job) -> bool needs { Audio, std.sys.Fs } {
+    if j.format == "wav" {
+        let bits = if j.goal == 16.0 { 16 } else if j.goal == 32.0 { 32 } else { 24 }
+        return try { std.sys.Fs.write_atomic(path, song_bytes(l, r, rate, bits))?; true } catch { _ => false }
+    }
+    let both: Vec<f32> = Vec.with_capacity(2 * l.len())
+    for i in 0..l.len() { both.push(l[i]); both.push(r[i]) }
+    provide { std.mem.Arena } {
+        let .Ok(p) = (try std.ffi.CStr.from_str(path)) else { return false }
+        Audio.encode(p, if j.format == "aac" { 1 } else { 0 }, rate.to_u32(), both) == 0
+    }
+}
+
+/// A name that any system accepts in a file.
+pub fn file_name(name: str) -> str {
+    let t = name.clone()
+    for c in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|", "\n", "\t", "\r"] { t = t.replace(c, "-") }
+    t = t.trim().clone()
+    if t == "" { "Canal" } else { t }
+}
+
+/// The part asked for: all of it, or the cycle.
+priv fn cut_part(x: (Vec<f32>, Vec<f32>), j: Job, y: bdaw.Stretch) -> (u64, u64) {
+    if !j.part { return (0, x.0.len()) }
+    let to = std.num.min(x.0.len(), y.to)
+    (std.num.min(y.from, to), to)
+}
+
+priv fn export_mix(live: std.sync.Shared<std.sync.Mutex<Core>>, dir: str, j: Job) -> str needs { Audio, std.sys.Clock, std.sys.Fs } {
+    let (s, refs) = snapshot(live)
+    let cycle = s.cues.cycle
+    if j.part && cycle.to <= cycle.from { return "Primero marca un ciclo en la regla" }
+    let ext = match j.format { "aac" => "m4a", "flac" => "flac", _ => "wav" }
+    let base = "$dir/mezclas"
+    let k: u64 = 1
+    let ready = try {
+        std.sys.Fs.make_dir_all(base)?
+        if j.apart {
+            while std.sys.Fs.exists("$base/pistas-$k")? { k += 1 }
+            std.sys.Fs.make_dir_all("$base/pistas-$k")?
+        } else { while std.sys.Fs.exists("$base/mezcla-$k.wav")? || std.sys.Fs.exists("$base/mezcla-$k.flac")? || std.sys.Fs.exists("$base/mezcla-$k.m4a")? { k += 1 } }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !ready { return "No se pudo escribir en la carpeta de la sesión. Revisa el espacio en disco" }
+    if j.apart { return export_apart(live, s, refs, "$base/pistas-$k", ext, j) }
+    let .Some(x) = play_all(live, s, refs, [], 0.0, 0.9) else { return "No hay nada que exportar" }
+    let (a, b) = cut_part(x, j, cycle)
+    if b <= a { return "En ese tramo no hay nada" }
+    let m = bdaw.Loudness.new(s.rate)
+    m.add(x.0.slice(a, b), x.1.slice(a, b))
+    if !write_song("$base/mezcla-$k.$ext", x.0[a..b], x.1[a..b], s.rate, j) { return "No se pudo guardar la mezcla. Revisa el espacio en disco" }
+    "Mezcla guardada en $base/mezcla-$k.$ext: ${loud_words(m.report())}"
+}
+
+/// Every track and bus after its effects, fader and pan, all as long as the mix, so they line up in
+/// any program. The ones that make no sound are left out.
+priv fn export_apart(live: std.sync.Shared<std.sync.Mutex<Core>>, s: bdaw.Session, refs: Vec<bdaw.MediaRef>, into: str, ext: str, j: Job) -> str needs { Audio, std.sys.Clock, std.sys.Fs } {
+    let want: Vec<(str, str)> = []
+    for x in s.mix.strips { if x.kind == "track" || x.kind == "bus" { want.push((x.id.clone(), "${if want.len() < 9 { "0" } else { "" }}${want.len() + 1} ${file_name(x.name)}")) } }
+    // Few at a time when the song is long, to keep memory low.
+    let end: u64 = 1
+    for c in s.mix.clips { end = std.num.max(end, c.end()) }
+    let most = std.num.max(1, std.num.min(bdaw.TAPS - 1, 50_000_000 / end))
+    let at: u64 = 0
+    let made: u64 = 0
+    while at < want.len() {
+        let next = std.num.min(want.len(), at + most)
+        let taps: Vec<str> = ["master"]
+        for q in want.slice(at, next) { taps.push(q.0.clone()) }
+        let .Some(all) = play_taps(live, s, refs, [], taps, at.to_f64() / want.len().to_f64(), next.to_f64() / want.len().to_f64()) else { return "No hay nada que exportar" }
+        for t in 1..taps.len() {
+            let (a, b) = cut_part(all[t], j, s.cues.cycle)
+            let top: f32 = 0.0
+            for i in a..b { top = std.f32.max(top, std.f32.max(all[t].0[i].abs(), all[t].1[i].abs())) }
+            if top < 0.000001 { continue }
+            if !write_song("$into/${want[at + t - 1].1}.$ext", all[t].0[a..b], all[t].1[a..b], s.rate, j) { return "Solo se guardaron $made pistas. Revisa el espacio en disco" }
+            made += 1
+        }
+        at = next
+    }
+    if made == 0 { "Ninguna pista suena en ese tramo" } else if made == 1 { "1 pista guardada en $into" } else { "$made pistas guardadas en $into" }
+}
+
+priv fn bring_in(live: std.sync.Shared<std.sync.Mutex<Core>>, dir: str, j: Job) -> str needs { Audio, std.sys.Clock, std.sys.Fs } {
+    let rate = std.sync.Shared.with_mutex(live, { c => c.studio.session.rate })
+    let .Some(x) = read_audio(j.text, rate) else { return "No se pudo leer ${j.text}" }
+    let parts = j.text.split("/")
+    let whole = parts[parts.len() - 1].clone()
+    let dot = whole.find(".") ?? whole.len()
+    let name = if whole.len() > 40 { "Audio" } else { whole[0..dot].clone() }
+    let sides: u64 = if x.2 > 1 { 2 } else { 1 }
+    let file = try {
+        let k: u64 = 1
+        while std.sys.Fs.exists("$dir/audio/importado-$k.wav")? || std.sys.Fs.exists("$dir/audio/importado-$k-1.wav")? { k += 1 }
+        let b = bdaw.wav_header(rate, sides, x.0.len())
+        if sides == 1 { bdaw.push_samples(mut b, x.0) } else {
+            let both: Vec<f32> = Vec.with_capacity(2 * x.0.len())
+            for i in 0..x.0.len() { both.push(x.0[i]); both.push(x.1[i]) }
+            bdaw.push_samples(mut b, both)
+        }
+        let f = "audio/importado-$k.wav"
+        std.sys.Fs.write_atomic("$dir/$f", b)?
+        f
+    } catch { std.sys.IoError { .. } => "" }
+    if file == "" { return "No se pudo copiar el audio a la sesión" }
+    let r = std.sync.Shared.with_mutex(live, { mut c =>
+        let ops: Vec<bdaw.Op> = [bdaw.Op { name: "strip_add", arguments: bdaw.Args { kind: "track", label: name.clone(), on: .Some(sides == 2) } }]
+        c.asked += 1
+        let had: Vec<str> = [y.id.clone() for y in c.studio.session.mix.strips]
+        let got = c.handle(bdaw.Actor.owner("archivo"), bdaw.Request { request_id: "importar-${c.asked}", operations: ops })
+        if !got.ok { return got.message.clone() }
+        if !c.load(file) { return "No se pudo releer $file" }
+        let .Some(i) = c.studio.session.mix.strips.find_index({ y => !had.contains(y.id) }) else { return "No se encontró el canal nuevo" }
+        c.studio.session.mix.strips[i].monitor = false
+        let strip = c.studio.session.mix.strips[i].id.clone()
+        c.studio.put_clip(bdaw.Clip { id: "imp-$file", strip, take: 0, file: file.clone(), start: 0, frames: x.0.len(), name: name.clone() })
+        c.dirty = true
+        c.publish()
+        ""
+    })
+    if r == "" { "$name entró en una pista ${if sides == 2 { "estéreo" } else { "mono" }}" } else { r }
+}
+
+/// Gives the tone of a file to the effect that matches it.
+priv fn take_reference(live: std.sync.Shared<std.sync.Mutex<Core>>, j: Job) -> str needs { Audio, std.sys.Clock } {
+    let rate = std.sync.Shared.with_mutex(live, { c => c.studio.session.rate })
+    let .Some(x) = read_audio(j.text, rate) else { return "No se pudo leer ${j.text}" }
+    let t = bdaw.tone_of(x.0, x.1, rate)
+    std.sync.Shared.with_mutex(live, { mut c =>
+        let .Some(i) = c.studio.session.mix.find(j.strip) else { return "Ese canal ya no existe" }
+        let f = if c.studio.session.mix.fx_find(i, "match") is .Some(k) { c.studio.session.mix.strips[i].fx[k].clone() } else { bdaw.Fx.fresh("match") }
+        c.set_tone(j.strip, f, "r", t.bands)
+    })
+}
+
+/// Writes 32 levels into the matching effect, as one change that can be undone.
+pub fn Core.set_tone(mut c: Core, strip: str, f: bdaw.Fx, side: str, bands: Vec<f32>) -> str needs { Audio } {
+    let y = f.clone()
+    // Zero means not heard yet.
+    for b in 0..32u64 { y = y.with("$side${b + 1}", std.f64.min(-0.01, std.f64.max(-120.0, std.f64.round(bands[b].to_f64() * 100.0) / 100.0))) }
+    y = y.with("learn", 0.0)
+    c.asked += 1
+    let ops: Vec<bdaw.Op> = [bdaw.Op { name: "fx_load", arguments: bdaw.Args { targets: [strip.clone()], fx: if f.id == 0 { "match" } else { "match#${f.id}" }, chain: [bdaw.fx_code(y)] } }]
+    let r = c.handle(bdaw.Actor.owner("tono"), bdaw.Request { request_id: "tono-${c.asked}", operations: ops })
+    if !r.ok { r.message.clone() } else if side == "r" { "La referencia ya está en Igualar tono" } else { "Igualar tono ya conoce esta mezcla" }
+}
+
+/// Hears the whole mix without its master chain, prepares one, checks what comes out and proposes it.
+priv fn prepare_master(live: std.sync.Shared<std.sync.Mutex<Core>>, j: Job) -> str needs { Audio, std.sys.Clock } {
+    let (s, refs) = snapshot(live)
+    let revision = s.revision
+    let .Some(m) = s.mix.find("master") else { return "No hay salida principal" }
+    s.mix.strips[m].fx = []
+    s.mix.strips[m].db = 0.0
+    let .Some(x) = play_all(live, s, refs, [], 0.0, 0.4) else { return "No hay nada que masterizar" }
+    let meter = bdaw.Loudness.new(s.rate)
+    meter.add(x.0, x.1)
+    let was = meter.report()
+    if was.whole < -69.0 { return "La mezcla está en silencio" }
+    let (chain, why) = bdaw.master_chain(bdaw.tone_of(x.0, x.1, s.rate), was, j.tone)
+    // The mix becomes two tracks of a small session that only has the chain.
+    let t = bdaw.Session.starter("m", "m")
+    t.rate = s.rate
+    let frames = x.0.len()
+    t.mix.strips = [bdaw.Strip { id: "master", name: "m", kind: "master", slot: 0, hw: 1 }, bdaw.Strip { id: "l", name: "l", kind: "track", slot: 1, out: "master", pan: -1.0 }, bdaw.Strip { id: "r", name: "r", kind: "track", slot: 2, out: "master", pan: 1.0 }]
+    let two: Vec<bdaw.MediaRef> = [bdaw.MediaRef { file: "l", offset: 0, frames }, bdaw.MediaRef { file: "r", offset: frames, frames }]
+    for k in ["l", "r"] { t.mix.clips.push(bdaw.Clip { id: k.clone(), strip: k.clone(), take: 1, file: k.clone(), start: 0, frames }) }
+    let media = move x.0
+    for y in x.1 { media.push(y) }
+    let last = chain.len() - 1
+    let now = was
+    let page: u64 = 0
+    for k in 0..chain.len() { chain[k].id = k + 1; chain[k].state = page; page += bdaw.fx_pages(chain[k], s.rate) }
+    let gain = 0.0f64
+    for round in 0..4u64 {
+        gain = std.f64.min(30.0, std.f64.max(-24.0, gain + j.goal - now.whole))
+        chain[last] = chain[last].with("gain", std.f64.round(std.f64.max(0.0, gain) * 10.0) / 10.0).with("out", std.f64.round(std.f64.min(0.0, gain) * 10.0) / 10.0)
+        t.mix.strips[0].fx = chain.clone()
+        let f = 0.4 + 0.15 * round.to_f64()
+        let .Some(y) = play_all(live, t, two, media, f, f + 0.15) else { return "No se pudo probar la cadena" }
+        let check = bdaw.Loudness.new(s.rate)
+        check.add(y.0, y.1)
+        now = check.report()
+        if std.f64.abs(now.whole - j.goal) < 0.3 { break }
+    }
+    let codes: Vec<str> = [bdaw.fx_code(f) for f in chain]
+    let note = "Antes: ${loud_words(was)}. Después: ${loud_words(now)}. ${std.text.join(why, ". ")}."
+    std.sync.Shared.with_mutex(live, { mut c =>
+        if c.studio.session.revision != revision { return "La mezcla cambió mientras la escuchaba. Pídelo otra vez" }
+        let ops: Vec<bdaw.Op> = [bdaw.Op { name: "chain_set", arguments: bdaw.Args { targets: ["master"], chain: codes.clone() } }]
+        if c.studio.session.mix.strips[m].db != 0.0 { ops.push(bdaw.Op { name: "fader_set", arguments: bdaw.Args { targets: ["master"], db: .Some(0.0) } }) }
+        let r = c.propose(bdaw.Request { request_id: "", operations: ops }, note)
+        if r.ok { "" } else { r.text.clone() }
+    })
+}
+
+priv fn chosen_file() -> str needs { Audio } {
+    let b: Vec<u8> = Vec.filled(4096, 0)
+    let n = Audio.choose(mut b)
+    if n == 0 || n > b.len() { return "" }
+    (std.text.from_utf8_slice(b[0..n]) ?? "").clone()
+}
+
+/// The starting points the person saved, one per line: name, then the text of the effect.
+priv fn load_own(live: std.sync.Shared<std.sync.Mutex<Core>>, home: str) needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text("$home/ajustes.txt")? } catch { _ => "" }
+    let all: Vec<(str, str)> = []
+    for line in text.split("\n") {
+        let own = line.clone()
+        let k = own.find("|") ?? 0
+        if k == 0 { continue }
+        let code = own[k + 1..own.len()].clone()
+        if bdaw.Fx.read(code).is_some() { all.push((own[0..k].clone(), code)) }
+    }
+    std.sync.Shared.with_mutex(live, { mut c => c.own = all.clone() })
+}
+priv fn keep_own(live: std.sync.Shared<std.sync.Mutex<Core>>, home: str, line: str) -> str needs { std.sys.Fs } {
+    let k = line.find("|") ?? 0
+    if k == 0 || line.contains("\n") { return "El ajuste necesita un nombre sin saltos ni barras" }
+    let all = std.sync.Shared.with_mutex(live, { c => c.own.clone() })
+    let code = line[k + 1..line.len()].clone()
+    let kind = code[0..code.find(" ") ?? code.len()].clone()
+    // The same name for the same effect replaces it.
+    all.retain { x => x.0 != line[0..k] || !(x.1 == kind || x.1.starts_with("$kind ")) }
+    all.push((line[0..k].clone(), line[k + 1..line.len()].clone()))
+    let ok = try { std.sys.Fs.write_atomic("$home/ajustes.txt", std.bytes.of_str("${std.text.join(["${x.0}|${x.1}" for x in all], "\n")}\n"))?; true } catch { _ => false }
+    if !ok { return "No se pudo guardar el ajuste" }
+    std.sync.Shared.with_mutex(live, { mut c => c.own = all.clone() })
+    "Ajuste guardado: ${line[0..k]}"
+}

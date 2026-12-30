@@ -1,0 +1,106 @@
+/// H0 probe: drives a real Core Audio device, or the simulated input, for a few seconds and prints
+/// what the audio thread measured.
+///   probe devices
+///   probe sim SECONDS BLOCK
+///   probe device INPUT_UID OUTPUT_UID SECONDS BLOCK RATE
+///   probe loopback UID SECONDS BLOCK RATE   (a device whose output returns on its input)
+namespace bdaw_app.probe
+
+priv fn arg(a: Vec<str>, i: u64, d: u64) -> u64 { std.num.parse_u64(a.get_cloned(i) ?? "") ?? d }
+
+priv fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") ?? () }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let a = std.os.args()
+    let mode = a.get_cloned(0) ?? "devices"
+    provide { bdaw_app.Audio } {
+        if mode == "devices" {
+            for d in bdaw_app.device_list() {
+                say("${d.uid} | ${d.name} | in ${d.inputs} out ${d.outputs} | ${d.rate} Hz | block ${d.min_block}-${d.max_block} | latency ${d.latency_in}/${d.latency_out}")
+            }
+            return 0
+        }
+        if bdaw_app.Audio.init(1) != 0 { say("init failed"); return 1 }
+        let loop_back = mode == "loopback"
+        let first: u64 = if mode == "sim" { 1 } else if loop_back { 2 } else { 3 }
+        let seconds = arg(a, first, 5)
+        let block = arg(a, first + 1, 64)
+        let rate = arg(a, first + 2, 48000)
+
+        // Loopback plays a click from a clip and records what comes back. Otherwise the starter mix.
+        let s = bdaw.Session.starter("probe", "Prueba")
+        s.rate = rate
+        let media: Vec<bdaw.MediaRef> = []
+        let t = bdaw.Transport { play: true, rec: 1 }
+        if loop_back {
+            let click: Vec<f32> = Vec.filled(rate, 0.0)
+            for i in 0..64u64 { click[rate / 2 + i] = if i == 0 { 0.5 } else { 0.0 } }
+            let off = bdaw_app.Audio.media_add(click)
+            media.push(bdaw.MediaRef { file: "click", offset: off.to_u64(), frames: click.len() })
+            s.mix.clips.push(bdaw.Clip { id: "c", strip: "voz", take: 1, file: "click", start: 0, frames: click.len() })
+            for i in 0..s.mix.strips.len() { s.mix.strips[i].monitor = false; s.mix.strips[i].sends = [] }
+            s.mix.strips[0].pan = -1.0
+        }
+        let .Ok(p) = (try bdaw.build_plan(s, t, ["master"], media, 1)) else { say("plan failed"); return 1 }
+        let _ = bdaw_app.Audio.publish(p.ints, p.floats)
+
+        let rc: i32 = -9
+        if mode == "sim" {
+            rc = bdaw_app.Audio.start_sim(2, block.to_u32(), rate.to_u32(), 0)
+        } else {
+            let input = a.get_cloned(1) ?? ""
+            let output = if loop_back { input.clone() } else { a.get_cloned(2) ?? "" }
+            provide { std.mem.Arena } {
+                let i = std.ffi.CStr.from_str(input) ?? c""
+                let o = std.ffi.CStr.from_str(output) ?? c""
+                rc = bdaw_app.Audio.start_device(i, o, block.to_u32(), rate.to_u32())
+            }
+        }
+        if rc != 0 { say("start failed: $rc"); return 1 }
+
+        let buf: Vec<f32> = Vec.filled(4096 * 64, 0.0)
+        let info: Vec<u64> = Vec.filled(5, 0)
+        let got: u64 = 0
+        let lost: u64 = 0
+        let next: u64 = 0
+        let holes: u64 = 0
+        let peak: f32 = 0.0
+        let came_back: Option<u64> = .None
+        let level: f32 = 0.0
+        let until = bdaw_app.Audio.now() + seconds * 1_000_000_000
+        while bdaw_app.Audio.now() < until {
+            while true {
+                let n = bdaw_app.Audio.capture(mut buf, mut info)
+                if n <= 0 { break }
+                if got > 0 && info[1] != next { holes += 1 }
+                next = info[1] + info[2]
+                got += info[2]
+                lost += info[3]
+                for k in 0..n.to_u64() {
+                    let x = buf[k].abs()
+                    if x > peak { peak = x }
+                    if loop_back && came_back.is_none() && x > 0.1 {
+                        came_back = .Some(info[1] + k / info[4])
+                        level = x
+                    }
+                }
+            }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        let st: Vec<u64> = Vec.filled(bdaw_app.ST_LEN, 0)
+        bdaw_app.Audio.status(mut st)
+        bdaw_app.Audio.stop()
+        let kind = if st[bdaw_app.ST_KIND] == 1 { "real Core Audio device" } else { "SIMULATED input" }
+        say("source: $kind, ${st[bdaw_app.ST_INPUTS]} in, ${st[bdaw_app.ST_OUTPUTS]} out, ${st[bdaw_app.ST_RATE]} Hz, block ${st[bdaw_app.ST_BLOCK]}")
+        say("blocks ${st[bdaw_app.ST_BLOCKS]}, late ${st[bdaw_app.ST_LATE]}, overloads ${st[bdaw_app.ST_OVERLOADS]}, gaps ${st[bdaw_app.ST_GAPS]}, render error ${st[bdaw_app.ST_RENDER_ERR]}")
+        say("callback time, percent of block x10: p50 ${st[bdaw_app.ST_P50]} p99 ${st[bdaw_app.ST_P99]} p99.9 ${st[bdaw_app.ST_P999]}, max ${st[bdaw_app.ST_MAX_NS]} ns, first ${st[bdaw_app.ST_FIRST_NS]} ns")
+        say("audio thread allocations: Blood ${st[bdaw_app.ST_BLOOD_ALLOCS]}, malloc calls ${st[bdaw_app.ST_MALLOCS]}")
+        say("captured $got frames, lost $lost, holes $holes, peak ${peak}")
+        say("reported latency frames: in ${st[bdaw_app.ST_LAT_IN]} out ${st[bdaw_app.ST_LAT_OUT]}")
+        if loop_back {
+            if came_back is .Some(at) { say("measured round trip: ${at - rate / 2} frames, level $level") }
+            else { say("measured round trip: the click did not come back") }
+        }
+    }
+    0
+}

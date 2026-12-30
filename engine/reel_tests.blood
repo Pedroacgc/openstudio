@@ -1,0 +1,141 @@
+/// Measures the tape machine: what a technician would check with a tone generator, and that it
+/// keeps its promises about time, silence and cost.
+namespace bdaw
+
+priv fn still() -> Fx { Fx.fresh("reel").with("wow", 0.0).with("flutter", 0.0).with("cross", 0.0) }
+/// Gain in dB of a tone of `amp` through `f`.
+priv fn gain_of(f: Fx, hz: f64, amp: f64) -> f64 {
+    let b = Line.new([f.clone()], 128)
+    let x = b.run(sine(hz, amp, 36000), sine(hz, amp, 36000)).0
+    part(x, 12000, 35900, hz) - gain_to_db(amp)
+}
+/// How much of a tone comes back as its second and its third, in dB.
+priv fn harm_of(f: Fx, hz: f64, amp: f64) -> (f64, f64) {
+    let b = Line.new([f.clone()], 128)
+    let x = b.run(sine(hz, amp, 36000), sine(hz, amp, 36000)).0
+    let one = part(x, 12000, 35900, hz)
+    (part(x, 12000, 35900, hz * 2.0) - one, part(x, 12000, 35900, hz * 3.0) - one)
+}
+/// Peak of a sine at `vu`.
+priv fn at_vu(vu: f64) -> f64 { db_to_gain(vu - 18.0 + 3.0103) }
+
+test "a tape machine at 15 is flat within a decibel and a quarter from 100 Hz to 15 kHz" {
+    for hz in [100.0f64, 200.0, 1000.0, 5000.0, 10000.0, 15000.0] {
+        let g = gain_of(still().with("bump", 0.0), hz, at_vu(-12.0))
+        if g.abs() > 1.25 { dbg("$hz $g") }
+        assert g.abs() <= 1.25
+    }
+}
+test "each speed has its own lows and its own top" {
+    let tops: Vec<f64> = []
+    for s in 0..4u64 {
+        let line = "velocidad $s:"
+        for hz in [20.0f64, 40.0, 60.0, 100.0, 1000.0, 8000.0, 12000.0, 16000.0, 18000.0, 20000.0] { line = "$line $hz=${std.f64.round(gain_of(still().with("speed", s.to_f64()), hz, at_vu(-12.0)) * 10.0) / 10.0}" }
+        dbg(line)
+        tops.push(gain_of(still().with("speed", s.to_f64()), 14000.0, at_vu(-12.0)))
+    }
+    assert tops[0] < -2.5 && tops[1] > tops[0] + 2.0 && tops[2] > -1.5 && tops[3] > -1.0
+    // The bump of the head rises with the speed.
+    assert gain_of(still().with("speed", 1.0), 38.0, 0.05) > 1.0 && gain_of(still().with("speed", 3.0), 38.0, 0.05) < -1.5 && gain_of(still().with("speed", 3.0), 112.0, 0.05) > 0.8
+    // Worn tape loses its top.
+    assert gain_of(still().with("age", 0.0), 9000.0, 0.05) - gain_of(still().with("age", 1.0).with("hiss", 0.0), 9000.0, 0.05) > 3.0
+}
+test "it rounds off like tape: under one percent at 0 VU and about three at 12 over" {
+    let (zero, twelve) = (harm_of(still(), 1000.0, at_vu(0.0)).1, harm_of(still(), 1000.0, at_vu(12.0)).1)
+    assert zero < -40.0 && zero > -55.0 && twelve > -32.0 && twelve < -25.0
+    // Odd harmonics lead, tape by tape the older it is the sooner it gives.
+    assert harm_of(still(), 1000.0, at_vu(9.0)).0 < harm_of(still(), 1000.0, at_vu(9.0)).1 - 6.0
+    let old = harm_of(still().with("tape", 0.0), 1000.0, at_vu(6.0)).1
+    let new = harm_of(still().with("tape", 2.0), 1000.0, at_vu(6.0)).1
+    assert old > new + 6.0
+    // Little bias is dirtier even with quiet sound.
+    assert harm_of(still().with("bias", -1.0), 1000.0, at_vu(-10.0)).1 > harm_of(still(), 1000.0, at_vu(-10.0)).1 + 8.0
+    // Pushing it holds back the peaks but the level stays near.
+    let g = gain_of(still().with("drive", 12.0), 1000.0, at_vu(0.0))
+    assert g < 0.0 && g > -3.0
+    // Highs give in before the lows at low speed.
+    let f = still().with("speed", 1.0)
+    let low = gain_of(f, 400.0, at_vu(-10.0)) - gain_of(f, 400.0, at_vu(10.0))
+    let high = gain_of(f, 10000.0, at_vu(-10.0)) - gain_of(f, 10000.0, at_vu(10.0))
+    assert high > low + 2.0
+}
+test "harmonics that do not fit do not fold back" {
+    let b = Line.new([still().with("drive", 12.0)], 128)
+    let x = b.run(sine(9000.0, 0.25, 48000), sine(9000.0, 0.25, 48000)).0
+    // Harmonics 5 and 7 of 9 kHz would land on 3 and 15 kHz. The third lands on 21, where nobody hears.
+    let one = part(x, 12000, 47900, 9000.0)
+    let (a, m, c) = (part(x, 12000, 47900, 3000.0) - one, part(x, 12000, 47900, 15000.0) - one, part(x, 12000, 47900, 21000.0) - one)
+    dbg("9 kHz a +12: falsos en 3k $a, en 15k $m, en 21k $c")
+    assert a < -80.0 && m < -80.0 && c < -38.0
+}
+/// Farthest the pitch goes in six seconds, in percent, counting the zero crossings of 100 waves.
+priv fn sway_of(f: Fx) -> f64 {
+    let l = sine(3000.0, 0.1, 48000 * 6)
+    let b = Line.new([f.clone()], 128)
+    let (x, y) = b.run(l, l)
+    for i in 48000..60000u64 { assert (x[i] - y[i]).abs() < 0.0001 }
+    let marks: Vec<f64> = []
+    for i in 9600..x.len() { if x[i - 1] <= 0.0 && x[i] > 0.0 { marks.push(i.to_f64() - x[i].to_f64() / (x[i] - x[i - 1]).to_f64()) } }
+    let worst = 0.0f64
+    let k: u64 = 100
+    while k < marks.len() { worst = std.f64.max(worst, (1600.0 / (marks[k] - marks[k - 100]) - 1.0).abs() * 100.0); k += 10 }
+    worst
+}
+test "the pitch sways as much as asked, and both sides together" {
+    let (none, some, much) = (sway_of(still()), sway_of(Fx.fresh("reel").with("cross", 0.0)), sway_of(still().with("wow", 1.0).with("flutter", 1.0)))
+    dbg("desviación %: $none, $some, $much")
+    assert none < 0.01 && some > 0.005 && some < 0.12 && much > 0.5 && much < 3.0
+}
+test "the brake slows the sound to silence and lets it back on time" {
+    let f = still().with("stop", 1.0).with("time", 0.5)
+    let l = sine(1000.0, 0.2, 96000)
+    let b = Line.new([f.clone()], 128)
+    let x = b.run(l, l).0
+    assert loud(x, 3000, 5000) > -16.0 && loud(x, 40000, 90000) < -100.0
+    assert b.show(0, REEL_TURN) == 0.0
+    // Halfway there it sounds near half the pitch.
+    let ups: u64 = 0
+    for i in 11000..13000u64 { if x[i - 1] <= 0.0 && x[i] > 0.0 { ups += 1 } }
+    assert ups > 14 && ups < 28
+    // Let go: the same line goes on and ends in time with the sound that never stopped.
+    b.floats[1 + R_HEAD + T_STOP] = 0.0
+    let y = b.run(l, l).0
+    let c = Line.new([still()], 128)
+    let _ = c.run(l, l)
+    let z = c.run(l, l).0
+    let worst: f32 = 0.0
+    for i in 40000..95000u64 { worst = std.f32.max(worst, (y[i] - z[i]).abs()) }
+    dbg("después del freno: $worst")
+    assert worst < 0.001 && b.show(0, REEL_TURN) == 1.0
+    // Nothing jumps on the way.
+    let step: f32 = 0.0
+    for i in 1..95000u64 { step = std.f32.max(step, (y[i] - y[i - 1]).abs()) }
+    assert step < 0.08
+}
+priv fn hiss_of(f: Fx) -> f64 { let none: Vec<f32> = Vec.filled(96000, 0.0); let b = Line.new([f.clone()], 128); let x = b.run(none, none).0; loud(x, 48000, 95900) }
+test "hiss is as loud as asked, and silent tape is silent" {
+    let (off, some, most) = (hiss_of(still()), hiss_of(still().with("hiss", 0.4)), hiss_of(still().with("hiss", 1.0)))
+    dbg("soplido: $off, $some, $most dB")
+    assert off < -100.0 && some > -90.0 && some < -68.0 && most > -58.0 && most < -40.0
+    // A wider tape is quieter.
+    assert hiss_of(still().with("hiss", 0.4).with("width", 2.0)) < hiss_of(still().with("hiss", 0.4).with("width", 0.0)) - 4.0
+}
+test "what one track hears of the other is what was asked" {
+    let none: Vec<f32> = Vec.filled(48000, 0.0)
+    for k in [(0.0f64, -200.0f64, -100.0f64), (0.2, -75.0, -40.0), (1.0, -26.0, -10.0)] {
+        let b = Line.new([still().with("cross", k.0)], 128)
+        let (x, y) = b.run(sine(100.0, 0.1, 48000), none)
+        let d = loud(y, 24000, 47900) - loud(x, 24000, 47900)
+        assert d >= k.1 && d <= k.2
+    }
+}
+test "the magnet has no steps where its formula changes hands" {
+    let was: f32 = -1.0
+    for i in 0..4000u64 {
+        let x = (i.to_f32() - 2000.0) / 100.0
+        let y = std.simd.f32x4.to_array(langevin(std.simd.f32x4.splat(x)))[0]
+        assert y >= was && y.abs() <= 1.0
+        if x.abs() > 0.5 && x.abs() < 16.0 { let q = x.to_f64(); let t = std.f64.exp(2.0 * q); assert ((t + 1.0) / (t - 1.0) - 1.0 / q - y.to_f64()).abs() < 0.0005 }
+        was = y
+    }
+}

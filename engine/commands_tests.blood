@@ -1,0 +1,184 @@
+namespace bdaw
+
+test "a repeated request changes nothing and a reused id is refused" {
+    let st = Studio.new(Session.starter("s", "S"))
+    let o = op("record_start", Args {})
+    let a = ask(mut st, "r1", o.clone())
+    let b = ask(mut st, "r1", o.clone())
+    assert a.ok && a.take == 1 && !a.replayed
+    assert b.ok && b.take == 1 && b.replayed && b.revision == a.revision
+    assert st.session.next_take == 2
+    assert ask(mut st, "r1", op("play_set", Args { on: .Some(true) })).code == "request_id_reused"
+}
+
+test "a second record and an old stop never touch the running take" {
+    let st = Studio.new(Session.starter("s", "S"))
+    assert ask(mut st, "1", op("record_start", Args {})).take == 1
+    assert ask(mut st, "2", op("record_start", Args {})).code == "already_recording"
+    assert ask(mut st, "3", op("record_stop", Args { take: 1 })).ok
+    assert ask(mut st, "4", op("record_start", Args {})).take == 2
+    assert ask(mut st, "5", op("record_stop", Args { take: 1 })).code == "stale_take"
+    assert st.transport.rec == 2
+    assert ask(mut st, "6", op("arm_set", Args { targets: ["voz"], on: .Some(false) })).code == "recording"
+    assert ask(mut st, "7", op("play_set", Args { on: .Some(false) })).code == "recording"
+}
+
+/// The 24-send case of section 9.
+test "24 sends are one preview, one commit and one undo" {
+    let st = Studio.new(Session.starter("s", "S"))
+    let who = Actor.owner("ia")
+    let names: Vec<str> = []
+    for i in 0..24u64 {
+        assert ask(mut st, "add$i", op("strip_add", Args { label: "Voz $i", kind: "track" })).ok
+        names.push(st.session.mix.strips[st.session.mix.strips.len() - 1].id.clone())
+    }
+    let before = st.session.clone()
+    let ops: Vec<Op> = [op("send_set", Args { targets: names.clone(), bus: "hall", db: .Some(-18.0), tap: "post" })]
+    let seen = st.handle(who, Request { request_id: "p", mode: "preview", revision: st.session.revision, operations: ops }, 10)
+    assert seen.ok && seen.changes.len() == 24
+    assert st.session == before
+    let go = Request { request_id: "c", mode: "commit", plan: seen.plan.clone(), revision: seen.revision }
+    let done = st.handle(who, go, 20)
+    assert done.ok && done.changes.len() == 24
+    assert st.handle(who, go, 30).replayed
+    assert st.session.revision == before.revision + 1
+    assert ask(mut st, "u", op("undo", Args {})).ok
+    assert st.session.mix == before.mix
+}
+
+test "a plan dies when the session moves, time passes or someone else sends it" {
+    let st = Studio.new(Session.starter("s", "S"))
+    let who = Actor.owner("ia")
+    let ops: Vec<Op> = [op("fader_set", Args { targets: ["voz"], db: .Some(-3.0) })]
+    let p = st.handle(who, Request { request_id: "p", mode: "preview", revision: 1, operations: ops.clone() }, 0).plan
+    let go = Request { request_id: "c", mode: "commit", plan: p.clone() }
+    assert st.handle(Actor.owner("otro"), go, 1).code == "unknown_plan"
+    assert st.handle(who, go, PLAN_TTL_NS + 1).code == "plan_expired"
+    let _ = ask(mut st, "x", op("mute_set", Args { targets: ["voz"], on: .Some(true) }))
+    assert st.handle(who, go, 2).code == "stale_revision"
+    assert st.session.mix.strips[0].db == 0.0
+}
+
+test "one locked strip stops the whole batch" {
+    let st = Studio.new(Session.starter("s", "S"))
+    let _ = ask(mut st, "l", op("lock_set", Args { targets: ["guitarra"], on: .Some(true) }))
+    let got = ask(mut st, "f", op("fader_set", Args { targets: ["voz", "guitarra"], db: .Some(-3.0) }))
+    assert got.code == "locked"
+    assert st.session.mix.strips[0].db == 0.0
+}
+
+test "feedback, bad numbers and missing permission are refused before anything changes" {
+    let st = Studio.new(Session.starter("s", "S"))
+    let before = st.session.clone()
+    assert ask(mut st, "1", op("send_set", Args { targets: ["master"], bus: "hall", db: .Some(0.0) })).code == "feedback"
+    assert ask(mut st, "2", op("output_set", Args { targets: ["voces"], bus: "voces" })).code == "feedback"
+    assert ask(mut st, "3", op("fader_set", Args { targets: ["voz"], db: .Some(std.f64.NAN) })).code == "out_of_range"
+    assert ask(mut st, "4", op("fader_set", Args { targets: ["voz"], db: .Some(40.0) })).code == "out_of_range"
+    let r = Request { request_id: "5", operations: [op("fader_set", Args { targets: ["voz"], db: .Some(-3.0) })] }
+    assert st.handle(Actor.listener("tel"), r, 1).code == "forbidden"
+    assert st.session == before
+}
+
+test "undo keeps the takes recorded since" {
+    let st = Studio.new(Session.starter("s", "S"))
+    let _ = ask(mut st, "f", op("fader_set", Args { targets: ["voz"], db: .Some(-3.0) }))
+    st.add_take([Clip { id: "c", strip: "voz", take: 1, file: "a.wav", start: 0, frames: 10 }])
+    assert ask(mut st, "u", op("undo", Args {})).ok
+    assert st.session.mix.strips[0].db == 0.0 && st.session.mix.clips.len() == 1
+    assert ask(mut st, "r", op("redo", Args {})).ok
+    assert st.session.mix.strips[0].db == -3.0
+}
+
+/// Parity: an operation that is published but not handled would answer `unknown_op`.
+test "every published operation is handled" {
+    for s in registry() {
+        let st = Studio.new(Session.starter("s", "S"))
+        let got = ask(mut st, "x", op(s.name, Args { targets: ["voz"], bus: "hall", db: .Some(-3.0), pan: .Some(0.0), on: .Some(true) }))
+        assert got.code != "unknown_op"
+    }
+    let st = Studio.new(Session.starter("s", "S"))
+    assert ask(mut st, "x", op("rm_rf", Args {})).code == "unknown_op"
+}
+
+test "the session survives JSON" {
+    let s = Session.starter("s", "Canción «uno»")
+    assert std.json.decode<Session>(std.json.encode(s))? == s
+}
+
+test "one drag is one undo" {
+    let st = Studio.new(Session.starter("s", "S"))
+    for i in 0..10u64 {
+        let r = Request { request_id: "d$i", gesture: "g1", operations: [op("fader_set", Args { targets: ["voz"], db: .Some(-1.0 * i.to_f64()) })] }
+        assert st.handle(Actor.owner("tel"), r, 1).ok
+    }
+    let r = Request { request_id: "e", gesture: "g2", operations: [op("fader_set", Args { targets: ["voz"], db: .Some(3.0) })] }
+    assert st.handle(Actor.owner("tel"), r, 1).ok
+    let _ = ask(mut st, "u1", op("undo", Args {}))
+    assert st.session.mix.strips[0].db == -9.0
+    let _ = ask(mut st, "u2", op("undo", Args {}))
+    assert st.session.mix.strips[0].db == 0.0
+}
+
+test "a request reads from JSON with only the fields it needs" {
+    let r = std.json.decode<Request>(r#"{"request_id":"a","operations":[{"name":"fader_set","arguments":{"targets":["voz"],"db":-6}}]}"#)?
+    assert r.mode == "apply" && r.operations[0].arguments.db == .Some(-6.0) && r.operations[0].arguments.tap == "post"
+}
+
+test "a selection becomes fixed ids and never guesses" {
+    let st = Studio.new(Session.starter("s", "S"))
+    for n in ["Voz alta", "VOZ baja", "Batería"] { assert ask(mut st, "a$n", op("strip_add", Args { label: n.clone(), kind: "track" })).ok }
+    let who = Actor.owner("ia")
+    let ops: Vec<Op> = [op("send_set", Args { selection: "tracks name:voz", bus: "hall", db: .Some(-20.0) })]
+    let p = st.handle(who, Request { request_id: "p", mode: "preview", revision: st.session.revision, operations: ops }, 0)
+    assert p.ok && p.changes.len() == 3
+    assert brief(p.changes).len() == 2
+    assert st.handle(who, Request { request_id: "c", mode: "commit", plan: p.plan.clone() }, 1).changes.len() == 3
+    assert ask(mut st, "bateria", op("mute_set", Args { selection: "name:bateria", on: .Some(true) })).changes.len() == 1
+    assert ask(mut st, "none", op("mute_set", Args { selection: "name:tuba", on: .Some(true) })).code == "empty_selection"
+    assert ask(mut st, "bad", op("mute_set", Args { selection: "voces", on: .Some(true) })).code == "bad_selection"
+    assert ask(mut st, "blank", op("mute_set", Args { selection: " ", on: .Some(true) })).code == "empty_selection"
+    assert ask(mut st, "two", op("mute_set", Args { selection: "all", targets: ["voz"], on: .Some(true) })).code == "targets_and_selection"
+}
+
+test "operations are found by what people call them" {
+    for q in [("mandar las voces a una reverb", "send_set"), ("mutear", "mute_set"), ("subir el volumen", "fader_set"), ("envíos", "send_set"), ("crear una pista", "strip_add")] {
+        assert find_ops(q.0, 3).find_index({ o => o.name == q.1 }).is_some()
+    }
+    assert find_ops("", 99).len() == registry().len() && find_ops("xyzzy", 5).len() == 0
+    // Text that is not ASCII is cut between characters.
+    assert find_ops("日本語日本語 🎛🎛🎛🎛🎛🎛", 5).len() == 0
+}
+
+test "a musician moves only their own headphone mix" {
+    let st = Studio.new(Session.starter("s", "S"))
+    let ana = Actor.musician("tel", "cue1")
+    let main = st.session.mix.strips[0].db
+    assert st.handle(ana, try_it("send_set", Args { targets: ["voz"], bus: "cue1", db: .Some(-9.0), tap: "pre" }, "1"), 1).ok
+    assert st.handle(ana, try_it("fader_set", Args { targets: ["cue1"], db: .Some(-3.0) }, "2"), 1).ok
+    assert st.handle(ana, try_it("send_set", Args { targets: ["voz"], bus: "hall", db: .Some(-9.0) }, "3"), 1).code == "forbidden"
+    assert st.handle(ana, try_it("fader_set", Args { targets: ["voz"], db: .Some(-3.0) }, "4"), 1).code == "forbidden"
+    assert st.handle(ana, try_it("fader_set", Args { selection: "all", db: .Some(-3.0) }, "5"), 1).code == "forbidden"
+    assert st.handle(ana, try_it("record_start", Args {}, "6"), 1).code == "forbidden"
+    assert st.handle(ana, try_it("undo", Args {}, "7"), 1).code == "forbidden"
+    assert st.session.mix.strips[0].db == main
+    assert ana.may_hear("cue1") && !ana.may_hear("master") && !Actor.listener("x").may_hear("cue1")
+    let ope = Actor.operator("ope")
+    assert st.handle(ope, try_it("fader_set", Args { targets: ["voz"], db: .Some(-3.0) }, "1"), 1).code == "forbidden"
+    assert st.handle(ope, try_it("record_start", Args {}, "2"), 1).ok
+}
+
+priv fn try_it(name: str, move a: Args, id: str) -> Request {
+    let ops: Vec<Op> = [op(name, a)]
+    Request { request_id: id.clone(), operations: ops }
+}
+
+test "a drag whose first step changes nothing can still be undone" {
+    let st = Studio.new(Session.starter("s", "S"))
+    for x in [0.0f64, 0.0, -4.0, -8.0] {
+        let r = Request { request_id: "n$x${st.undo.len()}", gesture: "g", operations: [op("fader_set", Args { targets: ["voz"], db: .Some(x) })] }
+        let _ = st.handle(Actor.owner("tel"), r, 1)
+    }
+    assert st.session.mix.strips[0].db == -8.0 && st.undo.len() == 1
+    let _ = ask(mut st, "u", op("undo", Args {}))
+    assert st.session.mix.strips[0].db == 0.0
+}

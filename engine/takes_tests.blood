@@ -1,0 +1,210 @@
+/// Counting in, cycles, punch, takes, crossings and stereo tracks.
+namespace bdaw
+
+/// A session with one track, `voz`, straight to the master with nothing else.
+fn lone(count: u64) -> Studio {
+    let s = Session.starter("prueba", "Prueba")
+    s.mix.strips.retain { x => x.id == "voz" || x.id == "master" }
+    s.mix.strips[0].out = "master"
+    s.mix.strips[0].sends = []
+    s.mix.strips[0].monitor = false
+    s.cues = Cues { count }
+    Studio.new(s)
+}
+fn take_of(id: str, file: str, start: u64, frames: u64) -> Clip { Clip { id: id.clone(), strip: "voz", take: 1, file: file.clone(), start, frames } }
+fn rms(xs: Vec<f32>, from: u64) -> f32 {
+    let sum: f32 = 0.0
+    for i in from..from + 400 { sum += xs[i] * xs[i] }
+    std.f32.sqrt(sum / 400.0)
+}
+
+/// Runs `count` blocks and gives the left side of the master.
+fn roll(mut r: Rig, p: Plan, media: [f32], count: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for _k in 0..count { assert r.block(p, media, []) == 0; for i in 0..r.n { out.push(r.taps[i]) } }
+    out
+}
+
+test "a take waits for its count and the music starts on the beat" {
+    let st = lone(1)
+    st.add_take([take_of("c", "a.wav", 0, 48000)])
+    st.session.mix.strips[0].arm = false
+    let t = Transport { play: true, rec: 1, count: 4 }
+    let media: Vec<f32> = Vec.filled(48000, 0.5)
+    let p = build_plan(st.session, t, ["master"], [MediaRef { file: "a.wav", offset: 0, frames: 48000 }], 1)?
+    let r = Rig.new(256)
+    // Four beats at 120 are 96000 samples: 375 blocks.
+    let count = roll(mut r, p, media, 375)
+    assert r.transport[T_POS] == 0
+    assert r.transport[T_REC] == 1
+    // Only the click sounds: four times.
+    let clicks: u64 = 0
+    let quiet: u64 = 1000
+    for x in count { if x.abs() > 0.01 { if quiet > 400 { clicks += 1 }; quiet = 0 } else { quiet += 1 } }
+    assert clicks == 4
+    assert count[95000].abs() < 0.0001
+    let music = roll(mut r, p, media, 1)
+    assert r.transport[T_POS] == 256
+    assert (music[200] - 0.5 * 0.70710677).abs() < 0.001
+    // Nothing is counted when the music is already playing.
+    let live = Rig.new(256)
+    let _ = roll(mut live, build_plan(st.session, Transport { play: true }, ["master"], [], 1)?, media, 4)
+    let _ = roll(mut live, p, media, 1)
+    assert live.transport[T_POS] == 5 * 256
+    assert live.transport[T_REC_START] == 4 * 256
+}
+
+test "a cycle comes round on the exact sample" {
+    let st = lone(0)
+    // Every sample says where it is.
+    let media: Vec<f32> = [(i % 997).to_f32() / 1000.0 for i in 0..40000u64]
+    st.add_take([take_of("c", "a.wav", 10000, 10000)])
+    st.session.cues.cycle = Stretch { on: true, from: 10000, to: 20000 }
+    let p = build_plan(st.session, Transport { play: true, locate_seq: 1, locate_pos: 10000 }, ["master"], [MediaRef { file: "a.wav", offset: 0, frames: 40000 }], 1)?
+    let r = Rig.new(256)
+    let got = roll(mut r, p, media, 120)
+    let worst: f32 = 0.0
+    for i in 0..got.len() { worst = std.f32.max(worst, (got[i] - media[i % 10000] * 0.70710677).abs()) }
+    assert worst < 0.0001
+    assert r.transport[T_POS] == 10000 + 120 * 256 % 10000
+}
+
+test "a sound cut by the end of the cycle does not click" {
+    let st = lone(0)
+    let media: Vec<f32> = [std.f32.sin(i.to_f32() * 0.0131) * 0.8 for i in 0..40000u64]
+    st.add_take([take_of("c", "a.wav", 0, 40000)])
+    st.session.cues.cycle = Stretch { on: true, from: 5000, to: 15003 }
+    let p = build_plan(st.session, Transport { play: true }, ["master"], [MediaRef { file: "a.wav", offset: 0, frames: 40000 }], 1)?
+    let r = Rig.new(128)
+    let got = roll(mut r, p, media, 300)
+    let jump: f32 = 0.0
+    for i in 1..got.len() { jump = std.f32.max(jump, (got[i] - got[i - 1]).abs()) }
+    assert jump < 0.04
+    // The first time through, the start of the cycle is not touched.
+    for i in 4990..5080u64 { assert (got[i] - media[i] * 0.70710677).abs() < 0.0001 }
+}
+
+test "each round of a cycle is a pass, in time with what the person heard" {
+    let round = Cues { cycle: Stretch { on: true, from: 10000, to: 20000 } }
+    let ps = passes(10000, 26000, 500, 300, round)
+    assert ps.len() == 3
+    assert ps[0] == Pass { start: 10000, offset: 800, frames: 10000, whole: true }
+    assert ps[1] == Pass { start: 10000, offset: 10800, frames: 10000, whole: true }
+    assert ps[2] == Pass { start: 10000, offset: 20800, frames: 5200, whole: false }
+    // Starting before the cycle, the first pass is longer.
+    let early = passes(4000, 26000, 0, 0, round)
+    assert early[0] == Pass { start: 4000, offset: 0, frames: 16000, whole: true }
+    assert early[1] == Pass { start: 10000, offset: 16000, frames: 10000, whole: true }
+    // A punch keeps only its part.
+    let punch = Cues { punch: Stretch { on: true, from: 12000, to: 15000 } }
+    let one = passes(2000, 40000, 0, 100, punch)
+    assert one.len() == 1
+    assert one[0] == Pass { start: 12000, offset: 10100, frames: 3000, whole: true }
+    assert passes(2000, 9000, 0, 0, punch).len() == 0
+    let both = passes(10000, 20000, 0, 0, Cues { punch: punch.punch, ..round })
+    assert both.len() == 2
+    assert both[1] == Pass { start: 12000, offset: 12000, frames: 3000, whole: true }
+    // Nothing but the count was recorded.
+    assert passes(0, 4000, 4000, 0, Cues {}).len() == 0
+}
+
+test "the best part of each take makes one, and undo brings it back" {
+    let st = lone(0)
+    let file = "a.wav"
+    let two = [
+        Clip { offset: 0, whole: 100000, ..take_of("toma-1", file, 1000, 40000) }
+        Clip { offset: 40000, whole: 100000, ..take_of("toma-2", file, 1000, 40000) }
+    ]
+    st.add_passes([two[0].clone(), two[1].clone()], [Clip { id: "clip", ..two[1].clone() }])
+    assert st.session.files.len() == 1
+    assert ask(mut st, "p1", op("take_pick", Args { clips: ["toma-1"], pos: 11000, frames: 5000 })).ok
+    let m = st.session.mix.clone()
+    assert m.clips.len() == 3
+    let hear: Vec<(u64, u64, u64)> = [(h.start, h.frames, m.clips[h.clip].offset) for h in m.heard("voz")]
+    assert hear.contains((1000u64, 10000u64, 40000u64))
+    assert hear.contains((11000u64, 5000u64, 10000u64))
+    assert hear.contains((16000u64, 25000u64, 55000u64))
+    // Choosing the other one again joins everything into the region there was.
+    assert ask(mut st, "p2", op("take_pick", Args { clips: ["toma-2"], pos: 11000, frames: 5000 })).ok
+    assert st.session.mix.clips.len() == 1
+    assert st.session.mix.clips[0].frames == 40000
+    assert ask(mut st, "p3", op("undo", Args {})).ok
+    assert st.session.mix.clips.len() == 3
+    // Taking a take off the list leaves what sounds.
+    assert ask(mut st, "p4", op("take_remove", Args { clips: ["toma-1"] })).ok
+    assert st.session.mix.takes.len() == 1
+    assert st.session.mix.clips.len() == 3
+    assert !ask(mut st, "p5", op("take_pick", Args { clips: ["toma-1"] })).ok
+}
+
+test "two takes cross where they meet and keep their level" {
+    let st = lone(0)
+    // Two different sounds of the same strength.
+    let media: Vec<f32> = [std.f32.sin(i.to_f32() * (if i < 40000 { 0.31 } else { 0.4173 })) * 0.5 for i in 0..80000u64]
+    st.add_take([Clip { whole: 40000, ..take_of("a", "a.wav", 0, 20000) }, Clip { offset: 20000, whole: 40000, ..take_of("b", "b.wav", 20000, 20000) }])
+    let ps = st.session.mix.parts("voz", 48000)
+    assert ps.len() == 2
+    let (a, b) = if ps[0].start == 0 { (ps[0].fade_out, ps[1].fade_in) } else { (ps[1].fade_out, ps[0].fade_in) }
+    assert a == 480 && b == 480
+    let p = build_plan(st.session, Transport { play: true }, ["master"], [MediaRef { file: "a.wav", offset: 0, frames: 40000 }, MediaRef { file: "b.wav", offset: 40000, frames: 40000 }], 1)?
+    let r = Rig.new(256)
+    let got = roll(mut r, p, media, 100)
+    let (there, here) = (rms(got, 10000), rms(got, 19800))
+    assert (here / there - 1.0).abs() < 0.12
+    // Without room in the file there is nothing to cross with.
+    st.session.mix.clips[1].offset = 0
+    for x in st.session.mix.parts("voz", 48000) { if x.start >= 20000 { assert x.fade_in == 0 } else { assert x.fade_out == 96 } }
+}
+
+test "a stereo track keeps its sides apart" {
+    let st = lone(0)
+    assert ask(mut st, "w", op("wide_set", Args { targets: ["voz"], on: .Some(true) })).ok
+    st.add_take([take_of("c", "a.wav", 0, 4096)])
+    let media: Vec<f32> = [if i < 4096 { 0.5 } else { -0.25 } for i in 0..8192u64]
+    let refs: Vec<MediaRef> = [MediaRef { file: "a.wav", offset: 0, frames: 4096, wide: true }]
+    let r = Rig.new(256)
+    assert r.block(build_plan(st.session, Transport { play: true }, ["master"], refs, 1)?, media, []) == 0
+    assert r.taps[100] == 0.5 && r.taps[356] == -0.25
+    // Its two inputs, side by side.
+    st.session.mix.strips[0].monitor = true
+    let ins: Vec<f32> = [if i < 256 { 0.1 } else { 0.2 } for i in 0..512u64]
+    let two = Rig.new(256)
+    assert two.block(build_plan(st.session, Transport {}, ["master"], refs, 1)?, media, ins) == 0
+    assert two.taps[100] == 0.1 && two.taps[356] == 0.2
+    // On a mono track both sides become one.
+    st.session.mix.strips[0].wide = false
+    st.session.mix.strips[0].monitor = false
+    let one = Rig.new(256)
+    assert one.block(build_plan(st.session, Transport { play: true }, ["master"], refs, 1)?, media, []) == 0
+    assert (one.taps[100] - 0.125 * 0.70710677).abs() < 0.0001
+}
+
+test "what a punch replaces is silent only there and only while recording" {
+    let st = lone(0)
+    let media: Vec<f32> = Vec.filled(40000, 0.5)
+    st.add_take([take_of("c", "a.wav", 0, 40000)])
+    st.session.cues.punch = Stretch { on: true, from: 10000, to: 20000 }
+    let refs: Vec<MediaRef> = [MediaRef { file: "a.wav", offset: 0, frames: 40000 }]
+    let r = Rig.new(250)
+    let got = roll(mut r, build_plan(st.session, Transport { play: true, rec: 2 }, ["master"], refs, 1)?, media, 120)
+    assert got[9000] > 0.3 && got[15000] == 0.0 && got[21000] > 0.3
+    let again = Rig.new(250)
+    assert roll(mut again, build_plan(st.session, Transport { play: true }, ["master"], refs, 1)?, media, 120)[15000] > 0.3
+}
+
+test "recording goes to where the cycle or the punch needs it" {
+    let st = lone(1)
+    assert ask(mut st, "a", op("cycle_set", Args { pos: 96000, frames: 96000 })).ok
+    st.at = 400000
+    let r = ask(mut st, "b", op("record_start", Args {}))
+    assert r.ok && st.transport.locate_pos == 96000 && st.transport.count == 4
+    assert ask(mut st, "c", op("cycle_set", Args { on: .Some(false) })).code == "recording"
+    assert ask(mut st, "d", op("record_stop", Args { take: r.take })).ok
+    assert ask(mut st, "e", op("cycle_set", Args { on: .Some(false) })).ok
+    assert ask(mut st, "f", op("punch_set", Args { pos: 480000, frames: 48000 })).ok
+    st.at = 500000
+    assert ask(mut st, "g", op("record_start", Args {})).ok
+    // Two bars at 120 before the part, and no count: the music does it.
+    assert st.transport.locate_pos == 480000 - 192000
+    assert st.transport.count == 0
+}

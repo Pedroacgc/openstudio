@@ -1,0 +1,356 @@
+/// The first window: the sessions on this computer, a new one, and where the sound comes in and goes out.
+namespace bdaw_app
+
+/// What the person chose last time.
+@derive(std.Json, Eq, Show)
+pub struct Prefs {
+    pub input: str = ""
+    pub output: str = ""
+    pub block: u64 = 128
+    /// No devices at all: made-up input and no sound.
+    pub pretend: bool = false
+}
+
+/// One region of a small picture of a session: its lane and where it starts and ends, from 0 to 1.
+@derive(Copy)
+pub struct Bit { lane: u64, from: f32, to: f32, tint: u32 }
+
+pub struct Recent { dir: str, name: str, line: str, when: i64, bits: Vec<Bit>, lanes: u64 }
+
+@derive(Eq)
+pub enum Pick {
+    Tick
+    Name { text: str }
+    Create
+    Open { dir: str }
+    In { uid: str }
+    Out { uid: str }
+    Pretend
+    Block { n: u64 }
+    /// Shows the whole list of inputs (1) or outputs (2).
+    Unfold { list: u64 }
+}
+
+pub struct Lobby {
+    recents: Vec<Recent> = []
+    devices: Vec<Device> = []
+    prefs: Prefs = Prefs {}
+    name: str = ""
+    why: str = ""
+    /// The folder to open, when chosen.
+    done: str = ""
+    fresh: bool = false
+    list: u64 = 0
+}
+
+/// Where new sessions go.
+pub fn music_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    std.sys.Env.var("BDAW_MUSIC") ?? home_dir("Music/OpenStudio", "Music/Blood DAW")
+}
+
+/// A folder in the person's home. The program was called Blood DAW before: someone who only has the
+/// old folder keeps using it, so no session is left behind.
+pub fn home_dir(now: str, before: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    let old = "$home/$before"
+    if !(std.sys.Fs.exists("$home/$now") ?? false) && (std.sys.Fs.exists(old) ?? false) { return old }
+    "$home/$now"
+}
+
+priv fn ago(secs: i64) -> str {
+    if secs < 90 { return "hace un momento" }
+    let m = secs / 60
+    if m < 60 { return "hace $m min" }
+    let h = m / 60
+    if h < 24 { return if h == 1 { "hace 1 hora" } else { "hace $h horas" } }
+    let d = h / 24
+    if d < 60 { return if d == 1 { "ayer" } else { "hace $d días" } }
+    "hace ${d / 30} meses"
+}
+
+priv fn recent_of(dir: str, s: bdaw.Session, when: i64, now: i64) -> Recent {
+    let tracks: Vec<u64> = []
+    for i in 0..s.mix.strips.len() { if s.mix.strips[i].kind == "track" { tracks.push(i) } }
+    let end: u64 = 1
+    for c in s.mix.clips { end = std.num.max(end, c.end()) }
+    let bits: Vec<Bit> = []
+    for c in s.mix.clips {
+        for k in 0..tracks.len() {
+            if s.mix.strips[tracks[k]].id == c.strip { bits.push(Bit { lane: k, from: c.start.to_f32() / end.to_f32(), to: c.end().to_f32() / end.to_f32(), tint: tint_of(s.mix, tracks[k]) }) }
+        }
+    }
+    let long = end / std.num.max(s.rate, 1)
+    let size = if s.mix.clips.len() == 0 { "vacía" } else { "${long / 60}:${two(long % 60)} min" }
+    let n = tracks.len()
+    Recent { dir: dir.clone(), name: s.name.clone(), when, lanes: n, bits: bits, line: "$n ${if n == 1 { "pista" } else { "pistas" }}, $size, ${ago((now - when) / 1_000_000_000)}" }
+}
+
+/// Every session inside `dir`, the newest first.
+pub fn recents(dir: str) -> Vec<Recent> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<Recent> = []
+    let now = std.sys.Clock.wall().ns
+    let found = std.sys.Fs.list(dir) ?? []
+    for e in found {
+        let at = "$dir/${e.name}"
+        let text = std.sys.Fs.read_text("$at/session.json") ?? ""
+        if text == "" { continue }
+        let .Ok(s) = (try std.json.decode<bdaw.Session>(text)) else { continue }
+        let when = (try std.sys.Fs.stat("$at/session.json")).ok()
+        let ns = if when is .Some(w) { w.modified.ns } else { 0 }
+        let r = recent_of(at, s, ns, now)
+        // The folder is the name the person sees in Finder.
+        r.name = e.name.clone()
+        out.push(move r)
+    }
+    out.sort_by({ a, b => b.when.cmp(a.when) })
+    out
+}
+
+/// A name that can be a folder: no separators, not hidden, not already there.
+pub fn folder_name(text: str, taken: Vec<str>) -> str {
+    let clean = text.replace("/", "-").replace(":", "-").trim().clone()
+    while clean.starts_with(".") { clean = clean[1..clean.len()].trim().clone() }
+    if clean == "" { return "" }
+    let out = clean.clone()
+    let n: u64 = 2
+    // Disks on macOS and Windows do not tell capitals apart.
+    while taken.find_index({ t => t.lower() == out.lower() }).is_some() { out = "$clean $n"; n += 1 }
+    out
+}
+
+pub fn load_prefs(dir: str) -> Prefs needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$dir/preferencias") ?? ""
+    (try std.json.decode<Prefs>(text)).ok() ?? Prefs {}
+}
+pub fn save_prefs(dir: str, p: Prefs) needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(dir) ?? false) { std.sys.Fs.create_dir_mode(dir, 0o700) ?? () }
+    std.sys.Fs.write("$dir/preferencias", std.bytes.of_str(std.json.encode(p))) ?? ()
+}
+
+/// Keeps last time's devices while they are plugged in, or the ones the system uses.
+pub fn Lobby.settle(mut l: Lobby) {
+    let has_in = l.prefs.input == "-" || l.devices.find_index({ d => d.uid == l.prefs.input && d.inputs > 0 }).is_some()
+    if !has_in {
+        l.prefs.input = "-"
+        for d in l.devices { if d.inputs > 0 && d.chosen % 2 == 1 { l.prefs.input = d.uid.clone() } }
+    }
+    let has_out = l.devices.find_index({ d => d.uid == l.prefs.output && d.outputs > 0 }).is_some()
+    if !has_out {
+        l.prefs.output = ""
+        for d in l.devices { if d.outputs > 0 && d.chosen >= 2 { l.prefs.output = d.uid.clone() } }
+    }
+    if l.prefs.output == "" { l.prefs.pretend = true }
+}
+
+pub fn Lobby.act(mut l: Lobby, msg: Pick) {
+    match msg {
+        .Tick => {}
+        .Name { text } => l.name = text.clone()
+        .Create => {
+            let taken: Vec<str> = [r.name.clone() for r in l.recents]
+            let n = folder_name(l.name, taken)
+            if n == "" { l.why = "Escribe un nombre para la sesión" } else { l.done = n; l.fresh = true }
+        }
+        .Open { dir } => { l.done = dir.clone(); l.fresh = false }
+        .Unfold { list } => l.list = if l.list == list { 0 } else { list }
+        .In { uid } => { l.list = 0; l.prefs.input = uid.clone(); l.prefs.pretend = false }
+        .Out { uid } => { l.list = 0; l.prefs.output = uid.clone(); l.prefs.pretend = false }
+        .Pretend => { l.list = 0; l.prefs.pretend = true }
+        .Block { n } => l.prefs.block = n
+    }
+}
+
+/// A line of a list with a mark on the chosen one.
+priv fn choice(mut v: ui.View<Pick>, ix: u64, i: Icon, label: str, note: str, on: bool, move msg: Pick) {
+    v.row_ix(ix, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 7.0, bg: .Some(if on { rgb(0x303337) } else { ui.Color.clear() }), hover_bg: .Some(rgb(0x2A2E35)), border_w: 1.0, border: .Some(if on { rgb(0x4A505B) } else { ui.Color.clear() }) }) }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label("$label${if on { ", elegido" } else { "" }}")
+        icon(mut v, "i", i, 17.0, 18.0, 32.0, rgb(if on { INK } else { DIM }))
+        v.text_box("t", label, .Fill, .Fixed { pt: 16.0 }, words(mut v, 12.5, if on { INK } else { 0xC3C7CE }, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }))
+        if note != "" { v.text("n", note, words(mut v, 11.0, DIM, ui.FACE_REGULAR)) }
+        if on { icon(mut v, "c", .Check, 16.0, 16.0, 32.0, rgb(GREEN)) }
+    }
+}
+
+priv fn titled(mut v: ui.View<Pick>, key: str, text: str) { v.text(key, text, words(mut v, 11.5, DIM, ui.FACE_SEMIBOLD)) }
+
+priv fn mark(mut v: ui.View<Pick>, size: f32) {
+    // The program's own drawing: a waveform that is also a drop.
+    v.stack("mark", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: v.style(ui.Style { radius: size * 0.24, gradient: .Some(ui.Gradient { from: rgb(0xFF6A5C), to: rgb(0xB3182E), vertical: true }) }) }) { mut v =>
+        for k in 0..8u64 {
+            let hs: [f32; 8] = [0.12f32, 0.29, 0.50, 0.34, 0.64, 0.42, 0.24, 0.14]
+            let h = hs[k] * size
+            let w = size * 0.058
+            let _ = v.paint_rect(block(size * (0.121 + 0.1 * k.to_f32()), (size - h) / 2.0, w, h, rgb(0xFFF4EE), w / 2.0))
+        }
+    }
+}
+
+priv fn draw_recent(r: Recent, ix: u64, wide: bool, mut v: ui.View<Pick>) {
+    v.row_ix(ix, ui.Box { h: .Fixed { pt: 74.0 }, align: .Center, gap: 14.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(rgb(DECK)), hover_bg: .Some(rgb(0x202224)), pressed_bg: .Some(rgb(0x1F2123)), border_w: 1.0, border: .Some(rgb(LINE)) }) }) { mut v =>
+        v.on_click(.Open { dir: r.dir.clone() })
+        v.describe_label("Abrir ${r.name}")
+        v.stack("pic", ui.Box { w: .Fixed { pt: if wide { 116.0 } else { 70.0 } }, h: .Fixed { pt: 50.0 }, style: v.style(ui.Style { radius: 6.0, bg: .Some(rgb(WELL)), clip_children: true }) }) { mut v =>
+            let w: f32 = (if wide { 116.0 } else { 70.0 }) - 10.0
+            let lanes = std.num.min(8, std.num.max(r.lanes, 2)).to_f32()
+            let h = 40.0 / lanes
+            for b in r.bits { if b.lane < 8 { let _ = v.paint_rect(block(5.0 + b.from * w, 5.0 + b.lane.to_f32() * h, std.f32.max(2.0, (b.to - b.from) * w - 1.0), h - 1.5, rgb(b.tint), 1.5)) } }
+            if r.bits.len() == 0 { for k in 0..2u64 { let _ = v.paint_rect(block(5.0, 15.0 + k.to_f32() * 18.0, w, 1.0, rgb(LINE), 0.0)) } }
+        }
+        v.col("text", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            v.text_box("name", r.name, .Fill, .Fixed { pt: 19.0 }, words(mut v, 14.5, INK, ui.FACE_SEMIBOLD))
+            v.text_box("line", r.line, .Fill, .Fixed { pt: 15.0 }, words(mut v, 11.5, DIM, ui.FACE_REGULAR))
+        }
+        icon(mut v, "go", .Right, 18.0, 18.0, 40.0, rgb(0x7A7E83))
+    }
+}
+
+priv fn draw_new(l: Lobby, wide: f32, mut v: ui.View<Pick>) {
+    titled(mut v, "t1", "Sesión nueva")
+    v.row("new", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.field("name", "Nombre de la sesión", l.name, ui.FieldSpec { w: .Fixed { pt: wide - 78.0 }, h: .Fixed { pt: 36.0 }, style: field_style(mut v) }, { move s => Pick.Name { text: s } })
+        v.on_key(.Enter, ui.Mods {}, .Create)
+        knob(mut v, "make", "Crear", "Crear la sesión y abrirla", true, GREEN, 70.0, 36.0, .Create)
+    }
+}
+
+priv fn ways(n: u64) -> str { "$n ${if n == 1 { "entrada" } else { "entradas" }}" }
+
+/// The chosen device alone, until its list is asked for.
+priv fn folded(mut v: ui.View<Pick>, key: str, i: Icon, label: str, note: str, list: u64) {
+    v.row(key, ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0), style: body(mut v, false, CAP, 8.0) }) { mut v =>
+        v.on_click(.Unfold { list })
+        v.describe_label("$label. Cambiar")
+        icon(mut v, "i", i, 18.0, 18.0, 40.0, rgb(INK))
+        v.text_box("t", label, .Fill, .Fixed { pt: 16.0 }, words(mut v, 13.0, INK, ui.FACE_SEMIBOLD))
+        if note != "" { v.text("n", note, words(mut v, 11.0, DIM, ui.FACE_REGULAR)) }
+        icon(mut v, "d", .Down, 14.0, 14.0, 40.0, rgb(DIM))
+    }
+}
+
+priv fn draw_audio(l: Lobby, wide: f32, mut v: ui.View<Pick>) {
+    let p = l.prefs
+    titled(mut v, "t2", "Micrófono o interfaz")
+    let in_at = l.devices.find_index({ d => d.uid == p.input && d.inputs > 0 })
+    if l.list == 1 {
+        v.col("ins", ui.Box { gap: 2.0 }) { mut v =>
+            choice(mut v, 0, .Close, "Sin entrada, solo escuchar", "", !p.pretend && p.input == "-", .In { uid: "-" })
+            for i in 0..l.devices.len() {
+                let d = l.devices[i]
+                if d.inputs > 0 { choice(mut v, i + 1, .Mic, d.name, ways(d.inputs), !p.pretend && p.input == d.uid, .In { uid: d.uid.clone() }) }
+            }
+        }
+    } else if p.pretend { folded(mut v, "in", .Wave, "Entrada simulada", "", 1) }
+    else if in_at is .Some(i) { folded(mut v, "in", .Mic, l.devices[i].name, ways(l.devices[i].inputs), 1) }
+    else { folded(mut v, "in", .Close, "Sin entrada, solo escuchar", "", 1) }
+    titled(mut v, "t3", "Por dónde escuchas")
+    let out_at = l.devices.find_index({ d => d.uid == p.output && d.outputs > 0 })
+    if l.list == 2 {
+        v.col("outs", ui.Box { gap: 2.0 }) { mut v =>
+            for i in 0..l.devices.len() {
+                let d = l.devices[i]
+                if d.outputs > 0 { choice(mut v, i + 1, .Speaker, d.name, "${khz(d.rate)} kHz", !p.pretend && p.output == d.uid, .Out { uid: d.uid.clone() }) }
+            }
+            choice(mut v, 0, .Wave, "Modo de prueba", "sin micrófono ni sonido", p.pretend, .Pretend)
+        }
+    } else if out_at is .Some(i) && !p.pretend { folded(mut v, "out", .Speaker, l.devices[i].name, "${khz(l.devices[i].rate)} kHz", 2) }
+    else { folded(mut v, "out", .Wave, "Modo de prueba", "sin sonido", 2) }
+    titled(mut v, "t4", "Retraso al escucharte")
+    v.row("blocks", ui.Box { gap: 6.0 }) { mut v =>
+        let each = (wide - 18.0) / 4.0
+        for t in [(64u64, "Mínimo"), (128, "Bajo"), (256, "Medio"), (512, "Seguro")] {
+            let n = t.0
+            knob(mut v, "b$n", t.1, "Bloque de $n muestras. Menos retraso le pide más a la computadora", p.block == n, CAP, each, 32.0, .Block { n })
+        }
+    }
+}
+
+priv fn khz(rate: u64) -> str { if rate % 1000 == 0 { "${rate / 1000}" } else { "${rate / 1000}.${rate % 1000 / 100}" } }
+
+pub fn draw_lobby(l: Lobby, mut v: ui.View<Pick>) {
+    let thin = v.vp().w < 760.0
+    let side: f32 = if thin { v.vp().w } else { 348.0 }
+    v.row("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BG)), color: .Some(rgb(INK)) }) }) { mut v =>
+        if !thin {
+            v.col("left", ui.Box { w: .Fixed { pt: v.vp().w - side }, h: .Fill, gap: 18.0, pad: ui.Insets { left: 28.0, top: 26.0, right: 22.0, bottom: 0.0 } }) { mut v =>
+                v.row("brand", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+                    mark(mut v, 46.0)
+                    v.col("t", ui.Box { gap: 2.0 }) { mut v =>
+                        v.text("n", "OpenStudio", words(mut v, 22.0, INK, ui.FACE_BOLD))
+                        v.text("s", if l.recents.len() == 0 { "Crea tu primera sesión para empezar a grabar" } else { "Sigue donde te quedaste o empieza algo nuevo" }, words(mut v, 12.0, DIM, ui.FACE_REGULAR))
+                    }
+                }
+                complain(l, mut v)
+                v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 20.0 } }) { mut v =>
+                    for i in 0..l.recents.len() { draw_recent(l.recents[i], i, v.vp().w > 860.0, mut v) }
+                    if l.recents.len() == 0 {
+                        v.col("none", ui.Box { w: .Fill, h: .Fixed { pt: 180.0 }, align: .Center, justify: .Center, gap: 10.0, style: v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(rgb(LINE)) }) }) { mut v =>
+                            icon(mut v, "i", .Folder, 30.0, 34.0, 34.0, rgb(0x5C6066))
+                            v.text("t", "Aquí van a salir tus sesiones", words(mut v, 12.5, DIM, ui.FACE_REGULAR))
+                        }
+                    }
+                }
+            }
+        }
+        v.scroll("side", ui.Box { w: .Fixed { pt: side }, h: .Fill, gap: 10.0, pad: ui.Insets.xy(20.0, 26.0), style: panel(mut v, DECK) }) { mut v =>
+            if thin {
+                v.row("brand", ui.Box { align: .Center, gap: 12.0 }) { mut v => mark(mut v, 38.0); v.text("n", "OpenStudio", words(mut v, 19.0, INK, ui.FACE_BOLD)) }
+                complain(l, mut v)
+            }
+            draw_new(l, side - 40.0, mut v)
+            if thin && l.recents.len() > 0 {
+                titled(mut v, "t0", "Abrir")
+                v.col("list", ui.Box { gap: 8.0 }) { mut v => for i in 0..l.recents.len() { draw_recent(l.recents[i], i, false, mut v) } }
+            }
+            v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+            draw_audio(l, side - 40.0, mut v)
+        }
+    }
+}
+
+priv fn complain(l: Lobby, mut v: ui.View<Pick>) {
+    if l.why == "" { return }
+    v.row("why", ui.Box { w: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 10.0), style: v.style(ui.Style { radius: 9.0, bg: .Some(rgb(0x3A2A14)), border_w: 1.0, border: .Some(rgb(0x6B4E1E)) }) }) { mut v =>
+        icon(mut v, "i", .Help, 18.0, 18.0, 18.0, rgb(AMBER))
+        v.col("c", ui.Box { w: .Fill }) { mut v => v.text("t", l.why, words(mut v, 12.5, 0xF6DDB0, ui.FACE_REGULAR)) }
+    }
+}
+
+pub fn Lobby.gather(why: str) -> Lobby needs { Audio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let l = Lobby { why: why.clone(), devices: device_list(), recents: recents(music_dir()), prefs: load_prefs(beacon_dir()) }
+    l.settle()
+    l.name = folder_name("Sesión 1", [r.name.clone() for r in l.recents])
+    let n: u64 = 1
+    while l.recents.find_index({ r => r.name.lower() == "sesión $n" }).is_some() { n += 1 }
+    l.name = "Sesión $n"
+    l
+}
+
+/// Shows the first window until something is chosen. Without a choice it returns nothing.
+pub fn choose(o: Options, why: str) -> Option<Options> needs { Audio, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let l = Lobby.gather(why)
+    let r = ui.app.Runner.open<ui.app.Main, Pick>()
+    defer r.close()
+    // The engine's own clock does not run before a session opens.
+    let at = std.sys.Clock.now()
+    while r.next(mut l,
+        { _, mut sh => sh.window(ui.app.MAIN, "OpenStudio", o.wide.to_f32(), o.tall.to_f32()); sh.every("tick", std.time.millis(500), .Tick) },
+        { _, x, mut v => draw_lobby(x, mut v) },
+        { mut x, move m, mut _c => x.act(m) }) {
+        // For tests of the way from this window to the studio, without a hand on the mouse.
+        if o.first != "" && l.done == "" && std.sys.Clock.now() > at + 700_000_000 { l.prefs.pretend = true; l.name = o.first.clone(); l.act(.Create) }
+        if l.done != "" { r.request_quit() }
+    }
+    if l.done == "" { return .None }
+    if o.first == "" { save_prefs(beacon_dir(), l.prefs) }
+    let out = o.clone()
+    out.dir = if l.fresh { "${music_dir()}/${l.done}" } else { l.done.clone() }
+    out.first = ""
+    out.calm = true
+    out.tune = true
+    out.block = l.prefs.block
+    out.input = if l.prefs.pretend || l.prefs.input == "-" { "" } else { l.prefs.input.clone() }
+    out.output = if l.prefs.pretend { "" } else { l.prefs.output.clone() }
+    for d in l.devices { if d.uid == out.output && out.output != "" { out.rate = d.rate } }
+    .Some(out)
+}

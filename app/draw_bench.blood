@@ -1,0 +1,35 @@
+/// How long the window takes to work out one frame: layout and drawing lists, without the graphics card.
+///   blood build bdaw_app.draw_bench.main -o build/draw_bench && build/draw_bench
+namespace bdaw_app.draw_bench
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { bdaw_app.Audio } {
+        let _ = bdaw_app.Audio.init(0)
+        for n in [8u64, 32, 100] {
+            let core = bdaw_app.Core.new(bdaw_app.Opened { session: bdaw.Session.starter("medida", "Medida"), notes: [] }, "")
+            let ops: Vec<bdaw.Op> = []
+            for k in 2..n { ops.push(bdaw.Op { name: "strip_add", arguments: bdaw.Args { label: "Pista $k", kind: "track" } }) }
+            let r = core.studio.handle(bdaw.Actor.owner("medida"), bdaw.Request { request_id: "a", operations: ops }, 0)
+            if !r.ok { bdaw_app.say(r.message) }
+            core.pretend(240)
+            let d = bdaw_app.Desk.new("http://127.0.0.1:1/")
+            d.s = core.studio.session.clone()
+            d.waves = core.waves.clone()
+            let w = ui.Scene.open<bdaw_app.Msg>(64, 1920.0, 1080.0)
+            let sh = ui.FakeShell {}
+            let times: Vec<u64> = []
+            for k in 0..240u64 {
+                // Everything moves, as while playing.
+                d.st[bdaw_app.ST_POS] = k * 800
+                for i in 0..d.s.mix.strips.len() { d.levels[d.s.mix.strips[i].slot * bdaw.METER_SLOT + 1] = ((k * 7 + i * 13) % 90).to_f32() / 100.0 }
+                let t0 = bdaw_app.Audio.now()
+                w.invalidate()
+                let _ = w.step_with(d, mut sh, ui.OutlineText {}, bdaw_app.draw_desk)
+                if k >= 40 { times.push(bdaw_app.Audio.now() - t0) }
+            }
+            times.sort()
+            bdaw_app.say("$n pistas: mediana ${times[times.len() / 2] / 1000} µs, p99 ${times[times.len() * 99 / 100] / 1000} µs, peor ${times[times.len() - 1] / 1000} µs")
+        }
+    }
+    0
+}

@@ -1,0 +1,460 @@
+/// Runs the effects of a strip. All of this happens on the audio thread, under the same rules as
+/// `render_block`: no heap, locks, I/O or logs, and nothing but the slices it is given.
+///
+/// `w` is the work buffer, planar, in channels of `n` samples: 0 and 1 carry the sound, 2 and 3 the
+/// untouched sound, 4 and 5 what drives the effect, and from 6 to 19 every effect may scribble. `DRY`
+/// and the next are the untouched sound with the phase of the effect, to mix with.
+namespace bdaw
+
+pub const MAX_CHAIN: u64 = 16
+const DRY: u64 = 20
+/// Channels of the work buffer.
+pub const WORK: u64 = 22
+pub fn work_len(max_block: u64) -> u64 { WORK * max_block }
+
+// Record of an effect in the plan, before its values.
+const R_LEN: u64 = 0
+const R_KIND: u64 = 1
+const R_ON: u64 = 2
+const R_PAGE: u64 = 3
+const R_TAG: u64 = 4
+const R_SIZE: u64 = 5
+/// Page of the ring that drives it plus one, its length, and how far back to read.
+const R_SIDE: u64 = 6
+const R_SIDE_LEN: u64 = 7
+const R_WAIT: u64 = 8
+const R_LATE: u64 = 9
+const R_SEEN: u64 = 10
+const R_HEAD: u64 = 11
+
+// Start of the memory of an effect.
+const HEAD: u64 = 64
+const Z_TAG: u64 = 0
+const Z_COUNT: u64 = 1
+const Z_RAMP: u64 = 2
+const Z_OUT: u64 = 3
+const Z_IN_POW: u64 = 4
+const Z_OUT_POW: u64 = 5
+const Z_DRY_AT: u64 = 6
+const Z_BLEND: u64 = 48
+/// Zero until the effect has set itself up.
+const Z_READY: u64 = 7
+/// What the window shows of it: decibels it holds back or adds, whole and by band.
+pub const Z_SHOW: u64 = 8
+pub const SHOWN: u64 = 40
+
+/// The sound before and after one effect, for drawing: where it writes, then four rings.
+pub const WATCH: u64 = 16384
+pub const WATCH_LEN: u64 = 16 + 4 * WATCH
+
+/// Memory where the sound of a strip waits: owner, block counter, write position, then two rings.
+const RING_HEAD: u64 = 16
+
+/// What every effect may need to know about the moment.
+@derive(Copy)
+struct Now { rate: f32, coef: f32, n: u64, pos: u64, beat: f32, play: bool, side: bool, count: f32 }
+
+/// Runs the chain at `x` of `floats` on the first two channels of `w`. Returns how much its dynamics
+/// hold the sound back, from 0 to 1.
+fn run_chain(floats: [f32], x: u64, c: Now, watch: u64, rings: u64, pool: u64, ints: [u64], lane0: u64, lanen: u64, clock: Clock, mut state: [f32], mut w: [f32]) -> f32 {
+    let held: f32 = 0.0
+    let at = x + 1
+    for _k in 0..floats[x].to_u64() {
+        let len = floats[at + R_LEN].to_u64()
+        if len < R_HEAD + V0 || at + len > floats.len() { return held }
+        let from = pool + floats[at + R_PAGE].to_u64() * PAGE
+        let size = floats[at + R_SIZE].to_u64()
+        if from + size <= state.len() {
+            if floats[at + R_SEEN] != 0.0 { watch_it(mut state, watch, w, c.n, 0) }
+            let show: f32 = 0.0
+            if lanen > 0 && lane_in(ints, lane0, lanen, at, at + len) && len <= R_MOST {
+                let own: [f32; 400] = [0.0; 400]
+                let _ = std.slice.copy_from(mut own[0..len], floats[at..at + len])
+                for k in 0..lanen {
+                    let q = lane0 + k * A_LEN
+                    let x = ints[q + A_ARG]
+                    if ints[q + A_WHAT] == W_FX && x >= at && x < at + len { own[x - at] = lane_real(ints[q + A_SHAPE], lane_raw(ints, q, clock.at(0, ints[q + A_LATE], 0))) }
+                }
+                show = run_fx(own[0..len], c, rings, from, size, mut state, mut w)
+            } else { show = run_fx(floats[at..at + len], c, rings, from, size, mut state, mut w) }
+            if floats[at + R_SEEN] != 0.0 { watch_it(mut state, watch, w, c.n, 2) }
+            let kind = floats[at + R_KIND].to_u64()
+            if kind == K_COMP || kind == K_LIMIT || kind == K_DEESS || kind == K_GATE { held = 1.0 - (1.0 - held) * from_db(-std.f32.max(0.0, show)) }
+        }
+        at += len
+    }
+    held
+}
+
+/// Longest record of an effect that can follow curves.
+const R_MOST: u64 = 400
+@inline
+priv fn lane_in(ints: [u64], lane0: u64, lanen: u64, from: u64, to: u64) -> bool {
+    for k in 0..lanen { let q = lane0 + k * A_LEN; if ints[q + A_WHAT] == W_FX && ints[q + A_ARG] >= from && ints[q + A_ARG] < to { return true } }
+    false
+}
+
+priv fn watch_it(mut s: [f32], at: u64, w: [f32], n: u64, ch: u64) {
+    let p = s[at].to_u64()
+    for i in 0..n {
+        let k = (p + i) & (WATCH - 1)
+        s[at + 16 + ch * WATCH + k] = w[i]
+        s[at + 16 + (ch + 1) * WATCH + k] = w[n + i]
+    }
+    if ch == 2 { s[at] = ((p + n) & (WATCH - 1)).to_f32() }
+}
+
+/// Copies `n` samples of both channels of a ring, `wait` samples old, to channel `ch` of `w` on.
+fn ring_read(s: [f32], at: u64, len: u64, wait: u64, n: u64, mut w: [f32], ch: u64) {
+    // The writer already moved past this block.
+    let p = s[at + 2].to_u64() + 2 * len - n - wait
+    for i in 0..n {
+        let k = (p + i) & (len - 1)
+        w[ch * n + i] = s[at + RING_HEAD + k]
+        w[(ch + 1) * n + i] = s[at + RING_HEAD + len + k]
+    }
+}
+fn ring_write(mut s: [f32], at: u64, len: u64, owner: f32, count: f32, n: u64, w: [f32]) {
+    if s[at] != owner || s[at + 1] != count_before(count) { std.slice.fill(mut s[at..at + RING_HEAD + 2 * len], 0.0); s[at] = owner }
+    s[at + 1] = count
+    let p = s[at + 2].to_u64()
+    for i in 0..n {
+        let k = (p + i) & (len - 1)
+        s[at + RING_HEAD + k] = w[i]
+        s[at + RING_HEAD + len + k] = w[n + i]
+    }
+    s[at + 2] = ((p + n) & (len - 1)).to_f32()
+}
+/// Blocks are counted around 2^20, which a single float holds exactly.
+@inline
+fn count_before(c: f32) -> f32 { if c == 0.0 { 1048575.0 } else { c - 1.0 } }
+
+priv fn run_fx(r: [f32], c0: Now, rings: u64, h: u64, size: u64, mut s: [f32], mut w: [f32]) -> f32 {
+    let n = c0.n
+    let on = r[R_ON] != 0.0
+    let late = r[R_LATE].to_u64()
+    // Memory that changed hands or slept starts clean.
+    if s[h] != r[R_TAG] || s[h + Z_COUNT] != count_before(c0.count) {
+        std.slice.fill(mut s[h..h + size], 0.0)
+        s[h] = r[R_TAG]
+        s[h + Z_RAMP] = if on { 1.0 } else { 0.0 }
+        s[h + Z_BLEND] = r[R_HEAD + V_BLEND]
+        s[h + Z_OUT] = from_db(r[R_HEAD + V_OUT])
+    }
+    s[h + Z_COUNT] = c0.count
+    let dry_len = if r[R_KIND].to_u64() == K_PLUG { PLUG_DRY } else { pow2(late + 1) }
+    let line = h + HEAD
+    let own = line + 2 * dry_len
+    let v = r[R_HEAD..r.len()]
+    let place = v[V_PLACE].to_u64()
+    let asleep = !on && s[h + Z_RAMP] < 0.0005
+
+    // The untouched sound, as late as the effect will be.
+    let p = s[h + Z_DRY_AT].to_u64()
+    if late == 0 { let _ = std.slice.copy_within(mut w, 2 * n, 0, 2 * n) } else {
+        for ch in 0..2u64 {
+            let b = line + ch * dry_len
+            for i in 0..n {
+                let k = p + i
+                s[b + (k & (dry_len - 1))] = w[ch * n + i]
+                w[(2 + ch) * n + i] = s[b + ((k + dry_len - late) & (dry_len - 1))]
+            }
+        }
+        s[h + Z_DRY_AT] = ((p + n) & (dry_len - 1)).to_f32()
+    }
+    if asleep {
+        if s[h + Z_READY] != 0.0 { std.slice.fill(mut s[own..h + size], 0.0); s[h + Z_READY] = 0.0; for i in 0..SHOWN { s[h + Z_SHOW + i] = 0.0 } }
+        let _ = std.slice.copy_within(mut w, 0, 2 * n, 2 * n)
+        return 0.0
+    }
+
+    let _ = std.slice.copy_within(mut w, DRY * n, 2 * n, 2 * n)
+    // One part of the stereo travels on both channels.
+    if place > 0 {
+        for i in 0..n {
+            let (a, b) = (w[i], w[n + i])
+            let x = match place { 1 => (a + b) * 0.5, 2 => (a - b) * 0.5, 3 => a, _ => b }
+            w[i] = x
+            w[n + i] = x
+        }
+    }
+    let side = r[R_SIDE] != 0.0
+    if side { ring_read(s, rings + (r[R_SIDE].to_u64() - 1) * PAGE, r[R_SIDE_LEN].to_u64(), r[R_WAIT].to_u64(), n, mut w, 4) } else { let _ = std.slice.copy_within(mut w, 4 * n, 0, 2 * n) }
+    let c = Now { side, ..c0 }
+    let show = run_kind(r[R_KIND].to_u64(), v, c, h, own, mut s, mut w)
+    if place > 0 {
+        for i in 0..n {
+            let x = (w[i] + w[n + i]) * 0.5
+            let (a, b) = (w[DRY * n + i], w[(DRY + 1) * n + i])
+            match place {
+                1 => { let d = (a - b) * 0.5; w[i] = x + d; w[n + i] = x - d }
+                2 => { let m = (a + b) * 0.5; w[i] = m + x; w[n + i] = m - x }
+                3 => { w[i] = x; w[n + i] = b }
+                _ => { w[i] = a; w[n + i] = x }
+            }
+        }
+    }
+
+    // Loudness of both sides of the effect, over about a second, to compare them fairly.
+    let (e0, e1): (f32, f32) = (0.0, 0.0)
+    for i in 0..n {
+        e0 += w[2 * n + i] * w[2 * n + i] + w[3 * n + i] * w[3 * n + i]
+        e1 += w[i] * w[i] + w[n + i] * w[n + i]
+    }
+    let k = pace(700.0, c.rate, n.to_f32())
+    s[h + Z_IN_POW] += (e0 / n.to_f32() - s[h + Z_IN_POW]) * k
+    s[h + Z_OUT_POW] += (e1 / n.to_f32() - s[h + Z_OUT_POW]) * k
+    let level = from_db(v[V_OUT])
+    if v[V_MATCH] > 0.5 && s[h + Z_OUT_POW] > 0.0000000001 { level = std.f32.max(0.03, std.f32.min(30.0, std.f32.sqrt(s[h + Z_IN_POW] / s[h + Z_OUT_POW]))) }
+    let g = s[h + Z_OUT]
+    let ramp = s[h + Z_RAMP]
+    let blend = s[h + Z_BLEND]
+    let to: f32 = if on { 1.0 } else { 0.0 }
+    let only: f32 = if v[V_DELTA] > 0.5 { 0.0 } else { 1.0 }
+    for i in 0..n {
+        g += (level - g) * c.coef
+        ramp += (to - ramp) * c.coef
+        blend += (v[V_BLEND] - blend) * c.coef
+        for ch in 0..2u64 {
+            let (d, t) = (w[(2 + ch) * n + i], w[(DRY + ch) * n + i])
+            w[ch * n + i] = d + (t * only + (w[ch * n + i] * g - t) * blend - d) * ramp
+        }
+    }
+    s[h + Z_OUT] = g
+    s[h + Z_BLEND] = blend
+    s[h + Z_RAMP] = if (to - ramp).abs() < 0.0001 { to } else { ramp }
+    show
+}
+
+priv fn run_kind(kind: u64, v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    match kind {
+        K_EQ => run_eq(v, c, h, o, mut z, mut w)
+        K_COMP => run_comp(v, c, h, o, mut z, mut w)
+        K_LIMIT => run_limit(v, c, h, o, mut z, mut w)
+        K_MULTI => run_multi(v, c, h, o, mut z, mut w)
+        K_DEESS => run_deess(v, c, h, o, mut z, mut w)
+        K_GATE => run_gate(v, c, h, o, mut z, mut w)
+        K_SAT => run_sat(v, c, h, o, mut z, mut w)
+        K_EXCITE => run_excite(v, c, h, o, mut z, mut w)
+        K_TAPE => run_tape(v, c, h, o, mut z, mut w)
+        K_REEL => run_reel(v, c, h, o, mut z, mut w)
+        K_VINTEQ => run_vinteq(v, c, h, o, mut z, mut w)
+        K_DELAY => run_delay(v, c, h, o, mut z, mut w)
+        K_REVERB => run_reverb(v, c, h, o, mut z, mut w)
+        K_FILTER => run_filter(v, c, h, o, mut z, mut w)
+        K_MOD => run_mod(v, c, h, o, mut z, mut w)
+        K_IMAGE => run_image(v, c, h, o, mut z, mut w)
+        K_IMPACT => run_impact(v, c, h, o, mut z, mut w)
+        K_UTIL => run_util(v, c, h, o, mut z, mut w)
+        K_PLUG => run_plug(v, c, h, o, mut z, mut w)
+        _ => run_stft(kind, v, c, h, o, mut z, mut w)
+    }
+}
+/// True the first time after its memory was cleared.
+@inline
+fn first_time(mut z: [f32], h: u64) -> bool { if z[h + Z_READY] == 0.0 { z[h + Z_READY] = 1.0; true } else { false } }
+
+// ---- Equaliser
+
+/// Memory of a band: what it is, where its controls are now, its detector, its sections and their memories.
+const EQ_BAND_LEN: u64 = 96
+const EQ_LEN: u64 = 24 * 96 + 64
+const B_READY: u64 = 0
+const B_SHAPE: u64 = 1
+const B_ORDER: u64 = 2
+const B_HZ: u64 = 3
+const B_GAIN: u64 = 4
+const B_Q: u64 = 5
+const B_COUNT: u64 = 6
+const B_DYN: u64 = 7
+const B_LEVEL: u64 = 8
+const B_AVG: u64 = 9
+const B_DET: u64 = 10
+const B_COEF: u64 = 16
+const B_MEM: u64 = 56
+
+/// Moves band memory `m` towards its settings and works its filters out again when they changed.
+priv fn band_design(shape: f32, order: u64, hz: f32, db: f32, q: f32, k: f32, rate: f32, m: u64, mut z: [f32]) {
+    let (lh, lq) = (std.f32.ln(hz), std.f32.ln(q))
+    let fresh = z[m + B_READY] == 0.0 || z[m + B_SHAPE] != shape || z[m + B_ORDER] != order.to_f32()
+    if fresh {
+        for i in 0..32u64 { z[m + B_MEM + i] = 0.0 }
+        z[m + B_READY] = 1.0; z[m + B_SHAPE] = shape; z[m + B_ORDER] = order.to_f32()
+        z[m + B_HZ] = lh; z[m + B_GAIN] = db; z[m + B_Q] = lq
+    } else {
+        let (a, b, d) = (lh - z[m + B_HZ], db - z[m + B_GAIN], lq - z[m + B_Q])
+        if a.abs() < 0.0002 && b.abs() < 0.002 && d.abs() < 0.0005 { return }
+        z[m + B_HZ] = if a.abs() < 0.0005 { lh } else { z[m + B_HZ] + a * k }
+        z[m + B_GAIN] = if b.abs() < 0.005 { db } else { z[m + B_GAIN] + b * k }
+        z[m + B_Q] = if d.abs() < 0.001 { lq } else { z[m + B_Q] + d * k }
+    }
+    let t: [f64; 40] = [0.0; 40]
+    let count = design(shape.to_u64(), rate.to_f64(), std.f64.exp(z[m + B_HZ].to_f64()), z[m + B_GAIN].to_f64(), std.f64.exp(z[m + B_Q].to_f64()), order, mut t)
+    // Flat bands keep their sections and simply pass the sound, so nothing jumps when they come back.
+    if count == 0 { for s in 0..z[m + B_COUNT].to_u64() { z[m + B_COEF + s * 5 + 2] = 1.0; z[m + B_COEF + s * 5 + 3] = 0.0; z[m + B_COEF + s * 5 + 4] = 0.0 }; return }
+    z[m + B_COUNT] = count.to_f32()
+    for i in 0..count * 5 { z[m + B_COEF + i] = t[i].to_f32() }
+}
+
+@inline
+priv fn band_run(m: u64, ch: u64, from: u64, to: u64, mut z: [f32], mut w: [f32]) {
+    for s in 0..z[m + B_COUNT].to_u64() {
+        let q = m + B_COEF + s * 5
+        svf([z[q], z[q + 1], z[q + 2], z[q + 3], z[q + 4]], mut w, from, to, mut z, m + B_MEM + s * 4 + ch * 2)
+    }
+}
+
+/// The part of the sound that drives a dynamic band.
+@inline
+priv fn band_ear(shape: u64, hz: f32, rate: f32, q: f32) -> [f32; 5] {
+    match shape { LOW_SHELF => svf_low(hz, rate, 0.7), HIGH_SHELF => svf_high(hz, rate, 0.7), _ => svf_band(hz, rate, std.f32.max(0.35, std.f32.min(12.0, q * 0.70710677))) }
+}
+
+/// How far a dynamic band goes for a level, from 0 to 1. Without a threshold it compares with the
+/// band's own average, so it works the same on loud and quiet recordings.
+@inline
+priv fn band_reach(level: f32, avg: f32, thr: f32, range: f32) -> f32 {
+    let over = if thr >= 0.0 { level - avg - 2.0 } else { level - thr }
+    unit(over / std.f32.max(6.0, range.abs() * 1.5))
+}
+
+priv fn run_eq(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let rate = c.rate
+    let linear = v[V0] > 0.5
+    let scale = v[V0 + 3]
+    let mode: u64 = if linear { 1 } else { 0 }
+    if z[o + 24 * EQ_BAND_LEN] != mode.to_f32() + 1.0 { z[o + 24 * EQ_BAND_LEN] = mode.to_f32() + 1.0; for b in 0..EQ_BANDS { z[o + b * EQ_BAND_LEN] = 0.0 } }
+    let spectral = false
+    let bands = (v.len() - EQ_AT) / EQ_F
+    for b in bands..EQ_BANDS { z[o + b * EQ_BAND_LEN] = 0.0; z[h + Z_SHOW + b] = 0.0 }
+    let most: f32 = 0.0
+    // First what belongs to left and right, then what belongs to the middle and the sides.
+    for turn in 0..2u64 {
+        let turned = false
+        for b in 0..bands {
+            let q = EQ_AT + b * EQ_F
+            let m = o + b * EQ_BAND_LEN
+            let place = v[q + E_PLACE].to_u64()
+            if (place == 1 || place == 2) != (turn == 1) { continue }
+            if v[q + E_ON] < 0.5 { z[m] = 0.0; z[h + Z_SHOW + b] = 0.0; continue }
+            let shape = v[q + E_SHAPE].to_u64()
+            let can = shape == BELL || shape == LOW_SHELF || shape == HIGH_SHELF
+            let range = if can { v[q + E_RANGE] } else { 0.0 }
+            let spec = v[q + E_SPEC] > 0.5 && range != 0.0
+            if spec { spectral = true }
+            // A linear phase needs the spectrum: `run_stft` does the whole curve.
+            if linear { if range == 0.0 { z[h + Z_SHOW + b] = 0.0 }; continue }
+            if turn == 1 && !turned {
+                turned = true
+                for i in 0..n { let (l, r) = (w[i], w[n + i]); w[i] = (l + r) * 0.5; w[n + i] = (l - r) * 0.5 }
+            }
+            let (c0, c1): (u64, u64) = match place { 0 => (0, 2), 1 | 3 => (0, 1), _ => (1, 2) }
+            let order = SLOPES[v[q + E_SLOPE].to_u64()]
+            let gain = v[q + E_GAIN] * scale
+            if range == 0.0 || spec {
+                if !spec { z[h + Z_SHOW + b] = 0.0 }
+                band_design(v[q + E_SHAPE], order, v[q + E_HZ], gain, v[q + E_Q], pace(12.0, rate, n.to_f32()), rate, m, mut z)
+                for ch in c0..c1 { band_run(m, ch, ch * n, (ch + 1) * n, mut z, mut w) }
+                continue
+            }
+            // Dynamic: listen to this part of the spectrum and move the filter every 32 samples.
+            let t = 6 * n
+            for i in 0..n { w[t + i] = if place == 0 { (w[4 * n + i] + w[5 * n + i]) * 0.5 } else if place == 1 { (w[4 * n + i] + w[5 * n + i]) * 0.5 } else if place == 2 { (w[4 * n + i] - w[5 * n + i]) * 0.5 } else { w[(4 + c0) * n + i] } }
+            svf(band_ear(shape, v[q + E_HZ], rate, v[q + E_Q]), mut w, t, t + n, mut z, m + B_DET)
+            // Slower for low notes: a level cannot be known faster than its own wave.
+            let wave = 1000.0 / v[q + E_HZ]
+            let att = std.f32.max(1.0, wave) * std.f32.pow(2.0, v[q + E_ATT] * 8.0 - 3.0)
+            let rel = std.f32.max(8.0, wave * 4.0) * std.f32.pow(2.0, v[q + E_REL] * 8.0 - 2.0)
+            let i: u64 = 0
+            while i < n {
+                let e = std.num.min(n, i + 32)
+                let step = (e - i).to_f32()
+                let top: f32 = 0.0
+                for k in i..e { top = std.f32.max(top, w[t + k].abs()) }
+                // Holds the peaks of a wave between its crests.
+                let lev = std.f32.max(top, z[m + B_LEVEL] * std.f32.exp(-step / (rate * wave * 0.002)))
+                z[m + B_LEVEL] = lev
+                let d = to_db(lev)
+                if z[m + B_AVG] == 0.0 { z[m + B_AVG] = d }
+                if d > -70.0 { z[m + B_AVG] += (d - z[m + B_AVG]) * pace(1500.0, rate, step) }
+                let want = range * band_reach(d, z[m + B_AVG], v[q + E_THR], range)
+                let far = want.abs() > z[m + B_DYN].abs()
+                z[m + B_DYN] += (want - z[m + B_DYN]) * pace(if far { att } else { rel }, rate, step)
+                band_design(v[q + E_SHAPE], order, v[q + E_HZ], gain + z[m + B_DYN], v[q + E_Q], 0.5, rate, m, mut z)
+                for ch in c0..c1 { band_run(m, ch, ch * n + i, ch * n + e, mut z, mut w) }
+                i = e
+            }
+            z[h + Z_SHOW + b] = z[m + B_DYN]
+            most = std.f32.max(most, -z[m + B_DYN])
+        }
+        if turned { for i in 0..n { let (a, b) = (w[i], w[n + i]); w[i] = a + b; w[n + i] = a - b } }
+    }
+    if linear || spectral { let _ = run_stft(K_EQ, v, c, h, o + EQ_LEN, mut z, mut w) }
+    let tone = v[V0 + 2]
+    if tone > 0.5 {
+        // Even harmonics that grow with the level, about 1 % and 4 % at full scale.
+        let (d, a): (f32, f32) = if tone > 1.5 { (0.55, 0.16) } else { (0.28, 0.05) }
+        for i in 0..2 * n { let x = w[i]; w[i] = soft(x * d) / d + a * x * x / (1.0 + x.abs()) }
+        dc_out(o + 24 * EQ_BAND_LEN + 8, c, mut z, mut w)
+    }
+    most
+}
+
+/// Removes what never moves, below 5 Hz.
+@inline
+fn dc_out(m: u64, c: Now, mut z: [f32], mut w: [f32]) {
+    let f = svf_high(5.0, c.rate, 0.7)
+    for ch in 0..2u64 { svf(f, mut w, ch * c.n, (ch + 1) * c.n, mut z, m + ch * 2) }
+}
+
+/// Curves of the kind passive tube equalisers have: wide, and with boost and cut at the same place.
+priv fn run_vinteq(v: [f32], c: Now, _h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let lows: [f32; 5] = [20.0, 30.0, 60.0, 100.0, 150.0]
+    let highs: [f32; 7] = [3000.0, 4000.0, 5000.0, 8000.0, 10000.0, 12000.0, 16000.0]
+    let cuts: [f32; 3] = [5000.0, 10000.0, 20000.0]
+    let lm: [f32; 5] = [200.0, 300.0, 500.0, 700.0, 1000.0]
+    let md: [f32; 11] = [200.0, 300.0, 500.0, 700.0, 1000.0, 1500.0, 2000.0, 3000.0, 4000.0, 5000.0, 7000.0]
+    let hm: [f32; 5] = [1500.0, 2000.0, 3000.0, 4000.0, 5000.0]
+    let a = V0
+    let low = lows[v[a].to_u64()]
+    // shape, hz, dB, width
+    let set: [[f32; 4]; 7] = [
+        [1.0, low * 1.6, v[a + 1] * 1.35, 0.8], [1.0, low * 5.0, -v[a + 2] * 1.75, 0.6]
+        [0.0, highs[v[a + 3].to_u64()], v[a + 4] * 1.8, 2.4 - v[a + 5] * 2.0], [3.0, cuts[v[a + 6].to_u64()], -v[a + 7] * 1.6, 0.8]
+        [0.0, lm[v[a + 8].to_u64()], v[a + 9], 1.0], [0.0, md[v[a + 10].to_u64()], -v[a + 11], 1.1], [0.0, hm[v[a + 12].to_u64()], v[a + 13], 1.2]
+    ]
+    for b in 0..7u64 {
+        let m = o + b * EQ_BAND_LEN
+        band_design(set[b][0], 2, set[b][1], set[b][2], set[b][3], pace(12.0, c.rate, c.n.to_f32()), c.rate, m, mut z)
+        for ch in 0..2u64 { band_run(m, ch, ch * c.n, (ch + 1) * c.n, mut z, mut w) }
+    }
+    let warm = v[a + 14]
+    if warm > 0.0 {
+        let d = 0.15 + warm * 0.5
+        for i in 0..2 * c.n { let x = w[i]; w[i] = soft(x * d) / d + warm * 0.1 * x * x / (1.0 + x.abs()) }
+        dc_out(o + 7 * EQ_BAND_LEN, c, mut z, mut w)
+    }
+    0.0
+}
+
+priv fn run_util(v: [f32], c: Now, _h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let g = from_db(v[V0])
+    let wide = if v[V0 + 4] > 0.5 { 0.0 } else { v[V0 + 5] }
+    let bal = v[V0 + 6]
+    let gl = g * (if v[V0 + 1] > 0.5 { -1.0 } else { 1.0 }) * std.f32.min(1.0, 1.0 - bal)
+    let gr = g * (if v[V0 + 2] > 0.5 { -1.0 } else { 1.0 }) * std.f32.min(1.0, 1.0 + bal)
+    if first_time(mut z, _h) { z[o] = gl; z[o + 1] = gr; z[o + 2] = wide }
+    for i in 0..n {
+        z[o] += (gl - z[o]) * c.coef
+        z[o + 1] += (gr - z[o + 1]) * c.coef
+        z[o + 2] += (wide - z[o + 2]) * c.coef
+        let (a, b) = if v[V0 + 3] > 0.5 { (w[n + i] * z[o], w[i] * z[o + 1]) } else { (w[i] * z[o], w[n + i] * z[o + 1]) }
+        let (m, s) = ((a + b) * 0.5, (a - b) * 0.5 * z[o + 2])
+        w[i] = m + s
+        w[n + i] = m - s
+    }
+    if v[V0 + 7] > 0.5 { dc_out(o + 4, c, mut z, mut w) }
+    0.0
+}

@@ -1,0 +1,110 @@
+namespace bdaw
+
+/// The studio test of section 5: Voz to Voces to Máster, Voz to Hall at -18 after the fader and Voz
+/// to Audífonos before it. Voz drops 6 dB.
+test "a fader moves the direct sound and the post send, never the headphones or the dry input" {
+    let st = Studio.new(Session.starter("s", "S"))
+    // Only the voice, so each destination has a single source.
+    let _ = ask(mut st, "g", op("send_remove", Args { targets: ["guitarra"], bus: "cue1" }))
+    let _ = ask(mut st, "h", op("mute_set", Args { targets: ["guitarra"], on: .Some(true) }))
+    let r = Rig.new(64)
+    assert settle(mut r, plan_of(st, [])?, 400) == 0
+    let bus = r.meters[2 * METER_SLOT]
+    let hall = r.meters[3 * METER_SLOT]
+    let cue = r.meters[4 * METER_SLOT]
+    let dry = r.meters[0]
+    assert ask(mut st, "f", op("fader_set", Args { targets: ["voz"], db: .Some(-6.0) })).ok
+    assert settle(mut r, plan_of(st, [])?, 400) == 0
+    assert near(db(r.meters[2 * METER_SLOT]) - db(bus), -6.0, 0.01)
+    assert near(db(r.meters[3 * METER_SLOT]) - db(hall), -6.0, 0.01)
+    assert r.meters[4 * METER_SLOT] == cue
+    assert r.meters[0] == dry
+    // The send is taken before panorama, so it sits 18 dB under the fader level.
+    assert near(db(r.meters[3 * METER_SLOT]) - db(r.meters[0]), -24.0, 0.01)
+}
+
+test "mute keeps the prefader headphone send and stops the postfader one" {
+    let st = Studio.new(Session.starter("s", "S"))
+    let _ = ask(mut st, "g", op("send_remove", Args { targets: ["guitarra"], bus: "cue1" }))
+    let _ = ask(mut st, "m", op("mute_set", Args { targets: ["voz"], on: .Some(true) }))
+    let r = Rig.new(64)
+    let _ = settle(mut r, plan_of(st, [])?, 50)
+    assert r.meters[3 * METER_SLOT] == 0.0
+    assert r.meters[4 * METER_SLOT] > 0.4
+}
+
+test "solo silences the other track after its fader only" {
+    let st = Studio.new(Session.starter("s", "S"))
+    let _ = ask(mut st, "m", op("solo_set", Args { targets: ["voz"], on: .Some(true) }))
+    let r = Rig.new(64)
+    let _ = settle(mut r, plan_of(st, [])?, 50)
+    assert r.meters[1 * METER_SLOT + 1] == 0.0
+    assert r.meters[1 * METER_SLOT] > 0.4
+    assert r.meters[1] > 0.3
+}
+
+test "a recorded clip plays back sample for sample through a centred bus" {
+    let s = Session.starter("s", "S")
+    let media = tone(1, 1000, 0)
+    s.mix.clips.push(Clip { id: "c", strip: "voz", take: 1, file: "a.wav", start: 100, frames: 1000 })
+    for i in 0..s.mix.strips.len() { s.mix.strips[i].monitor = false; s.mix.strips[i].sends = [] }
+    // Hard left gives the left side a gain of exactly one.
+    s.mix.strips[0].pan = -1.0
+    let p = build_plan(s, Transport { play: true }, ["master"], [MediaRef { file: "a.wav", offset: 0, frames: 1000 }], 1)?
+    let r = Rig.new(64)
+    let heard: Vec<f32> = []
+    for _b in 0..20u64 {
+        assert r.block(p, media, []) == 0
+        for i in 0..64u64 { heard.push(r.taps[i]) }
+    }
+    for i in 0..1000u64 { assert heard[100 + i] == media[i] }
+    assert heard[99] == 0.0 && heard[1100] == 0.0
+    assert r.transport[T_POS] == 1280
+}
+
+test "the same mix comes out of different block sizes" {
+    let st = Studio.new(Session.starter("s", "S"))
+    let p = plan_of(st, ["master"])?
+    let a = Rig.new(32)
+    let b = Rig.new(256)
+    let xa: Vec<f32> = []
+    let xb: Vec<f32> = []
+    for k in 0..64u64 { let _ = a.block(p, [], tone(2, 32, k * 32)); for i in 0..32u64 { xa.push(a.taps[i]) } }
+    for k in 0..8u64 { let _ = b.block(p, [], tone(2, 256, k * 256)); for i in 0..256u64 { xb.push(b.taps[i]) } }
+    for i in 0..xa.len() { assert xa[i] == xb[i] }
+}
+
+test "a gain change has no step" {
+    let st = Studio.new(Session.starter("s", "S"))
+    st.session.mix.strips[3].fx = []
+    let r = Rig.new(64)
+    let ones: Vec<f32> = Vec.filled(128, 0.5)
+    for _k in 0..50u64 { let _ = r.block(plan_of(st, ["master"])?, [], ones) }
+    let last = r.taps[63]
+    let _ = ask(mut st, "f", op("fader_set", Args { targets: ["voz", "guitarra"], db: .Some(-120.0) }))
+    let p = plan_of(st, ["master"])?
+    for _k in 0..200u64 {
+        let _ = r.block(p, [], ones)
+        for i in 0..64u64 { assert (r.taps[i] - last).abs() < 0.006; last = r.taps[i] }
+    }
+    assert last.abs() < 0.0001
+}
+
+test "the callback makes no heap allocation" {
+    let st = Studio.new(Session.starter("s", "S"))
+    let p = plan_of(st, ["master"])?
+    let r = Rig.new(64)
+    let x = tone(2, 64, 0)
+    let _ = r.block(p, [], x)
+    let before = std.perf.heap_allocs()
+    for _k in 0..100u64 { let _ = r.block(p, [], x) }
+    assert std.perf.heap_allocs() == before
+}
+
+test "a plan that does not fit the buffers is refused with silence" {
+    let r = Rig.new(64)
+    let p = plan_of(Studio.new(Session.starter("s", "S")), [])?
+    p.ints.truncate(20)
+    assert r.block(p, [], []) != 0
+    assert r.hw[0] == 0.0
+}

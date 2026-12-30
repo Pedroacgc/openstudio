@@ -1,0 +1,341 @@
+/// The running studio: one session, one audio thread, any number of controllers. Everything here is
+/// behind one lock that the audio thread never takes.
+namespace bdaw_app
+
+/// Outline of a recorded file for drawing: the loudest sample of every 512.
+pub struct Wave { pub file: str, pub peaks: Vec<f32> }
+
+const WAVE_STEP: u64 = 512
+
+/// Interleaved sides, one after the other.
+priv fn sides_apart(xs: Vec<f32>) -> Vec<f32> {
+    let n = xs.len() / 2
+    let out: Vec<f32> = Vec.with_capacity(2 * n)
+    for side in 0..2u64 { for i in 0..n { out.push(xs[i * 2 + side]) } }
+    out
+}
+
+/// With two sides, the louder of both.
+priv fn wave_of(file: str, xs: Vec<f32>, sides: u64) -> Wave {
+    let n = xs.len() / sides
+    let peaks: Vec<f32> = Vec.with_capacity(n / WAVE_STEP + 1)
+    let i: u64 = 0
+    while i < n {
+        let top: f32 = 0.0
+        for s in 0..sides { for k in i..std.num.min(i + WAVE_STEP, n) { top = std.f32.max(top, xs[s * n + k].abs()) } }
+        peaks.push(top)
+        i += WAVE_STEP
+    }
+    Wave { file: file.clone(), peaks }
+}
+
+pub struct Core {
+    pub studio: bdaw.Studio
+    pub dir: str
+    pub media: Vec<bdaw.MediaRef> = []
+    pub proposal: Option<Proposal> = .None
+    /// `esperando`, `aplicada`, `descartada` or why the proposal could not be applied.
+    pub verdict: str = ""
+    asked: u64 = 0
+    pub waves: Vec<Wave> = []
+    /// What the running take has recorded so far, by strip.
+    pub live: Vec<Wave> = []
+    /// Strip id heard on each monitor tap, and how many listeners hold it. Tap 0 is the master.
+    pub taps: Vec<str>
+    tap_refs: Vec<u64>
+    seq: u64 = 0
+    /// Effect whose sound the window draws, by id, and samples the effects hold the mix back.
+    pub watch: u64 = 0
+    pub late: u64 = 0
+    dirty: bool = false
+    /// Block of the last time the playhead was sent somewhere.
+    moved: u64 = 0
+    /// Inputs armed when each take started.
+    arms: Vec<TakeLog> = []
+    pub notes: Vec<str> = []
+    /// Work waiting, what is being done now and how much of it is ready.
+    pub jobs: Vec<Job> = []
+    pub doing: str = ""
+    /// Why a job could not make its sound, when a plugin was to blame.
+    pub trouble: str = ""
+    pub done: f64 = 0.0
+    pub loud: bdaw.LoudReport = bdaw.LoudReport {}
+    pub loud_again: bool = false
+    /// Starting points saved by the person: name and text of the effect.
+    pub own: Vec<(str, str)> = []
+    /// Plugins of this computer, the ones in use, and effects whose window somebody waits for.
+    pub catalog: Vec<Plug> = []
+    pub racks: Vec<Rack> = []
+    pub asked_plugs: Vec<u64> = []
+    /// Grows whenever a plugin changes how it is.
+    pub seen_plugs: u64 = 0
+    pub running: bool = true
+}
+
+pub fn Core.new(move o: Opened, dir: str) -> Core {
+    Core {
+        studio: bdaw.Studio.new(move o.session), dir: dir.clone(), notes: move o.notes
+        taps: ["master", "", "", "", "", "", "", ""], tap_refs: [1, 0, 0, 0, 0, 0, 0, 0], dirty: true
+    }
+}
+
+/// Sends the current mix and transport to the audio thread.
+pub fn Core.publish(mut c: Core) needs { Audio } {
+    c.seq += 1
+    let st: Vec<u64> = Vec.filled(ST_LEN, 0)
+    Audio.status(mut st)
+    let block = if st[ST_BLOCK] == 0 { 4096 } else { st[ST_BLOCK] }
+    let s = c.studio.sounding()
+    c.place_plugs(mut s, block)
+    match (try bdaw.plan_for(s, c.studio.transport, c.taps, c.media, c.seq, block, c.watch)) {
+        .Ok(p) => { for u in p.uses { Audio.wire(u.0, u.1) }; c.late = p.ints[bdaw.H_LATE]; if Audio.publish(p.ints, p.floats) != 0 { c.notes.push("El plan no cupo en el motor") } }
+        .Err(_) => c.notes.push("No se pudo preparar la mezcla")
+    }
+}
+
+pub fn Core.handle(mut c: Core, who: bdaw.Actor, req: bdaw.Request) -> bdaw.Reply needs { Audio } {
+    let old = c.studio.transport.rec
+    let st: Vec<u64> = Vec.filled(ST_LEN, 0)
+    Audio.status(mut st)
+    // The audio thread may not have moved yet.
+    c.studio.at = if st[ST_BLOCKS] <= c.moved + 1 { c.studio.transport.locate_pos } else { st[ST_POS] }
+    c.studio.heard = c.studio.at - std.num.min(c.late, c.studio.at)
+    let jumps = c.studio.transport.locate_seq
+    let r = c.studio.handle(who, req, Audio.now())
+    if !r.ok || r.replayed || req.mode == "preview" { return r }
+    if c.studio.transport.locate_seq != jumps { c.moved = st[ST_BLOCKS] }
+    let take = c.studio.transport.rec
+    if take != 0 && take != old {
+        let chans: Vec<TakeChannel> = []
+        for s in c.studio.session.mix.strips {
+            if s.is_track() && s.arm && s.input > 0 {
+                chans.push(TakeChannel { strip: s.id.clone(), input: s.input, right: if s.wide { s.input + 1 } else { 0 }, file: "audio/toma-$take-${s.id}.wav" })
+            }
+        }
+        c.arms.push(TakeLog { take, late: c.late + st[ST_ROUND], cues: c.studio.session.cues, start: 0, rate: c.studio.session.rate, channels: chans })
+    }
+    c.dirty = true
+    c.publish()
+    r
+}
+
+/// Somebody left with a control in the hand: it stays where the hand took it.
+pub fn Core.left(mut c: Core, who: str) needs { Audio } {
+    if !c.studio.release(who) { return }
+    c.dirty = true
+    c.publish()
+}
+
+/// Reads a mono file into the pool. Returns false when it is missing or in another format.
+pub fn Core.load(mut c: Core, file: str) -> bool needs { Audio, std.sys.Fs } {
+    if c.media.find_index({ m => m.file == file }).is_some() { return true }
+    let .Ok(bytes) = (try std.sys.Fs.read("${c.dir}/$file")) else { return false }
+    let .Some(i) = bdaw.wav_info(bytes, bytes.len()) else { return false }
+    if i.channels == 0 || i.channels > 2 || i.rate != c.studio.session.rate { return false }
+    let raw = bdaw.wav_samples(bytes)
+    let xs = if i.channels == 1 { raw } else { sides_apart(raw) }
+    let at = Audio.media_add(xs)
+    if at < 0 { return false }
+    c.media.push(bdaw.MediaRef { file: file.clone(), offset: at.to_u64(), frames: i.frames, wide: i.channels == 2 })
+    c.waves.push(wave_of(file, xs, i.channels))
+    true
+}
+
+pub fn Core.load_all(mut c: Core) needs { Audio, std.sys.Fs } {
+    let files: Vec<str> = [k.file.clone() for k in c.studio.session.mix.clips]
+    for f in files { if !c.load(f) { c.notes.push("Falta o no se puede leer $f") } }
+}
+
+/// Gives a listener a tap carrying `strip`, or none when all are in use.
+pub fn Core.listen(mut c: Core, strip: str) -> Option<u64> needs { Audio } {
+    if c.studio.session.mix.find(strip).is_none() { return .None }
+    let free: Option<u64> = .None
+    for i in 0..c.taps.len() {
+        if c.taps[i] == strip { c.tap_refs[i] += 1; return .Some(i) }
+        if c.tap_refs[i] == 0 && free.is_none() { free = .Some(i) }
+    }
+    let .Some(i) = free else { return .None }
+    c.taps[i] = strip.clone()
+    c.tap_refs[i] = 1
+    c.publish()
+    .Some(i)
+}
+
+pub fn Core.unlisten(mut c: Core, tap: u64) needs { Audio } {
+    if c.tap_refs[tap] > 0 { c.tap_refs[tap] -= 1 }
+    if c.tap_refs[tap] == 0 { c.taps[tap] = ""; c.publish() }
+}
+
+pub fn Core.diagnose(c: Core, strip: str) -> bdaw.Diagnosis needs { Audio } {
+    let m: Vec<f32> = Vec.filled(bdaw.meter_len(), 0.0)
+    Audio.meters(mut m)
+    bdaw.diagnose(c.studio.session.mix, strip, m, c.studio.transport.play)
+}
+
+/// The stretches of recorded audio that play between `pos` and `pos + ahead`.
+fn upcoming(c: Core, pos: u64, ahead: u64) -> Vec<bdaw.MediaRef> {
+    let out: Vec<bdaw.MediaRef> = []
+    for k in c.studio.session.mix.clips {
+        let from = std.num.max(pos, k.start)
+        let to = std.num.min(pos + ahead, k.start + k.frames)
+        if from >= to { continue }
+        if c.media.find_index({ m => m.file == k.file }) is .Some(i) {
+            let at = c.media[i].offset + k.offset + from - k.start
+            out.push(bdaw.MediaRef { file: "", offset: at, frames: to - from })
+            if c.media[i].wide { out.push(bdaw.MediaRef { file: "", offset: at + c.media[i].frames, frames: to - from }) }
+        }
+    }
+    out
+}
+
+/// Moves captured audio to disk, closes finished takes and saves the session. Runs until the core
+/// stops, and then only returns once the last take is closed.
+pub fn keeper(live: std.sync.Shared<std.sync.Mutex<Core>>) needs { Audio, std.sys.Fs, std.sys.Clock } {
+    // Holds at most one take.
+    let w: Vec<Writer> = []
+    let dir = std.sync.Shared.with_mutex(live, { c => c.dir.clone() })
+    let buf: Vec<f32> = Vec.filled(4096 * 64, 0.0)
+    let info: Vec<u64> = Vec.filled(5, 0)
+    let st: Vec<u64> = Vec.filled(ST_LEN, 0)
+    let round: u64 = 0
+    while true {
+        // Read this before draining: once the audio thread is idle, an empty queue is the end.
+        Audio.status(mut st)
+        let idle = st[ST_REC] == 0
+        let empty = false
+        for _k in 0..2000u64 {
+            let n = Audio.capture(mut buf, mut info)
+            if n <= 0 { empty = true; break }
+            if w.len() > 0 && w[0].log.take != info[0] { close_take(live, dir, mut w) }
+            if w.len() == 0 {
+                let take = info[0]
+                let log = std.sync.Shared.with_mutex(live, { mut c =>
+                    let log = TakeLog { take, start: 0, rate: c.studio.session.rate }
+                    for a in c.arms { if a.take == take { log = a.clone() } }
+                    c.arms.retain { a => a.take > take }
+                    log
+                })
+                w.push(Writer.begin(dir, move log))
+            }
+            w[0].add(buf[0..n.to_u64()], info[1], info[2], info[3], info[4])
+            if w[0].due() { let _ = w[0].flush(dir, false) }
+        }
+        if w.len() > 0 { show_take(live, mut w[0]) }
+        if w.len() > 0 && idle && empty { close_take(live, dir, mut w) }
+        let todo = std.sync.Shared.with_mutex(live, { mut c =>
+            let d = c.dirty
+            c.dirty = false
+            if d { Option.Some(c.studio.session.clone()) } else { Option<bdaw.Session>.None }
+        })
+        if todo is .Some(s) {
+            try { save_session(dir, s)? } catch { std.sys.IoError { path, .. } => tell(live, "No se pudo guardar $path") }
+        }
+        // Two seconds ahead of the playhead, ten times a second.
+        round += 1
+        if round % 5 == 2 { std.sync.Shared.with_mutex(live, { mut c => if c.running { c.tend() } }) }
+        if round % 5 == 1 {
+            let soon = std.sync.Shared.with_mutex(live, { c =>
+                let ahead = 2 * c.studio.session.rate
+                let all = upcoming(c, st[ST_POS], ahead)
+                // A cycle comes back to its start.
+                let y = c.studio.session.cues.cycle
+                if y.on && st[ST_POS] < y.to && st[ST_POS] + ahead > y.to { for x in move upcoming(c, y.from, ahead) { all.push(move x) } }
+                all
+            })
+            for x in soon { Audio.prefetch(x.offset, x.frames) }
+        }
+        let on = std.sync.Shared.with_mutex(live, { c => c.running })
+        if !on && w.len() == 0 && todo.is_none() { return }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+pub fn tell(live: std.sync.Shared<std.sync.Mutex<Core>>, note: str) { std.sync.Shared.with_mutex(live, { mut c => c.notes.push(note.clone()) }) }
+
+/// Hands the window the outline of what was just recorded.
+priv fn show_take(live: std.sync.Shared<std.sync.Mutex<Core>>, mut w: Writer) {
+    if w.peaks.len() == 0 { return }
+    if w.peaks[0].len() == 0 { return }
+    std.sync.Shared.with_mutex(live, { mut c =>
+        for i in 0..w.peaks.len() {
+            let strip = w.log.channels[i].strip.clone()
+            let at = c.live.find_index { x => x.file == strip } ?? c.live.len()
+            if at == c.live.len() { c.live.push(Wave { file: strip, peaks: [] }) }
+            for p in w.peaks[i] { c.live[at].peaks.push(p) }
+        }
+    })
+    for i in 0..w.peaks.len() { w.peaks[i].clear() }
+}
+
+/// Finishes the file, reads it back from disk and puts what was read on the timeline.
+priv fn close_take(live: std.sync.Shared<std.sync.Mutex<Core>>, dir: str, mut w: Vec<Writer>) needs { Audio, std.sys.Fs } {
+    let .Ok(x) = (try w.pop()) else { return }
+    let safe = x.flush(dir, true)
+    if !safe { tell(live, "Toma ${x.log.take}: ${x.failed ?? "error de disco"}. Se conservó hasta el último punto seguro") }
+    if x.log.gaps.len() > 0 { tell(live, "Toma ${x.log.take}: se perdió entrada en ${x.log.gaps.len()} punto(s)") }
+    let (takes, heard) = clips_of(x.log, x.log.frames)
+    if x.log.cues.cycle.on && x.log.channels.len() > 0 && takes.len() > x.log.channels.len() { tell(live, "Toma ${x.log.take}: ${takes.len() / x.log.channels.len()} vueltas guardadas") }
+    std.sync.Shared.with_mutex(live, { mut c =>
+        c.live = []
+        for k in heard { if !c.load(k.file) { c.notes.push("No se pudo releer ${k.file}") } }
+        c.studio.add_passes(takes.clone(), heard.clone())
+        c.dirty = true
+        c.publish()
+    })
+}
+
+/// Ends any take and asks every task to finish.
+pub fn Core.stop(mut c: Core) needs { Audio } {
+    c.studio.end_rides()
+    c.studio.transport.rec = 0
+    c.studio.transport.play = false
+    c.publish()
+    // Each one saves its settings and ends.
+    for r in c.racks { Audio.plug_close(r.door) }
+    c.racks = []
+    c.running = false
+}
+
+/// Fills the session with takes that exist only on screen. The files are not there, so nothing sounds.
+pub fn Core.pretend(mut c: Core, secs: u64) {
+    let rate = c.studio.session.rate
+    let n: u64 = 0
+    for i in 0..c.studio.session.mix.strips.len() {
+        let id = c.studio.session.mix.strips[i].id.clone()
+        if c.studio.session.mix.strips[i].kind != "track" { continue }
+        for part in 0..2u64 {
+            let start = part * (secs / 2 + 1) * rate + n % 3 * rate
+            let frames = (secs / 2 - n % 3) * rate
+            let file = "muestra-$n-$part"
+            let peaks: Vec<f32> = []
+            for k in 0..frames / WAVE_STEP {
+                let secs_at = k.to_f32() * WAVE_STEP.to_f32() / rate.to_f32()
+                // Notes that start and fade, louder and softer phrases, and the roughness of a real sound.
+                let every: f32 = [0.75f32, 0.5, 1.0, 0.25, 2.0, 1.5, 0.125, 0.5][n % 8]
+                let note = std.f32.floor(secs_at / every)
+                let into = secs_at / every - note
+                let loud = 0.45 + 0.55 * std.f32.abs(std.f32.sin(note * 12.9898 + n.to_f32() * 4.1))
+                let phrase = 0.55 + 0.45 * std.f32.sin(secs_at * 0.9 + n.to_f32() * 1.7)
+                let grain = std.f32.abs(std.f32.sin(k.to_f32() * 78.233 + n.to_f32()))
+                let fall = std.f32.exp(-into * [2.2f32, 3.0, 1.6, 5.5, 1.1, 1.4, 6.0, 1.8][n % 8]) * std.f32.min(1.0, into * 22.0 + 0.15)
+                peaks.push(std.f32.min(0.98, loud * phrase * fall * (0.62 + 0.5 * grain) + 0.015))
+            }
+            c.waves.push(Wave { file: file.clone(), peaks })
+            c.studio.session.mix.clips.push(bdaw.Clip { id: file.clone(), strip: id.clone(), take: part + 1, file: file.clone(), start, frames })
+        }
+        n += 1
+    }
+    c.studio.session.revision += 1
+}
+
+/// Four rounds of a cycle on the first track, from the made-up takes.
+pub fn Core.pretend_passes(mut c: Core) {
+    let rate = c.studio.session.rate
+    let strip = c.studio.session.mix.strips[0].id.clone()
+    c.studio.session.mix.clips.retain { x => x.strip != strip }
+    c.studio.session.cues.cycle = bdaw.Stretch { on: true, from: 2 * rate, to: 10 * rate }
+    let all: Vec<bdaw.Clip> = []
+    for k in 0..4u64 { all.push(bdaw.Clip { id: "pasada-${k + 1}", strip: strip.clone(), take: 3, lap: k + 1, file: "muestra-$k-0", start: 2 * rate, frames: 8 * rate, offset: rate / 2, whole: 9 * rate }) }
+    let heard: Vec<bdaw.Clip> = [bdaw.Clip { id: "clip-3", ..all[3].clone() }]
+    c.studio.add_passes(move all, move heard)
+}

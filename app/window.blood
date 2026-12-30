@@ -1,0 +1,1244 @@
+/// The studio window. It shows a copy of the session taken sixty times a second and sends the same
+/// requests as the phone, so it can do nothing the phone or the command line cannot.
+namespace bdaw_app
+
+@derive(Copy, Eq)
+pub enum Key { Mute, Solo, Arm, Hear }
+
+/// What a menu or a new name is about.
+@derive(Eq)
+pub enum Aim {
+    New, Beats, Tempo, Curve { strip: u64 }, Out { strip: u64 }, Strip { strip: u64 }, Clip { id: str }
+    /// A choice of an effect, what drives it, its starting points and the name of one of ours.
+    Choice { id: u64, param: u64 }, Drivers { id: u64 }, Presets { id: u64 }, Preset { id: u64 }
+}
+
+@derive(Eq)
+pub enum Msg {
+    Tick, Rec, Play, Start, Undo, Redo, Phone, Revoke, Preview, Apply, CloseCheck, Fit
+    /// Closes whatever is open on top, or lets a held region go back.
+    Shut
+    /// `docks`: there is room for the inspector beside the tracks.
+    Inspect { docks: bool }
+    Mixer { single: bool }
+    Tab { mixer: bool }
+    Pick { strip: u64 }
+    Step { down: bool }
+    Add { kind: str }
+    Input { strip: u64, input: u64 }
+    NewSend { strip: u64, bus: u64 }
+    Route { strip: u64, to: u64 }
+    /// Seconds at the left edge and points per second.
+    See { left: f32, per: f32 }
+    Approve { yes: bool }
+    Bank { first: u64 }
+    Invite { role: str, cue: str }
+    Kick { id: str }
+    Flip { key: Key, strip: u64 }
+    Fader { strip: u64, db: f32 }
+    Pan { strip: u64, pan: f32 }
+    Send { strip: u64, send: u64, db: f32 }
+    /// Where a control was when the hand took it.
+    Hold { t: f32 }
+    Drop
+    Locate { at: f32, left: f32 }
+    Why { strip: u64 }
+    Menu { aim: Aim, x: f32, y: f32 }
+    Rename { aim: Aim }
+    Typed { text: str }
+    Named
+    Clear { strip: u64 }
+    Take { mode: Mode, id: str, x: f32, per: f32, left: f32, more: bool }
+    Haul { x: f32, lanes: i64 }
+    Let, Cut, Erase, Twice, Keep, Paste, Snap, Click
+    /// From the keyboard: see `keys.blood`. `Snip` keeps the regions and takes them away.
+    Help, Saved, Finish, Around, Here, Snip
+    Bars { by: i64 }
+    Look { w: f32 }
+    Tall { by: f32 }
+    All { on: bool }
+    Near { next: bool }
+    Nudge { by: i64, bar: bool }
+    Lane { by: i64 }
+    Quiet { solo: bool }
+    Louder { strip: u64, by: f32 }
+    /// How takes are recorded: cycle, punch and count. `Rule` draws the first two on the ruler, from
+    /// `a` to `b` seconds; phase 0 while moving, 1 at the end, 2 when it is called off.
+    Loop, Punch, Count
+    Rule { band: u64, a: f64, b: f64, per: f32, phase: u64 }
+    /// The takes of a track, a hand over one of them, all of one, and one that is not wanted.
+    Open { strip: u64 }
+    Swipe { take: str, a: f64, b: f64, done: bool, per: f32 }
+    Pick1 { take: str }
+    DropTake { take: str }
+    Stereo { strip: u64 }
+    /// Curves: show them, choose which one, how a hand writes them, and a dot. `phase` is 0 when the
+    /// hand goes down, 1 while it moves, 2 at the end and 3 when it is called off.
+    Curves
+    Curve { strip: u64, key: str }
+    RideMode { strip: u64 }
+    WipeCurve { strip: u64 }
+    Dot { strip: u64, phase: u64, at: f64, t: f32, per: f32, free: bool, twice: bool }
+    AddStereo
+    Point { shape: u64 }
+    Tempo { bpm: f64 }
+    Beats { n: u64 }
+    AddFx { strip: u64 }
+    /// Effects are told apart by their number, which is unique in the session.
+    Turn { strip: u64, id: u64, param: u64, t: f32 }
+    SetFx { id: u64, param: str, value: f64 }
+    FxOn { id: u64, on: bool }
+    FxOff { id: u64 }
+    FxMove { id: u64, down: bool }
+    NewFx { strip: u64, kind: str }
+    /// The own window of a plugin, or the plugin again after it stopped.
+    PlugWindow { id: u64 }
+    PlugAgain { id: u64 }
+    /// In the list of effects: ours, or the plugins of this computer.
+    Others { on: bool }
+    Chain { strip: u64, n: u64 }
+    Browse { strip: u64 }
+    OpenFx { id: u64 }
+    Band { n: u64 }
+    /// The hand on the picture of an effect, in parts of its width and height.
+    Touch { id: u64, x: f32, y: f32, w: f32, h: f32, clicks: u64, right: bool }
+    Slide { id: u64, x: f32, y: f32, dynamic: bool }
+    /// The hand on the machine of Carrete, in parts of its picture.
+    DeckOver { n: Option<u64> }
+    DeckDown { id: u64, x: f32, y: f32, w: f32, h: f32, twice: bool }
+    DeckMove { strip: u64, id: u64, x: f32, y: f32, fine: bool, h: f32 }
+    DeckWheel { strip: u64, id: u64, n: u64, by: f32 }
+    DeckUp
+    Release, Freeze
+    Widen { id: u64, by: f32 }
+    Swap { id: u64 }
+    Learn { id: u64, on: bool }
+    Reference { id: u64 }
+    Driver { id: u64, strip: str }
+    Load { id: u64, code: str }
+    /// Mastering and files.
+    Mastering, Import, LoudReset
+    /// Starts an export, or chooses how: format, every track apart, only the cycle.
+    Export
+    Format { n: u64 }
+    Apart { on: bool }
+    Part { on: bool }
+    Goal { goal: f64, tone: u64 }
+    Master
+    Shift { strip: u64, down: bool }
+    Tint { strip: u64, n: u64 }
+    Guard { strip: u64 }
+    Remove { strip: u64 }
+    Gain { db: f32 }
+}
+
+/// A paired device as the window shows it.
+pub struct Caller { id: str, line: str, hears: str, online: bool }
+
+pub struct Desk {
+    s: bdaw.Session
+    tr: bdaw.Transport = bdaw.Transport {}
+    waves: Vec<Wave> = []
+    /// Outlines of the take being recorded, by strip.
+    live: Vec<Wave> = []
+    notes: Vec<str> = []
+    can_undo: bool = false
+    can_redo: bool = false
+    guests: Vec<Caller> = []
+    role: str = "ingeniero"
+    cue: str = ""
+    code: str = ""
+    levels: Vec<f32>
+    st: Vec<u64>
+    check: Option<bdaw.Diagnosis> = .None
+    plan: Option<bdaw.Reply> = .None
+    said: str = ""
+    said_at: u64 = 0
+    offer: Vec<str> = []
+    /// First channel in view when they do not all fit.
+    bank: u64 = 0
+    offer_note: str = ""
+    phone: bool = false
+    url: str
+    drag: u64 = 1
+    asked: u64 = 0
+    /// The chosen channel.
+    pick: str = ""
+    /// The chosen regions, and the ones kept to paste.
+    sel: Vec<str> = []
+    kept: Vec<bdaw.Clip> = []
+    grab: Option<Grab> = .None
+    /// 1 over a region, 2 over an edge of one.
+    shape: u64 = 0
+    hold: f32 = 0.0
+    /// The track whose takes show, the cycle (1) or punch (2) a hand is drawing, and what it slides over.
+    open: str = ""
+    rule: Option<(u64, bdaw.Stretch)> = .None
+    swipe: Option<(str, f64, f64)> = .None
+    /// Curves show under the tracks, which one of each channel, the one in the hand and those being written.
+    curves: bool = false
+    shown: Vec<(str, str)> = []
+    pull: Option<Pull> = .None
+    rides: Vec<(str, str, Vec<bdaw.Dot>)> = []
+    /// Channels as the hand left them, while curves move them.
+    plain: bdaw.Mix
+    snap: bool = true
+    menu: Option<(Aim, f32, f32)> = .None
+    naming: Option<(Aim, str)> = .None
+    inspect: bool = true
+    /// In a small window, the inspector over everything else.
+    panel: bool = false
+    mixer: bool = true
+    /// In a small window, the mixer instead of the tracks.
+    tab: bool = false
+    /// Points per second. Zero shows the whole session.
+    per: f32 = 0.0
+    left: f32 = 0.0
+    follow: bool = true
+    /// The keys on show, how tall the tracks are, and the chosen regions fill the view.
+    help: bool = false
+    tall: f32 = 1.0
+    looked: bool = false
+    /// Highest recent level of each slot, falling slowly.
+    holds: Vec<f32>
+    /// The open effect, or the channel that is choosing one.
+    lens: Lens = Lens {}
+    deck: Deck = Deck {}
+    browse: str = ""
+    mastering: bool = false
+    loud: bdaw.LoudReport = bdaw.LoudReport {}
+    doing: str = ""
+    done: f64 = 0.0
+    goal: f64 = -14.0
+    /// Which of `FORMATS` to export, every track apart, only the cycle.
+    format: u64 = 1
+    apart: bool = false
+    part: bool = false
+    tone: u64 = 0
+    /// Starting points saved by the person: name and text.
+    own: Vec<(str, str)> = []
+    /// Plugins of this computer, and how the ones in use are: number, state, words and samples late.
+    catalog: Vec<Plug> = []
+    others: bool = false
+    plugs: Vec<(u64, u64, str, u64)> = []
+}
+
+/// Something is asking for the panel on the right.
+pub fn Desk.sides(d: Desk) -> bool { d.phone || d.mastering || d.check.is_some() || d.offer.len() > 0 }
+pub fn Desk.menu_kind(d: Desk) -> Aim { if d.menu is .Some(m) { m.0.clone() } else { .Beats } }
+
+/// How the window shares its space. Everything that depends on the size is decided here.
+pub struct Frame {
+    /// Too small for two views: tracks or mixer, one at a time.
+    single: bool
+    /// One hand wide: two short bars on top and every panel takes the whole width.
+    thin: bool
+    top: f32
+    side: f32
+    inspect: f32
+    /// The inspector fits beside the tracks.
+    docks: bool
+    work: f32
+    mixer: f32
+    head: f32
+    foot: f32
+}
+
+pub fn frame_of(d: Desk, w: f32, h: f32) -> Frame {
+    let thin = w < 760.0
+    let single = thin || h < 540.0
+    let top: f32 = if thin { 104.0 } else { 56.0 }
+    let foot: f32 = if single && d.said == "" { 0.0 } else { 25.0 }
+    let open = d.sides()
+    let docks = !single && w - (if open { 300.0 } else { 0.0 }) >= 900.0
+    let side: f32 = if !open && (docks || !d.panel) { 0.0 } else if thin { w } else { 300.0 }
+    let inspect: f32 = if docks && d.inspect { 264.0 } else { 0.0 }
+    let work = std.f32.max(0.0, w - side - inspect)
+    let mixer = if single { if d.tab { h - top - foot } else { 0.0 } } else if d.mixer { std.f32.min(430.0, std.f32.max(290.0, h * 0.45)) } else { 0.0 }
+    Frame { single, thin, top, side, inspect, docks, work, mixer, foot, head: if work < 640.0 { 156.0 } else { 262.0 } }
+}
+
+/// The colour of strip `i` everywhere in the window.
+priv fn tint_of(m: bdaw.Mix, i: u64) -> u32 {
+    if m.strips[i].tint > 0 { return TINTS[(m.strips[i].tint - 1) % TINTS.len()] }
+    let n: u64 = 0
+    for k in 0..i { if m.strips[k].kind == "track" { n += 1 } }
+    match m.strips[i].kind { "track" => TINTS[n % TINTS.len()], "bus" => BUS, "cue" => CUE, _ => CAP }
+}
+
+/// The buses and the master, where a channel may go.
+pub fn Desk.outs(d: Desk, strip: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..d.s.mix.strips.len() { if k != strip && (d.s.mix.strips[k].kind == "bus" || d.s.mix.strips[k].kind == "master") { out.push(k) } }
+    out
+}
+
+pub fn Desk.chosen(d: Desk) -> u64 { d.s.mix.find(d.pick) ?? 0 }
+
+pub fn draw_desk(d: Desk, mut v: ui.View<Msg>) {
+    let f = frame_of(d, v.vp().w, v.vp().h)
+    let room = std.f32.max(60.0, f.work - f.head)
+    let keys = shorts(d, f, span_of(d, room), room)
+    v.stack("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BG)), color: .Some(rgb(INK)) }) }) { mut v =>
+        let at = d.chosen()
+        if d.naming.is_none() { bind_keys(d, keys, mut v) } else { v.key(.Escape, ui.Mods {}, .Shut) }
+        draw_top(d, f, mut v)
+        v.row("work", ui.Box { h: .Fill }) { mut v =>
+            if f.inspect > 0.0 { draw_inspector(d, at, f.inspect, mut v) }
+            if f.work > 0.0 {
+                v.col("main", ui.Box { w: .Fixed { pt: f.work }, h: .Fill }) { mut v =>
+                    if !(f.single && d.tab) { draw_time(d, f, v.vp().h - f.top - f.mixer - f.foot, mut v) }
+                    if f.mixer > 0.0 { draw_mixer(d, f, mut v) }
+                }
+            }
+            if f.side > 0.0 {
+                if d.sides() { draw_side(d, f.side, mut v) } else { draw_inspector(d, at, f.side, mut v) }
+            }
+        }
+        if f.foot > 0.0 { draw_foot(d, f, mut v) }
+    }
+    if d.where_fx(d.lens.id) is .Some(p) { draw_plugin(d, keys, p.0, p.1, mut v) }
+    else if d.browse != "" { if d.s.mix.find(d.browse) is .Some(i) { draw_browser(d, keys, i, mut v) } }
+    if d.help { draw_help(d, keys, mut v) }
+    if d.menu is .Some(m) { draw_menu(d, m.0, m.1, m.2, mut v) }
+    if d.naming is .Some(n) { draw_naming(d, n.0, n.1, mut v) }
+    }
+}
+
+/// The words of the control under the pointer, as declared when it was drawn.
+priv fn hint_of(mut v: ui.View<Msg>) -> str {
+    let id = v.hovered()
+    if id.is_none() { return "" }
+    for m in v.decl.marks {
+        if m.extra != ui.engine.MARK_LABEL || v.decl.id[m.node.to_u64()] != id { continue }
+        let from = m.value_at.to_u64()
+        return std.text.from_utf8_slice(v.decl.bytes[from..from + m.value_len.to_u64()]) ?? ""
+    }
+    ""
+}
+
+/// One line that explains what is under the pointer, says what went wrong and how the engine is.
+priv fn draw_foot(d: Desk, f: Frame, mut v: ui.View<Msg>) {
+    let hint = hint_of(mut v)
+    let real = d.st[ST_KIND] == 1
+    let hurt = d.st[ST_OVERLOADS] + d.st[ST_GAPS] + d.st[ST_CAPTURE_LOST]
+    let load = d.st[ST_P99]
+    v.row("foot", ui.Box { h: .Fixed { pt: f.foot }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0), style: panel(mut v, 0x121315) }) { mut v =>
+        let _ = v.paint_rect(block(0.0, 0.0, v.vp().w, 1.0, rgb(LINE), 0.0))
+        let (text, ink): (str, u32) = if d.said != "" { (d.said.clone(), AMBER) } else if hint != "" { (hint, 0xC6C8CB) } else { ("Espacio reproduce, R graba, T divide en el cursor. Con ? ves todos los atajos", 0x7A7E83) }
+        v.text_box("hint", text, .Fill, .Fixed { pt: 15.0 }, words(mut v, 11.0, ink, ui.FACE_REGULAR))
+        if !f.thin {
+            if real && hurt > 0 { v.text("hurt", "$hurt cortes de audio", words(mut v, 11.0, RED, ui.FACE_SEMIBOLD)) }
+            v.text("src", if real { "Audio real" } else { "Entrada simulada" }, words(mut v, 11.0, if real { GREEN } else { AMBER }, ui.FACE_SEMIBOLD))
+            v.text("engine", "${d.st[ST_RATE] / 1000} kHz   bloque ${d.st[ST_BLOCK]}   motor ${load / 10}.${load % 10} %", words(mut v, 11.0, DIM, ui.FACE_REGULAR))
+        }
+    }
+}
+
+priv fn transport(d: Desk, mut v: ui.View<Msg>) {
+    tap(mut v, "start", .Start, "Volver al inicio (Enter)", false, GREEN, INK, 36.0, 36.0, .Start)
+    if v.vp().w >= 980.0 {
+        tap(mut v, "back", .Rewind, "Un compás atrás (coma)", false, GREEN, INK, 36.0, 36.0, .Bars { by: -1 })
+        tap(mut v, "ahead", .Forward, "Un compás adelante (punto)", false, GREEN, INK, 36.0, 36.0, .Bars { by: 1 })
+    }
+    tap(mut v, "play", if d.tr.play { .Stop } else { .Play }, if d.tr.play { "Detener (Espacio)" } else { "Reproducir (Espacio)" }, d.tr.play, GREEN, 0xF6F7F8, 48.0, 36.0, .Play)
+    tap(mut v, "rec", .Rec, if d.tr.rec > 0 { "Terminar la toma (R)" } else { "Grabar en las pistas con R encendida (R)" }, d.tr.rec > 0, RED, RED, 48.0, 36.0, .Rec)
+}
+
+/// How the next take is recorded.
+priv fn cue_knobs(d: Desk, h: f32, mut v: ui.View<Msg>) {
+    let c = d.s.cues
+    tap(mut v, "loop", .Loop, "Ciclo: repite un tramo y guarda cada vuelta como una toma (C). Dibújalo arriba de la regla", c.cycle.on, CAP, INK, 36.0, h, .Loop)
+    tap(mut v, "punch", .Punch, "Punch: solo reemplaza un tramo y entra dos compases antes (P)", c.punch.on, PUNCH, INK, 36.0, h, .Punch)
+    knob(mut v, "count", if c.count == 0 { "1 2" } else if c.count == 1 { "1 2 3 4" } else { "2 × 4" }, if c.count == 0 { "Sin cuenta antes de grabar (Mayús K)" } else { "Cuenta de ${c.count} ${if c.count == 1 { "compás" } else { "compases" }} antes de grabar (Mayús K)" }, c.count > 0, CAP, 56.0, h - 6.0, .Count)
+}
+
+/// The display: where the music is, then the clock, the tempo and the bar.
+priv fn draw_lcd(d: Desk, w: f32, mut v: ui.View<Msg>) {
+    let ink = if d.tr.rec > 0 { RED } else { INK }
+    let beats = d.st[ST_POS].to_f64() / d.s.rate.to_f64() * d.s.mix.bpm / 60.0 + 0.00001
+    let whole = std.f64.floor(beats).to_u64()
+    let left = count_left(d)
+    let place = if left > 0 { "-$left" } else { "${whole / d.s.mix.beats + 1}.${whole % d.s.mix.beats + 1}" }
+    let clock = clock_words(d.st[ST_POS], d.s.rate)
+    v.row("lcd", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 44.0 }, gap: 0.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(if d.tr.rec > 0 { 0x271214 } else { WELL })), radius: 9.0 }) }) { mut v =>
+        if w <= 200.0 {
+            v.col("small", ui.Box { gap: 1.0 }) { mut v =>
+                v.text_box("clock", clock, .Fixed { pt: 120.0 }, .Hug, words(mut v, 16.0, ink, ui.FACE_TABULAR_MONO))
+                v.text("bar", if left > 0 { "Entras en $left" } else if d.tr.rec > 0 { "Grabando toma ${d.tr.rec}" } else { "Compás $place" }, words(mut v, 10.0, if d.tr.rec > 0 { RED } else { DIM }, ui.FACE_SEMIBOLD))
+            }
+            return
+        }
+        cell(mut v, "bar", 92.0, place, 22.0, ink, if left > 0 { "Cuenta" } else { "Compás" })
+        cell(mut v, "clock", 116.0, clock, 16.0, ink, if d.tr.rec > 0 { "Grabando toma ${d.tr.rec}" } else { "Tiempo" })
+        v.stack("tempo", ui.Box { w: .Fixed { pt: 66.0 }, h: .Fill }) { mut v =>
+            face_of(mut v, num_words(d.s.mix.bpm), 16.0, INK, "Tempo", 66.0)
+            v.on_drag { ev =>
+                match ev.kind {
+                    .Start => Option.Some(Msg.Hold { t: d.s.mix.bpm.to_f32() })
+                    .Move => .Some(.Tempo { bpm: d.hold.to_f64() - std.f64.round(ev.dy.to_f64() / 3.0) })
+                    .End => .Some(.Drop)
+                    .Cancel => .None
+                }
+            }
+            v.describe_label("Tempo: ${num_words(d.s.mix.bpm)} golpes por minuto. Arrastra hacia arriba o abajo, o dos clics para escribirlo")
+        }
+        v.on_input_masked(ui.InputMask.of(.Down), { move ev => if ev.kind is .Down { button, clicks } { if button is .Left && clicks == 2 { return ui.Reply<Msg>.Send(.Rename { aim: .Tempo }) } }; ui.Reply<Msg>.Pass })
+        v.stack("beats", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fill }) { mut v =>
+            face_of(mut v, "${d.s.mix.beats}/4", 16.0, INK, "Medida", 44.0)
+            v.on_click(.Menu { aim: .Beats, x: v.vp().w / 2.0 + 60.0, y: 52.0 })
+            v.describe_label("Tiempos por compás")
+        }
+    }
+}
+
+priv fn face_of(mut v: ui.View<Msg>, big: str, size: f32, ink: u32, small: str, w: f32) {
+    let _ = v.paint_text(big, ui.PaintText { at: ui.Rect { x: 0.0, y: 15.0 - size * 0.55, w, h: size + 6.0 }, color: rgb(ink), font: face_mid(size, ui.FACE_TABULAR_MONO) })
+    let _ = v.paint_text(small, ui.PaintText { at: ui.Rect { x: 0.0, y: 28.0, w, h: 12.0 }, color: rgb(0x7A7E83), font: face_mid(9.0, ui.FACE_REGULAR) })
+}
+priv fn cell(mut v: ui.View<Msg>, key: str, w: f32, big: str, size: f32, ink: u32, small: str) {
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
+        face_of(mut v, big, size, ink, small, w)
+    }
+}
+
+priv fn phone_knob(d: Desk, mut v: ui.View<Msg>) {
+    if d.guests.len() > 0 { v.text("n", "${d.guests.len()}", words(mut v, 12.0, GREEN, ui.FACE_SEMIBOLD)) }
+    tap(mut v, "phone", .Phone, "Controlar desde un celular", d.phone, CAP, INK, 36.0, 36.0, .Phone)
+}
+priv fn undo_knobs(d: Desk, mut v: ui.View<Msg>) {
+    if d.can_undo { tap(mut v, "undo", .Undo, "Deshacer (Cmd Z)", false, GREEN, INK, 36.0, 36.0, .Undo) } else { idle(mut v, "undo", .Undo, "No hay nada que deshacer", 36.0, 36.0) }
+    if d.can_redo { tap(mut v, "redo", .Redo, "Rehacer (Cmd Mayús Z)", false, GREEN, INK, 36.0, 36.0, .Redo) } else { idle(mut v, "redo", .Redo, "No hay nada que rehacer", 36.0, 36.0) }
+}
+
+priv fn draw_top(d: Desk, f: Frame, mut v: ui.View<Msg>) {
+    let bar = panel(mut v, 0x1B1C1F)
+    if f.thin {
+        v.row("top", ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0), style: bar }) { mut v =>
+            transport(d, mut v)
+            v.space()
+            draw_lcd(d, 146.0, mut v)
+        }
+        v.row("tabs", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 5.0, pad: ui.Insets.xy(10.0, 0.0), style: panel(mut v, 0x1B1C1F) }) { mut v =>
+            seg(mut v, "t", "Pistas", "Ver las pistas", !d.tab && !d.panel, 0.0, 34.0, .Tab { mixer: false })
+            seg(mut v, "m", "Mezcla", "Ver la mezcla", d.tab && !d.panel, 0.0, 34.0, .Tab { mixer: true })
+            tap(mut v, "loop", .Loop, "Ciclo: repite un tramo y guarda cada vuelta como una toma", d.s.cues.cycle.on, CAP, INK, 36.0, 34.0, .Loop)
+            tap(mut v, "inspect", .Inspect, "Ver los ajustes del canal elegido", d.panel, CAP, INK, 36.0, 34.0, .Inspect { docks: false })
+            if d.can_undo { tap(mut v, "undo", .Undo, "Deshacer", false, GREEN, INK, 36.0, 34.0, .Undo) } else { idle(mut v, "undo", .Undo, "No hay nada que deshacer", 36.0, 34.0) }
+            tap(mut v, "master", .Target, "Masterizar, exportar e importar", d.mastering, CAP, INK, 36.0, 34.0, .Mastering)
+            tap(mut v, "phone", .Phone, "Controlar desde un celular", d.phone, CAP, INK, 36.0, 34.0, .Phone)
+        }
+        return
+    }
+    let lcd: f32 = if v.vp().w >= 900.0 { 344.0 } else { 146.0 }
+    v.row("top", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0), style: bar }) { mut v =>
+        let _ = v.paint_rect(block(0.0, 55.0, v.vp().w, 1.0, rgb(BG), 0.0))
+        v.row("left", ui.Box { align: .Center, gap: 3.0 }) { mut v =>
+            tap(mut v, "inspect", .Inspect, "Mostrar u ocultar los ajustes del canal (I)", f.inspect > 0.0 || (d.panel && !f.docks), CAP, INK, 36.0, 36.0, .Inspect { docks: f.docks })
+            tap(mut v, "mixer", .Mixer, "Mostrar u ocultar el mezclador (X)", f.mixer > 0.0, CAP, INK, 36.0, 36.0, .Mixer { single: f.single })
+            v.spacer("gap", .Fixed { pt: 14.0 }, .Hug)
+            transport(d, mut v)
+            if v.vp().w >= 1240.0 && d.s.name.len() > 1 { v.spacer("gap2", .Fixed { pt: 16.0 }, .Hug); v.text_box("name", d.s.name, .Fixed { pt: 200.0 }, .Fixed { pt: 17.0 }, words(mut v, 13.0, DIM, ui.FACE_MEDIUM)) }
+        }
+        draw_lcd(d, lcd, mut v)
+        v.row("right", ui.Box { align: .Center, gap: 3.0, justify: .End }) { mut v =>
+            if v.vp().w >= 1120.0 { cue_knobs(d, 36.0, mut v) }
+            if v.vp().w >= 820.0 { tap(mut v, "curves", .Curve, "Automatización: curvas que mueven los controles solos (A)", d.curves, CAP, INK, 36.0, 36.0, .Curves) }
+            tap(mut v, "click", .Metronome, "Metrónomo (K). Se oye al reproducir y al grabar, y nunca queda grabado", d.s.mix.click, CAP, INK, 36.0, 36.0, .Click)
+            v.space()
+            undo_knobs(d, mut v)
+            tap(mut v, "master", .Target, "Masterizar, exportar la mezcla e importar audio (Cmd B)", d.mastering, CAP, INK, 36.0, 36.0, .Mastering)
+            phone_knob(d, mut v)
+            if v.vp().w >= 980.0 { tap(mut v, "help", .Help, "Atajos de teclado (?)", d.help, CAP, INK, 36.0, 36.0, .Help) }
+        }
+    }
+}
+
+priv fn item(mut v: ui.View<Msg>, ix: u64, i: Icon, label: str, keys: str, ink: u32, move msg: Msg) {
+    v.row_ix(ix, ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x393C41)) }) }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        icon(mut v, "i", i, 17.0, 18.0, 28.0, rgb(ink))
+        v.text_box("t", label, .Fill, .Fixed { pt: 16.0 }, words(mut v, 12.5, ink, ui.FACE_REGULAR))
+        if keys != "" { v.text("k", keys, words(mut v, 11.0, DIM, ui.FACE_REGULAR)) }
+    }
+}
+
+/// What can be done with the thing under the pointer. Every entry is also in the inspector or on a key.
+priv fn draw_menu(d: Desk, aim: Aim, x: f32, y: f32, mut v: ui.View<Msg>) {
+    let (w, h): (f32, f32) = match aim { .New => (230.0, 126.0), .Beats | .Tempo => (130.0, 182.0), .Out { strip } => (210.0, 12.0 + 28.0 * d.outs(strip).len().to_f32()), .Strip { strip } => (226.0, 318.0), .Clip { id } => (232.0, 182.0)
+        .Choice { id, param } => (200.0, 12.0 + 28.0 * d.choices(id, param).len().to_f32())
+        .Drivers { id } => (230.0, 12.0 + 28.0 * d.s.mix.strips.len().to_f32())
+        .Presets { id } => (270.0, 40.0 + 28.0 * d.presets_of(id).len().to_f32())
+        .Preset { id } => (100.0, 40.0)
+        .Curve { strip } => (270.0, 12.0 + 28.0 * std.num.min(14, d.curve_choices(strip).len()).to_f32())
+    }
+    h = std.f32.min(h, v.vp().h - 12.0)
+    let left = std.f32.max(6.0, std.f32.min(x, v.vp().w - w - 6.0))
+    let top = std.f32.max(6.0, std.f32.min(y, v.vp().h - h - 6.0))
+    v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.rect("back", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Shut)
+        v.decorative()
+        v.col("at", ui.Box { w: .Fixed { pt: left + w }, h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("list", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 0.0, pad: ui.Insets.all(6.0), style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x26282B)), radius: 10.0, border_w: 1.0, border: .Some(rgb(0x3D4045)), shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.55 }) }) { mut v =>
+                match aim {
+                    .New => {
+                        item(mut v, 0, .Wave, "Pista de audio", "Cmd Opción A", INK, .Add { kind: "track" })
+                        item(mut v, 3, .Wide, "Pista estéreo", "", INK, .AddStereo)
+                        item(mut v, 1, .Bus, "Bus para agrupar o efectos", "", INK, .Add { kind: "bus" })
+                        item(mut v, 2, .Ears, "Mezcla de audífonos", "", INK, .Add { kind: "cue" })
+                    }
+                    .Beats | .Tempo => for n in 2..8u64 { item(mut v, n, if d.s.mix.beats == n { .Check } else { .Metronome }, "$n/4", "", if d.s.mix.beats == n { GREEN } else { INK }, .Beats { n }) }
+                    .Strip { strip } => {
+                        let s = d.s.mix.strips[strip]
+                        item(mut v, 0, .Pencil, "Cambiar nombre", "", INK, .Rename { aim: .Strip { strip } })
+                        v.row("tints", ui.Box { h: .Fixed { pt: 60.0 }, pad: ui.Insets.xy(8.0, 5.0) }) { mut v =>
+                            for row in 0..2u64 { for k in 0..6u64 {
+                                let n = row * 6 + k
+                                let (cx, cy) = (8.0 + k.to_f32() * 33.0, 5.0 + row.to_f32() * 26.0)
+                                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: cx, y: cy, w: 26.0, h: 20.0 }, fill: rgb(TINTS[n]), radius: 6.0, border_w: if s.tint == n + 1 { 2.0 } else { 0.0 }, border_color: rgb(INK) })
+                            } }
+                            v.on_drag { ev => if ev.kind is .Start { let k = std.f32.floor((ev.x - ev.rect.x - 8.0) / 33.0); let r = std.f32.floor((ev.y - ev.rect.y - 5.0) / 26.0); if k >= 0.0 && k < 6.0 && r >= 0.0 && r < 2.0 { return .Some(Msg.Tint { strip, n: (r * 6.0 + k).to_u64() + 1 }) } }; Option<Msg>.None }
+                            v.describe_label("Color del canal")
+                        }
+                        item(mut v, 2, .Up, if s.kind == "track" { "Subir" } else { "Mover a la izquierda" }, "", INK, .Shift { strip, down: false })
+                        item(mut v, 3, .Down, if s.kind == "track" { "Bajar" } else { "Mover a la derecha" }, "", INK, .Shift { strip, down: true })
+                        item(mut v, 4, .Equal, "Efectos", "", INK, .AddFx { strip })
+                        if s.kind == "track" { item(mut v, 7, .Wide, if s.wide { "Hacerla mono" } else { "Hacerla estéreo" }, "", if s.wide { GREEN } else { INK }, .Stereo { strip }) }
+                        item(mut v, 5, .Lock, if s.locked { "Quitar protección" } else { "Proteger de cambios" }, "", if s.locked { GREEN } else { INK }, .Guard { strip })
+                        item(mut v, 8, .Curve, if d.curves { "Ocultar las curvas" } else { "Ver las curvas" }, "A", INK, .Curves)
+                        if s.kind != "master" { item(mut v, 6, .Trash, "Borrar canal", "", 0xFF7D82, .Remove { strip }) }
+                    }
+                    .Out { strip } => {
+                        let all = d.outs(strip)
+                        v.scroll("all", ui.Box { h: .Fixed { pt: h - 12.0 } }) { mut v => for k in all { let b = d.s.mix.strips[k]; item(mut v, k, if d.s.mix.strips[strip].out == b.id { .Check } else { icon_of(b) }, b.name, "", INK, .Route { strip, to: k }) } }
+                    }
+                    .Choice { id, param } => if d.where_fx(id) is .Some(q) {
+                        let f = d.s.mix.strips[q.0].fx[q.1]
+                        let key = bdaw.fx_params(f.kind)[param].key.clone()
+                        let names = d.choices(id, param)
+                        v.scroll("all", ui.Box { h: .Fixed { pt: h - 12.0 } }) { mut v => for n in 0..names.len() { let on = f.values[param].to_u64() == n; item(mut v, n, if on { .Check } else { .Minus }, names[n], "", if on { GREEN } else { INK }, .SetFx { id, param: key.clone(), value: n.to_f64() }) } }
+                    }
+                    .Drivers { id } => if d.where_fx(id) is .Some(q) {
+                        let own = d.s.mix.strips[q.0]
+                        let now = own.fx[q.1].side.clone()
+                        v.scroll("all", ui.Box { h: .Fixed { pt: h - 12.0 } }) { mut v =>
+                            item(mut v, 0, if now == "" { .Check } else { .Minus }, "Él mismo", "", if now == "" { GREEN } else { INK }, .Driver { id, strip: "" })
+                            for n in 0..d.s.mix.strips.len() {
+                                let o = d.s.mix.strips[n]
+                                if n != q.0 && o.kind != "master" { item(mut v, n + 1, if now == o.id { .Check } else { icon_of(o) }, o.name, "", if now == o.id { GREEN } else { INK }, .Driver { id, strip: o.id.clone() }) }
+                            }
+                        }
+                    }
+                    .Presets { id } => {
+                        let all = d.presets_of(id)
+                        v.scroll("all", ui.Box { h: .Fixed { pt: h - 12.0 } }) { mut v =>
+                            for n in 0..all.len() { item(mut v, n, if all[n].2 { .Star } else { .Fit }, all[n].0, "", INK, .Load { id, code: all[n].1.clone() }) }
+                            item(mut v, 999, .Plus, "Guardar este ajuste…", "", GREEN, .Rename { aim: .Preset { id } })
+                        }
+                    }
+                    .Preset { id } => {}
+                    .Curve { strip } => {
+                        let all = d.curve_choices(strip)
+                        let now = d.curve_of(strip)
+                        v.scroll("all", ui.Box { h: .Fixed { pt: h - 12.0 } }) { mut v =>
+                            for n in 0..all.len() {
+                                let has = d.s.mix.strips[strip].lane(all[n].key).is_some()
+                                item(mut v, n, if all[n].key == now { .Check } else if has { .Curve } else { .Minus }, all[n].label, if has { "con curva" } else { "" }, if all[n].key == now { GREEN } else { INK }, .Curve { strip, key: all[n].key.clone() })
+                            }
+                        }
+                    }
+                    .Clip { id } => {
+                        item(mut v, 0, .Cut, "Cortar en el cursor", "T", INK, .Cut)
+                        item(mut v, 1, .Copy, "Duplicar", "Cmd D", INK, .Twice)
+                        item(mut v, 2, .Copy, "Copiar", "Cmd C", INK, .Keep)
+                        item(mut v, 3, .Pencil, "Cambiar nombre", "", INK, .Rename { aim: .Clip { id: id.clone() } })
+                        item(mut v, 4, .Trash, "Quitar de la pista", "Supr", 0xFF7D82, .Erase)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn name_field() -> ui.Id { ui.key("all").child("naming").child("mid").child("card").child("f") }
+
+priv fn draw_naming(d: Desk, aim: Aim, text: str, mut v: ui.View<Msg>) {
+    v.stack("naming", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x000000).with_alpha(0.45)) }) }) { mut v =>
+        v.rect("back", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Shut)
+        v.decorative()
+        v.col("mid", ui.Box { w: .Fixed { pt: v.vp().w }, h: .Hug, align: .Center, pad: ui.Insets { left: 0.0, top: v.vp().h * 0.3, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: 320.0 }, h: .Hug, gap: 12.0, pad: ui.Insets.all(16.0), style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x26282B)), radius: 12.0, border_w: 1.0, border: .Some(rgb(0x3D4045)), shadow_blur: 36.0, shadow_dy: 14.0, shadow_alpha: 0.6 }) }) { mut v =>
+                v.text("t", match aim { .Strip { strip } => "Nombre del canal", .Clip { id } => "Nombre de la región", .Preset { id } => "Nombre del ajuste", _ => "Tempo, en golpes por minuto" }, words(mut v, 13.0, INK, ui.FACE_SEMIBOLD))
+                v.field("f", "Nombre", text, ui.FieldSpec { w: .Fixed { pt: 288.0 }, h: .Fixed { pt: 34.0 }, style: field_style(mut v) }, { move s => Msg.Typed { text: s } })
+                v.on_key(.Enter, ui.Mods {}, .Named)
+                v.on_key(.Escape, ui.Mods {}, .Shut)
+                v.row("b", ui.Box { w: .Fixed { pt: 288.0 }, gap: 8.0 }) { mut v =>
+                    v.space()
+                    knob(mut v, "no", "Cancelar", "Cancelar", false, GREEN, 86.0, 30.0, .Shut)
+                    knob(mut v, "yes", "Guardar", "Guardar", true, GREEN, 86.0, 30.0, .Named)
+                }
+            }
+        }
+    }
+}
+
+priv fn field_style<M>(mut v: ui.View<M>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(rgb(WELL)), radius: 7.0, border_w: 1.0, border: .Some(rgb(EDGE)), pressed_border: .Some(rgb(GREEN)), color: .Some(rgb(INK)), caret_ink: .Some(rgb(GREEN)), font: face(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 7.0) })
+}
+
+/// Dark on light with the wide border that cameras need, whatever the window's colours are.
+priv fn draw_qr(text: str, mut v: ui.View<Msg>) {
+    let .Some(q) = bdaw.qr(text, 8) else { return }
+    let unit: f32 = 5.0
+    let side = (q.size + 8).to_f32() * unit
+    v.stack("qr", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+        let _ = v.paint_rect(block(0.0, 0.0, side, side, rgb(0xFFFFFF), 0.0))
+        for y in 0..q.size {
+            let x: u64 = 0
+            while x < q.size {
+                let e = x
+                while e < q.size && q.dark[y * q.size + e] { e += 1 }
+                if e > x { let _ = v.paint_rect(block((x + 4).to_f32() * unit, (y + 4).to_f32() * unit, (e - x).to_f32() * unit, unit, rgb(0x000000), 0.0)) }
+                x = e + 1
+            }
+        }
+        v.describe_label("Código QR para vincular un celular")
+    }
+}
+
+priv fn name_in(m: bdaw.Mix, id: str) -> str { if m.find(id) is .Some(i) { m.strips[i].name.clone() } else { id.clone() } }
+
+priv fn draw_side(d: Desk, w: f32, mut v: ui.View<Msg>) {
+    v.scroll("side", ui.Box { w: .Fixed { pt: w }, h: .Fill, gap: 14.0, pad: ui.Insets.all(16.0), style: panel(mut v, DECK) }) { mut v =>
+        let head = words(mut v, 14.0, INK, ui.FACE_SEMIBOLD)
+        let body = words(mut v, 12.0, DIM, ui.FACE_REGULAR)
+        if d.offer.len() > 0 {
+            v.text("ask", "El asistente propone", head)
+            if d.offer_note != "" { v.text("asknote", d.offer_note, body) }
+            v.col("offer", ui.Box { gap: 5.0 }) { mut v =>
+                for k in 0..d.offer.len() { v.col_ix(k, ui.Box {}) { mut v => v.text("t", d.offer[k], words(mut v, 12.0, INK, ui.FACE_REGULAR)) } }
+            }
+            v.row("yesno", ui.Box { gap: 6.0 }) { mut v =>
+                knob(mut v, "yes", "Aplicar", "Aplicar la propuesta del asistente", true, GREEN, 84.0, 30.0, .Approve { yes: true })
+                knob(mut v, "no", "Descartar", "Descartar la propuesta del asistente", false, GREEN, 92.0, 30.0, .Approve { yes: false })
+            }
+        }
+        if d.check is .Some(c) {
+            v.text("sum", c.summary, head)
+            v.col("steps", ui.Box { gap: 5.0 }) { mut v =>
+                for k in 0..c.steps.len() {
+                    let x = c.steps[k]
+                    let who = if d.s.mix.find(x.strip) is .Some(n) { d.s.mix.strips[n].name.clone() } else { x.strip.clone() }
+                    let lv = if x.level_db > -119.0 { " (${db_words(x.level_db)} dBFS)" } else { "" }
+                    v.col_ix(k, ui.Box {}) { mut v => v.text("t", "${k + 1}. ${if x.detail.starts_with(who) { "" } else { "$who: " }}${x.detail}$lv", words(mut v, 12.0, if x.ok { DIM } else { AMBER }, ui.FACE_REGULAR)) }
+                }
+            }
+            if d.plan is .Some(p) {
+                for k in 0..p.changes.len() {
+                    let x = p.changes[k]
+                    let who = if d.s.mix.find(x.target) is .Some(n) { d.s.mix.strips[n].name.clone() } else { x.target.clone() }
+                    v.col_ix(100 + k, ui.Box {}) { mut v => v.text("t", "Cambiaría $who, ${bdaw.change_words(x)}", words(mut v, 12.0, INK, ui.FACE_REGULAR)) }
+                }
+            }
+            v.row("do", ui.Box { gap: 6.0 }) { mut v =>
+                if d.plan.is_some() { knob(mut v, "apply", "Aplicar", "Aplicar el arreglo", true, GREEN, 84.0, 30.0, .Apply) }
+                else if c.fix.len() > 0 { knob(mut v, "see", "Ver arreglo", "Ver el arreglo antes de aplicarlo", false, GREEN, 100.0, 30.0, .Preview) }
+                knob(mut v, "shut", "Cerrar", "Cerrar", false, GREEN, 72.0, 30.0, .CloseCheck)
+            }
+        }
+        if d.mastering { draw_master(d, w - 32.0, mut v) }
+        if d.phone {
+            v.text("ph", "Conectar un celular", head)
+            v.row("roles", ui.Box { gap: 4.0 }) { mut v =>
+                let cue = ""
+                for c in d.s.mix.strips { if cue == "" && c.kind == "cue" { cue = c.id.clone() } }
+                knob(mut v, "eng", "Ingeniero", "Puede mezclar y grabar", d.role == "ingeniero", CAP, 66.0, 30.0, .Invite { role: "ingeniero", cue: "" })
+                knob(mut v, "ope", "Operador", "Puede grabar y reproducir", d.role == "operador", CAP, 64.0, 30.0, .Invite { role: "operador", cue: "" })
+                if cue != "" { knob(mut v, "mus", "Músico", "Solo su mezcla de audífonos", d.role == "musico", CAP, 58.0, 30.0, .Invite { role: "musico", cue }) }
+                knob(mut v, "oye", "Oyente", "Solo escucha la mezcla completa", d.role == "oyente", CAP, 58.0, 30.0, .Invite { role: "oyente", cue: "" })
+            }
+            if d.role == "musico" {
+                for k in 0..d.s.mix.strips.len() {
+                    let c = d.s.mix.strips[k]
+                    if c.kind == "cue" { v.row_ix(300 + k, ui.Box {}) { mut v => knob(mut v, "cue", c.name, "Usar ${c.name}", d.cue == c.id, CAP, 160.0, 30.0, .Invite { role: "musico", cue: c.id.clone() }) } }
+                }
+            }
+            let near = d.url.starts_with("http://127.")
+            if d.code == "" { v.text("none", "Elige un papel para pedir un código nuevo.", body) }
+            else {
+                if !near { draw_qr("${d.url}#${d.code}", mut v) }
+                v.text("url", d.url, words(mut v, 13.0, INK, ui.FACE_MONO))
+                v.text("code", d.code, words(mut v, 18.0, INK, ui.FACE_MONO))
+                v.text("ttl", "Sirve una vez y vence en 3 minutos.", body)
+            }
+            if near { v.text("near", "Esta dirección solo abre en esta computadora. Para un celular, abre OpenStudio con --lan y tu dirección de red.", body) }
+            for k in 0..d.guests.len() {
+                let g = d.guests[k]
+                v.row_ix(400 + k, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.col("who", ui.Box { w: .Fixed { pt: 176.0 }, gap: 2.0 }) { mut v =>
+                        v.text("l", g.line, words(mut v, 12.0, INK, ui.FACE_REGULAR))
+                        v.text("h", g.hears, words(mut v, 11.0, if g.online { GREEN } else { DIM }, ui.FACE_REGULAR))
+                    }
+                    knob(mut v, "kick", "Quitar", "Desconectar ${g.line}", false, GREEN, 72.0, 30.0, .Kick { id: g.id.clone() })
+                }
+            }
+            if d.guests.len() > 1 { knob(mut v, "rev", "Desconectar a todos", "Desconectar a todos", false, GREEN, 142.0, 30.0, .Revoke) }
+        }
+        let from = d.notes.len() - std.num.min(d.notes.len(), 4)
+        for k in from..d.notes.len() { v.col_ix(200 + k, ui.Box {}) { mut v => v.text("t", d.notes[k], body) } }
+    }
+}
+
+pub fn Desk.new(url: str) -> Desk {
+    Desk { s: bdaw.Session.starter("", ""), plain: bdaw.Session.starter("", "").mix, url: url.clone(), levels: Vec.filled(bdaw.meter_len(), 0.0), holds: Vec.filled(bdaw.meter_len(), 0.0), st: Vec.filled(ST_LEN, 0) }
+}
+
+/// What a copy that already has `have` lacks: the ends of the same outlines, or everything again.
+priv fn news(now: Vec<Wave>, have: Vec<(str, u64)>) -> Option<(bool, Vec<Wave>)> {
+    let same = now.len() == have.len()
+    let more = !same
+    for i in 0..now.len() {
+        if !same { break }
+        if now[i].file != have[i].0 || now[i].peaks.len() < have[i].1 { same = false; more = true } else if now[i].peaks.len() > have[i].1 { more = true }
+    }
+    if !more { return .None }
+    if !same { return .Some((true, now.clone())) }
+    .Some((false, [Wave { file: now[i].file.clone(), peaks: now[i].peaks[have[i].1..now[i].peaks.len()].to_vec() } for i in 0..now.len()]))
+}
+
+/// Takes a fresh copy of what the window shows.
+pub fn Desk.look(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>) needs { Audio } {
+    let seen = d.s.revision
+    let had = d.waves.len()
+    let have: Vec<(str, u64)> = [(w.file.clone(), w.peaks.len()) for w in d.live]
+    let fresh = std.sync.Shared.with_mutex(live, { c =>
+        (if c.studio.session.revision != seen || c.studio.session.id != d.s.id { Option.Some((c.studio.session.clone(), c.studio.sounding().mix)) } else { Option<(bdaw.Session, bdaw.Mix)>.None },
+         c.studio.transport.clone(), if c.waves.len() != had { Option.Some(c.waves.clone()) } else { Option<Vec<Wave>>.None },
+         c.notes.clone(), c.studio.undo.len() > 0, c.studio.redo.len() > 0, c.offer(), news(c.live, have), (c.loud.clone(), c.doing.clone(), c.done, c.own.clone()), c.studio.writing())
+    })
+    if fresh.0 is .Some(s) { d.s = s.0.clone(); d.plain = s.1.clone() }
+    d.rides = fresh.9.clone()
+    d.tr = fresh.1.clone()
+    if fresh.2 is .Some(w) { d.waves = w.clone() }
+    // The newest notice shows at the bottom for a while.
+    if fresh.3.len() > d.notes.len() { d.said = fresh.3[fresh.3.len() - 1].clone(); d.said_at = Audio.now() }
+    if d.said != "" && Audio.now() > d.said_at + 9_000_000_000 { d.said = "" }
+    d.notes = fresh.3.clone()
+    if fresh.7 is .Some(w) {
+        let (whole, xs) = w
+        if whole { d.live = xs.clone() } else { for i in 0..xs.len() { for p in xs[i].peaks { d.live[i].peaks.push(p) } } }
+    }
+    let m0 = d.s.mix.clips.clone()
+    d.sel.retain { id => m0.find_index({ c => c.id == id }).is_some() }
+    let lost = if d.grab is .Some(g) { m0.find_index({ c => c.id == g.clip }).is_none() } else { false }
+    if lost { d.grab = .None }
+    d.loud = fresh.8.0.clone()
+    d.doing = fresh.8.1.clone()
+    d.done = fresh.8.2
+    d.own = fresh.8.3.clone()
+    let had_plugs = d.catalog.len()
+    let more = std.sync.Shared.with_mutex(live, { c =>
+        let now: Vec<(u64, u64, str, u64)> = [(r.fx, r.status, r.words(), r.wait) for r in c.racks]
+        // Names and delays of plugins change without a new revision.
+        let names: Vec<(u64, str, u64)> = []
+        for s in c.studio.session.mix.strips { for f in s.fx { if f.kind == "au" { names.push((f.id, f.title.clone(), f.wait)) } } }
+        (now, names, if c.catalog.len() != had_plugs { Option.Some(c.catalog.clone()) } else { Option<Vec<Plug>>.None })
+    })
+    d.plugs = more.0.clone()
+    for x in more.1 { for i in 0..d.s.mix.strips.len() { for k in 0..d.s.mix.strips[i].fx.len() { if d.s.mix.strips[i].fx[k].id == x.0 { d.s.mix.strips[i].fx[k].title = x.1.clone(); d.s.mix.strips[i].fx[k].wait = x.2 } } } }
+    if more.2 is .Some(l) { d.catalog = l.clone() }
+    if d.lens.id != d.lens.watched {
+        d.lens.watched = d.lens.id
+        std.sync.Shared.with_mutex(live, { mut c => c.watch = d.lens.id; c.publish() })
+    }
+    if d.lens.id > 0 { d.measure() }
+    d.can_undo = fresh.4
+    d.can_redo = fresh.5
+    d.offer = fresh.6.0.clone()
+    d.offer_note = fresh.6.1.clone()
+    let now = Audio.now()
+    let m = d.s.mix.clone()
+    let (code, role, cue, guests) = std.sync.Shared.with_mutex(door, { x =>
+        let all: Vec<Caller> = []
+        for g in x.guests {
+            let of = if g.cue == "" { "" } else { ", ${name_in(m, g.cue)}" }
+            all.push(Caller {
+                id: g.id.clone(), line: "${g.name}: ${role_words(g.role)}$of", online: g.online > 0
+                hears: if g.online == 0 { "Sin conexión" } else if g.source == "" { "Conectado, no escucha" } else { "Escucha ${name_in(m, g.source)}" }
+            })
+        }
+        (x.shown(now), x.role.clone(), x.cue.clone(), all)
+    })
+    d.code = code
+    d.role = role
+    d.cue = cue
+    d.guests = guests
+    Audio.status(mut d.st)
+    // Faders and knobs follow their curves.
+    for i in 0..d.plain.strips.len() { if i < d.s.mix.strips.len() && d.plain.strips[i].lanes.len() > 0 { d.s.mix.strips[i] = d.plain.as_heard(i, d.st[ST_POS], d.s.rate) } }
+    let was = d.levels.clone()
+    Audio.meters(mut d.levels)
+    // Up at once, down at a speed the eye can follow.
+    for i in 0..d.s.mix.strips.len() {
+        let k = d.s.mix.strips[i].slot
+        d.levels[k * bdaw.METER_SLOT + 1] = std.f32.max(d.levels[k * bdaw.METER_SLOT + 1], was[k * bdaw.METER_SLOT + 1] * 0.88)
+        d.holds[k] = std.f32.max(d.levels[k * bdaw.METER_SLOT + 1], d.holds[k] * 0.985)
+    }
+}
+
+pub fn Desk.ask(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, move req: bdaw.Request) -> bdaw.Reply needs { Audio } {
+    d.asked += 1
+    req.request_id = "ventana-${d.asked}"
+    let r = std.sync.Shared.with_mutex(live, { mut c => c.handle(bdaw.Actor.owner("ventana"), req) })
+    d.said = if r.ok { "" } else { r.message.clone() }
+    d.said_at = Audio.now()
+    r
+}
+
+pub fn Desk.op(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, name: str, move a: bdaw.Args, gesture: str) needs { Audio } {
+    d.ops(live, [bdaw.Op { name: name.clone(), arguments: move a }], gesture)
+}
+
+/// Several operations that are one change and one undo.
+pub fn Desk.ops(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, move ops: Vec<bdaw.Op>, gesture: str) needs { Audio } {
+    let _ = d.ask(live, bdaw.Request { request_id: "", gesture: gesture.clone(), operations: move ops })
+}
+
+/// First and last sample of some regions.
+fn Desk.bounds(d: Desk, ids: Vec<str>) -> (u64, u64) {
+    let (a, b) = (std.u64.MAX, 0u64)
+    for c in d.s.mix.clips { if ids.contains(c.id) { a = std.num.min(a, c.start); b = std.num.max(b, c.end()) } }
+    (a, b)
+}
+
+/// Copies regions and leaves the copies chosen.
+priv fn Desk.copy_to(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, ids: Vec<str>, by: i64) needs { Audio } {
+    let had = d.s.mix.clips.len()
+    d.op(live, "clip_copy", bdaw.Args { clips: ids.clone(), delta: by }, "")
+    if d.said == "" { d.choose_new(live, had) }
+}
+priv fn Desk.choose_new(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, had: u64) {
+    d.s = std.sync.Shared.with_mutex(live, { c => c.studio.session.clone() })
+    let ids: Vec<str> = []
+    for k in std.num.min(had, d.s.mix.clips.len())..d.s.mix.clips.len() { ids.push(d.s.mix.clips[k].id.clone()) }
+    d.sel = ids
+}
+
+/// The held region after the mouse moved to `x`.
+pub fn Desk.hauled(d: Desk, g: Grab, x: f32, lanes: i64) -> Option<Grab> {
+    let .Some(k) = d.s.mix.clips.find_index({ c => c.id == g.clip }) else { return .None }
+    let c = d.s.mix.clips[k]
+    let raw = ((x - g.x) / g.per).to_f64()
+    let r = d.s.rate.to_f64()
+    let moving = g.mode == .Move || g.mode == .Copy
+    let secs = match g.mode {
+        .Move | .Copy | .Begin => { let a = c.start.to_f64() / r; snapped(d, g.per, a + raw) - a }
+        .End => { let a = c.end().to_f64() / r; snapped(d, g.per, a + raw) - a }
+        _ => raw
+    }
+    // The whole group stops when its first region reaches the start.
+    if moving { let (first, _) = d.bounds(d.sel); secs = std.f64.max(secs, -(first.to_f64() / r)) }
+    // A shaky click is not a move.
+    let moved = g.moved || std.f32.abs(x - g.x) >= 4.0 || (moving && lanes != 0)
+    .Some(Grab { mode: g.mode, clip: g.clip.clone(), x: g.x, per: g.per, secs: if moved && (std.f32.abs(x - g.x) >= 4.0) { secs } else { 0.0 }, lanes: if moving { lanes } else { 0 }, moved })
+}
+
+/// Sends what the mouse did to a region as one change.
+fn Desk.drop_region(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>) needs { Audio } {
+    let ops: Vec<bdaw.Op> = []
+    let copies = false
+    if d.grab is .Some(g) {
+        if g.moved { if d.s.mix.clips.find_index({ c => c.id == g.clip }) is .Some(k) {
+            let was = d.s.mix.clips[k].clone()
+            let now = d.held(was)
+            match g.mode {
+                .Move | .Copy => {
+                    copies = g.mode == .Copy
+                    let delta = now.start.to_i64() - was.start.to_i64()
+                    let strips: Vec<str> = []
+                    for c in d.s.mix.clips { if d.sel.contains(c.id) && !strips.contains(c.strip) { strips.push(c.strip.clone()) } }
+                    if delta != 0 || g.lanes != 0 { for s in strips {
+                        let ids: Vec<str> = []
+                        for c in d.s.mix.clips { if d.sel.contains(c.id) && c.strip == s { ids.push(c.id.clone()) } }
+                        let to = d.lane_from(s, g.lanes)
+                        ops.push(bdaw.Op { name: if copies { "clip_copy" } else { "clip_move" }, arguments: bdaw.Args { clips: ids, delta, track: if to == s { "" } else { to } } })
+                    } }
+                }
+                .Begin | .End => if now != was { ops.push(bdaw.Op { name: "clip_trim", arguments: bdaw.Args { clips: [was.id.clone()], pos: now.start, frames: now.frames } }) }
+                .FadeIn => ops.push(bdaw.Op { name: "clip_fade", arguments: bdaw.Args { clips: [was.id.clone()], fade_in: .Some(now.fade_in) } })
+                .FadeOut => ops.push(bdaw.Op { name: "clip_fade", arguments: bdaw.Args { clips: [was.id.clone()], fade_out: .Some(now.fade_out) } })
+            }
+        } }
+    }
+    d.grab = .None
+    if ops.len() == 0 { return }
+    let had = d.s.mix.clips.len()
+    d.ops(live, ops, "")
+    if copies && d.said == "" { d.choose_new(live, had) }
+}
+
+pub fn Desk.act(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, msg: Msg)
+    needs { Audio, std.sys.Random } {
+    let g = "arrastre-${d.drag}"
+    // Choosing anything in a menu closes it.
+    let had_menu = d.menu.is_some()
+    let keeps = msg is .Tick || msg is .Release || msg is .Slide { .. } || msg is .Point { .. } || msg is .Typed { .. } || msg is .Menu { .. }
+    if !keeps { d.menu = .None }
+    match msg {
+        .Tick => {}
+        .Rec => if d.tr.rec > 0 { d.op(live, "record_stop", bdaw.Args { take: d.tr.rec }, "") } else { d.op(live, "record_start", bdaw.Args {}, "") }
+        .Inspect { docks } => if docks { d.inspect = !d.inspect } else { d.panel = !d.panel; d.phone = false; d.mastering = false; d.check = .None }
+        // One thing at a time, from the top.
+        .Shut => if had_menu {} else if d.help { d.help = false } else if d.naming.is_some() { d.naming = .None } else if d.grab.is_some() { d.grab = .None } else if d.rule.is_some() { d.rule = .None } else if d.pull.is_some() { d.pull = .None } else if d.lens.id > 0 { d.open_fx(0) } else { d.browse = "" }
+        .Menu { aim, x, y } => {
+            if aim is .Strip { strip } { d.pick = d.s.mix.strips[strip].id.clone() }
+            if aim is .Clip { id } { if !d.sel.contains(id) { d.sel = [id.clone()] } }
+            d.menu = .Some((aim.clone(), x, y))
+        }
+        .AddFx { strip } => {
+            // Straight to the panel that explains each one.
+            d.pick = d.s.mix.strips[strip].id.clone()
+            d.sel = []
+            d.inspect = true
+            d.panel = true
+        }
+        .Rename { aim } => {
+            let now = match aim {
+                .Strip { strip } => d.s.mix.strips[strip].name.clone()
+                .Clip { id } => if d.s.mix.clips.find_index({ c => c.id == id }) is .Some(k) { d.s.mix.clips[k].name.clone() } else { "" }
+                .Preset { id } => "Mi ajuste"
+                _ => num_words(d.s.mix.bpm)
+            }
+            d.grab = .None
+            d.naming = .Some((aim.clone(), now))
+        }
+        .Typed { text } => { let aim: Option<Aim> = if d.naming is .Some(n) { .Some(n.0.clone()) } else { .None }; if aim is .Some(a) { d.naming = .Some((a.clone(), text.clone())) } }
+        .Named => {
+            let was = d.naming.clone()
+            d.naming = .None
+            if was is .Some(n) {
+                match n.0 {
+                    .Strip { strip } => d.op(live, "strip_rename", bdaw.Args { targets: [d.s.mix.strips[strip].id.clone()], label: n.1.trim().clone() }, "")
+                    .Clip { id } => d.op(live, "clip_rename", bdaw.Args { clips: [id.clone()], label: n.1.trim().clone() }, "")
+                    .Preset { id } => if d.where_fx(id) is .Some(p) {
+                        let text = "${n.1.trim().clone()}|${bdaw.fx_code(d.s.mix.strips[p.0].fx[p.1])}"
+                        std.sync.Shared.with_mutex(live, { mut c => c.jobs.push(Job { kind: "keep", text: text.clone() }) })
+                    }
+                    _ => match (try std.num.parse_f64(n.1.trim())) { .Ok(x) => d.op(live, "tempo_set", bdaw.Args { bpm: .Some(x) }, ""), .Err(_) => { d.said = "El tempo es un número, por ejemplo 120"; d.said_at = Audio.now() } }
+                }
+            }
+        }
+        .Clear { strip } => { d.sel = []; d.pick = d.s.mix.strips[strip].id.clone() }
+        .Take { mode, id, x, per, left, more } => {
+            if more { if d.sel.contains(id) { d.sel.retain { q => q != id } } else { d.sel.push(id.clone()) } }
+            else if !d.sel.contains(id) { d.sel = [id.clone()] }
+            if d.s.mix.clips.find_index({ c => c.id == id }) is .Some(k) { d.pick = d.s.mix.clips[k].strip.clone() }
+            d.left = left
+            d.grab = if d.tr.rec > 0 || more { .None } else { .Some(Grab { mode, clip: id.clone(), x, per, secs: 0.0, lanes: 0, moved: false }) }
+        }
+        .Haul { x, lanes } => {
+            let next: Option<Grab> = if d.grab is .Some(g) { d.hauled(g, x, lanes) } else { .None }
+            if next.is_some() { d.grab = next }
+        }
+        .Let => d.drop_region(live)
+        .Point { shape } => d.shape = shape
+        .Cut => {
+            let ids: Vec<str> = []
+            for c in d.s.mix.clips { if d.sel.contains(c.id) && c.start < d.st[ST_POS] && c.end() > d.st[ST_POS] { ids.push(c.id.clone()) } }
+            if ids.len() > 0 { d.op(live, "clip_split", bdaw.Args { clips: ids, pos: d.st[ST_POS] }, "") }
+            else { d.op(live, "clip_split", bdaw.Args { targets: [d.s.mix.strips[d.chosen()].id.clone()], pos: d.st[ST_POS] }, "") }
+        }
+        .Erase => if d.lens.id > 0 { d.drop_band(live, g) } else if d.sel.len() > 0 { d.op(live, "clip_remove", bdaw.Args { clips: d.sel.clone() }, ""); d.sel = [] }
+        .Twice => if d.sel.len() > 0 {
+            let (from, to) = d.bounds(d.sel)
+            let beat = 60.0 / d.s.mix.bpm * d.s.rate.to_f64()
+            let len = (to - from).to_f64()
+            let by = if d.snap { std.f64.round(std.f64.ceil(len / beat - 0.001) * beat) } else { len }
+            d.copy_to(live, d.sel.clone(), by.to_i64())
+        }
+        .Keep => if d.sel.len() > 0 { d.kept = [c.clone() for c in d.s.mix.clips if d.sel.contains(c.id)] }
+        .Snip => if d.sel.len() > 0 { d.kept = [c.clone() for c in d.s.mix.clips if d.sel.contains(c.id)]; d.op(live, "clip_remove", bdaw.Args { clips: d.sel.clone() }, ""); d.sel = [] }
+        .Paste => {
+            let ids: Vec<str> = []
+            let from = std.u64.MAX
+            for c in d.kept { ids.push(c.id.clone()); from = std.num.min(from, c.start) }
+            if ids.len() > 0 { d.copy_to(live, ids, d.st[ST_POS].to_i64() - from.to_i64()) }
+        }
+        .Snap => d.snap = !d.snap
+        .Click => d.op(live, "click_set", bdaw.Args { on: .Some(!d.s.mix.click) }, "")
+        .Tempo { bpm } => d.op(live, "tempo_set", bdaw.Args { bpm: .Some(std.f64.min(400.0, std.f64.max(20.0, std.f64.round(bpm)))) }, g)
+        .Beats { n } => d.op(live, "tempo_set", bdaw.Args { beats: n }, "")
+        .Hold { t } => d.hold = t
+        .Mastering => { d.mastering = !d.mastering; d.phone = false; d.panel = false }
+        .Import => std.sync.Shared.with_mutex(live, { mut c => c.jobs.push(Job { kind: "import" }) })
+        .Export => {
+            let f = FORMATS[d.format]
+            let j = Job { kind: "export", goal: f.2.to_f64(), format: f.1.clone(), apart: d.apart, part: d.part && d.s.cues.cycle.on }
+            std.sync.Shared.with_mutex(live, { mut c => c.jobs.push(j.clone()) })
+        }
+        .Format { n } => d.format = n
+        .Apart { on } => d.apart = on
+        .Part { on } => d.part = on
+        .LoudReset => std.sync.Shared.with_mutex(live, { mut c => c.loud_again = true })
+        .Goal { goal, tone } => { d.goal = goal; d.tone = tone }
+        .Master => { let (goal, tone) = (d.goal, d.tone); std.sync.Shared.with_mutex(live, { mut c => c.jobs.push(Job { kind: "master", goal, tone }) }) }
+        .Shift { strip, down } => {
+            // Past the next one of its kind: others in between do not show.
+            let kind = d.s.mix.strips[strip].kind.clone()
+            let to = strip
+            if down { for k in strip + 1..d.s.mix.strips.len() { if d.s.mix.strips[k].kind == kind { to = k; break } } }
+            else { for k in 0..strip { if d.s.mix.strips[k].kind == kind { to = k } } }
+            if to != strip { d.op(live, "strip_move", bdaw.Args { targets: [d.s.mix.strips[strip].id.clone()], pos: to }, "") }
+        }
+        .Tint { strip, n } => d.op(live, "tint_set", bdaw.Args { targets: [d.s.mix.strips[strip].id.clone()], input: n }, "")
+        .Guard { strip } => d.op(live, "lock_set", bdaw.Args { targets: [d.s.mix.strips[strip].id.clone()], on: .Some(!d.s.mix.strips[strip].locked) }, "")
+        .Remove { strip } => { d.op(live, "strip_remove", bdaw.Args { targets: [d.s.mix.strips[strip].id.clone()] }, ""); d.look(live, door) }
+        .Gain { db } => d.op(live, "clip_gain", bdaw.Args { clips: d.sel.clone(), db: .Some(tenth(db)) }, g)
+        .Mixer { single } => if single { d.tab = !d.tab } else { d.mixer = !d.mixer }
+        .Tab { mixer } => { d.tab = mixer; d.phone = false; d.mastering = false; d.check = .None }
+        .Pick { strip } => d.pick = d.s.mix.strips[strip].id.clone()
+        .Step { down } => {
+            let order = channel_order(d.s.mix)
+            if d.s.mix.find("master") is .Some(m) { order.push(m) }
+            let at: u64 = 0
+            for k in 0..order.len() { if order[k] == d.chosen() { at = k } }
+            let to = if down { std.num.min(at + 1, order.len() - 1) } else { at - std.num.min(at, 1) }
+            d.pick = d.s.mix.strips[order[to]].id.clone()
+        }
+        .Add { kind } => {
+            let n: u64 = 1
+            for x in d.s.mix.strips { if x.kind == kind { n += 1 } }
+            let label = "${match kind { "track" => "Pista", "bus" => "Bus", _ => "Audífonos" }} $n"
+            d.op(live, "strip_add", bdaw.Args { label, kind: kind.clone() }, "")
+            d.look(live, door)
+            if d.said == "" { d.pick = d.s.mix.strips[d.s.mix.strips.len() - 1].id.clone() }
+        }
+        .Input { strip, input } => d.op(live, "input_set", bdaw.Args { targets: [d.s.mix.strips[strip].id.clone()], input }, "")
+        .Route { strip, to } => d.op(live, "output_set", bdaw.Args { targets: [d.s.mix.strips[strip].id.clone()], bus: d.s.mix.strips[to].id.clone() }, "")
+        .NewSend { strip, bus } => {
+            let b = d.s.mix.strips[bus].clone()
+            d.op(live, "send_set", bdaw.Args { targets: [d.s.mix.strips[strip].id.clone()], bus: b.id.clone(), db: .Some(-12.0), tap: if b.kind == "cue" { "pre" } else { "post" } }, "")
+        }
+        .See { left, per } => { d.left = left; d.per = per; d.follow = false; d.looked = false }
+        .Fit => { d.per = 0.0; d.left = 0.0; d.follow = true; d.looked = false }
+        // Stopping while a take rolls ends the take.
+        .Play => if d.tr.rec > 0 { d.op(live, "record_stop", bdaw.Args { take: d.tr.rec }, "") } else { d.follow = true; d.op(live, "play_set", bdaw.Args { on: .Some(!d.tr.play) }, "") }
+        .Start => d.op(live, "locate", bdaw.Args { pos: 0 }, "")
+        .Locate { at, left } => { d.left = left; d.follow = false; d.op(live, "locate", bdaw.Args { pos: (std.f32.max(0.0, at).to_f64() * d.s.rate.to_f64()).to_u64() }, "") }
+        .Undo => d.op(live, "undo", bdaw.Args {}, "")
+        .Redo => d.op(live, "redo", bdaw.Args {}, "")
+        .Drop => { d.drag += 1; if d.rides.len() > 0 { d.op(live, "auto_let", bdaw.Args {}, "") } }
+        .Flip { key, strip } => if strip < d.s.mix.strips.len() {
+            let s = d.s.mix.strips[strip].clone()
+            let (name, on) = match key { .Mute => ("mute_set", !s.mute), .Solo => ("solo_set", !s.solo), .Arm => ("arm_set", !s.arm), .Hear => ("monitor_set", !s.monitor) }
+            d.op(live, name, bdaw.Args { targets: [s.id.clone()], on: .Some(on) }, "")
+        }
+        .Fader { strip, db } => d.op(live, "fader_set", bdaw.Args { targets: [d.s.mix.strips[strip].id.clone()], db: .Some(tenth(db)) }, g)
+        .Pan { strip, pan } => d.op(live, "pan_set", bdaw.Args { targets: [d.s.mix.strips[strip].id.clone()], pan: .Some(pan.to_f64()) }, g)
+        .Send { strip, send, db } => {
+            let s = d.s.mix.strips[strip].clone()
+            let x = s.sends[send].clone()
+            d.op(live, "send_set", bdaw.Args { targets: [s.id.clone()], bus: x.bus.clone(), db: .Some(tenth(db)), tap: if x.post { "post" } else { "pre" } }, g)
+        }
+        .Why { strip } => {
+            let id = d.s.mix.strips[strip].id.clone()
+            d.check = .Some(std.sync.Shared.with_mutex(live, { c => c.diagnose(id) }))
+            d.plan = .None
+        }
+        .Preview => {
+            if d.check is .Some(c) { if c.fix.len() == 0 { return } }
+            let ops: Vec<bdaw.Op> = if d.check is .Some(c) { c.fix.clone() } else { [] }
+            let r = d.ask(live, bdaw.Request { request_id: "", mode: "preview", revision: d.s.revision, operations: ops })
+            d.plan = if r.ok { .Some(r) } else { .None }
+        }
+        .Apply => {
+            let p: Option<bdaw.Reply> = d.plan.clone()
+            if p is .Some(x) {
+                let r = d.ask(live, bdaw.Request { request_id: "", mode: "commit", revision: x.revision, plan: x.plan.clone() })
+                d.plan = .None
+                if r.ok { d.check = .None; d.said = "Arreglo aplicado. Cmd Z lo deshace" }
+            }
+        }
+        .CloseCheck => { d.check = .None; d.plan = .None; d.said = "" }
+        .Bank { first } => d.bank = first
+        .Approve { yes } => {
+            let r = std.sync.Shared.with_mutex(live, { mut c => c.answer(yes) })
+            d.said = if !r.ok { r.message.clone() } else if yes { "Propuesta aplicada. Cmd Z la deshace" } else { "" }
+        }
+        .Phone => { d.phone = !d.phone; d.mastering = false; d.panel = false }
+        .Invite { role, cue } => { let now = Audio.now(); let _ = std.sync.Shared.with_mutex(door, { mut x => x.open_code(role, cue, now) }) }
+        .Kick { id } => { let _ = std.sync.Shared.with_mutex(door, { mut x => x.revoke(id) }) }
+        .Revoke => std.sync.Shared.with_mutex(door, { mut x => x.revoke_all() })
+        .AddStereo => { d.act_takes(live, msg); d.look(live, door); if d.said == "" { d.pick = d.s.mix.strips[d.s.mix.strips.len() - 1].id.clone() } }
+        .Loop | .Punch | .Count | .Rule { .. } | .Open { .. } | .Swipe { .. } | .Pick1 { .. } | .DropTake { .. } | .Stereo { .. } => d.act_takes(live, msg)
+        .Louder { strip, by } => {
+            d.act(live, door, .Fader { strip, db: std.f32.min(12.0, std.f32.max(-120.0, d.s.mix.strips[strip].db.to_f32() + by)) })
+            d.act(live, door, .Drop)
+        }
+        .Help | .Saved | .Finish | .Around | .Here | .Bars { .. } | .Look { .. } | .Tall { .. } | .All { .. } | .Near { .. } | .Nudge { .. } | .Lane { .. } | .Quiet { .. } => d.act_keys(live, msg)
+        .Curves | .Curve { .. } | .RideMode { .. } | .WipeCurve { .. } | .Dot { .. } => d.act_curves(live, msg)
+        _ => d.act_fx(live, door, msg, g)
+    }
+}
+
+priv fn tenth(db: f32) -> f64 { std.f64.round(db.to_f64() * 10.0) / 10.0 }
+
+/// Runs the window on the calling thread until it closes. Returns false if it could not open.
+pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, url: str, until_ns: u64, panel: bool, ask: str, size: (f32, f32)) -> bool
+    needs { Audio, Solid, ui.WindowHost, ui.MacUnsafeHost, std.sys.Random } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let d = Desk.new(url)
+    d.phone = panel
+    d.look(live, door)
+    if ask == "propuesta" {
+        // For pictures and layout checks: what an assistant's proposal looks like.
+        let ops: Vec<bdaw.Op> = [bdaw.Op { name: "send_set", arguments: bdaw.Args { selection: "tracks name:voz", bus: "hall", db: .Some(-12.0) } }]
+        let _ = std.sync.Shared.with_mutex(live, { mut c => c.propose(bdaw.Request { request_id: "", operations: ops }, "Darle espacio a las voces") })
+        d.look(live, door)
+    } else if (ask == "demo" || ask == "mezcla" || ask == "acercado" || ask == "efectos" || ask == "menu" || ask == "nombre" || ask == "atajos" || ask == "grabando" || ask == "manos" || ask == "lista" || ask == "catalogo" || ask == "plugin" || ask == "caido" || ask == "master" || ask == "tomas" || ask == "cuenta" || ask == "curvas" || ask == "carrete" || ask.starts_with("fx-")) && d.s.mix.clips.len() == 0 && d.st[ST_KIND] != 1 {
+        // Made-up takes, for pictures and to measure drawing with a full session.
+        let names = ["Voz", "Guitarra", "Bajo", "Batería", "Teclado", "Coros", "Percusión", "Sinte"]
+        for k in 2..names.len() { d.op(live, "strip_add", bdaw.Args { label: names[k].clone(), kind: "track" }, "") }
+        d.look(live, door)
+        std.sync.Shared.with_mutex(live, { mut c => c.pretend(24) })
+        d.look(live, door)
+        d.pick = "voz"
+        d.tab = ask == "mezcla"
+        if ask == "efectos" {
+            d.op(live, "chain_set", bdaw.Args { targets: ["voz"], chain: bdaw.chain_presets()[0].1.clone() }, "")
+            d.op(live, "clip_fade", bdaw.Args { clips: ["muestra-0-0"], fade_in: .Some(72000), fade_out: .Some(48000) }, "")
+            d.sel = ["muestra-0-0"]
+            d.look(live, door)
+        }
+        if ask == "tomas" {
+            // Four passes of the same made-up sound, and a track made with parts of three.
+            std.sync.Shared.with_mutex(live, { mut c => c.pretend_passes(); c.publish() })
+            d.look(live, door)
+            for q in [(1u64, 4.0f64, 7.0f64), (3, 7.0, 9.5)] { d.act(live, door, .Swipe { take: "pasada-${q.0}", a: q.1, b: q.2, done: false, per: 60.0 }); d.act(live, door, .Swipe { take: "pasada-${q.0}", a: q.1, b: q.2, done: true, per: 60.0 }) }
+            d.op(live, "punch_set", bdaw.Args { pos: 576000, frames: 96000 }, "")
+            d.act(live, door, .Open { strip: 0 })
+            d.look(live, door)
+        }
+        if ask == "curvas" {
+            let r = d.s.rate
+            let voice = d.s.mix.strips[0].id.clone()
+            let set = [("db", [(0u64, -60.0f64), (3, -4.0), (9, -4.0), (12, -14.0), (15, 1.5), (22, -6.0)]), ("mute", [(0, 0.0), (6, 1.0), (8, 0.0), (18, 1.0), (20, 0.0), (21, 0.0)]), ("pan", [(0, 0.0), (5, -0.8), (10, 0.8), (15, -0.5), (20, 0.3), (24, 0.0)])]
+            for k in 0..3u64 { d.op(live, "auto_set", bdaw.Args { targets: [d.s.mix.strips[k].id.clone()], param: set[k].0.clone(), points: [bdaw.Dot { at: q.0 * r, v: q.1 } for q in set[k].1] }, "") }
+            d.op(live, "auto_mode", bdaw.Args { targets: [voice.clone()], kind: "touch" }, "")
+            d.op(live, "locate", bdaw.Args { pos: 13 * r }, "")
+            d.act(live, door, .Curves)
+            let from = Audio.now()
+            while Audio.now() < from + 200_000_000 {}
+            d.look(live, door)
+            d.act(live, door, .Dot { strip: 0, phase: 0, at: 15.0, t: d.s.mix.controls(0, r)[0].place(1.5).to_f32(), per: 60.0, free: false, twice: false })
+            d.act(live, door, .Dot { strip: 0, phase: 1, at: 16.0, t: 0.8, per: 60.0, free: false, twice: false })
+        }
+        if ask == "cuenta" {
+            d.op(live, "count_set", bdaw.Args { beats: 2 }, "")
+            d.act(live, door, .Rec)
+            let from = Audio.now()
+            while Audio.now() < from + 1_200_000_000 {}
+            d.look(live, door)
+        }
+        if ask == "grabando" {
+            d.op(live, "count_set", bdaw.Args {}, "")
+            // Really records the simulated input for four seconds, after the made-up takes.
+            d.act(live, door, .Locate { at: 27.0, left: 0.0 })
+            d.act(live, door, .Rec)
+            let from = Audio.now()
+            while Audio.now() < from + 4_000_000_000 {}
+            d.look(live, door)
+        }
+        if ask == "manos" {
+            let told = "Manos: todo bien"
+            for b in hands(mut d, live, door) { told = if told.ends_with("bien") { "Manos, falló: $b" } else { "$told, $b" } }
+            std.sync.Shared.with_mutex(live, { mut c => c.notes.push(told.clone()) })
+        }
+        if ask == "plugin" || ask == "caido" {
+            // A plugin that comes with the system, or one that nobody has, over sound that is playing.
+            let i = d.s.mix.find("master") ?? 0
+            let from = Audio.now()
+            while Audio.now() < from + 1_500_000_000 { d.look(live, door) }
+            d.op(live, "fx_add", bdaw.Args { targets: ["master"], fx: if ask == "plugin" { "aufx.nbeq.appl" } else { "aufx.nada.nadi" } }, "")
+            d.look(live, door)
+            let id = d.s.mix.strips[i].fx[d.s.mix.strips[i].fx.len() - 1].id
+            d.open_fx(id)
+            d.op(live, "play_set", bdaw.Args { on: .Some(true) }, "")
+            let last: u64 = 0
+            while Audio.now() < from + 4_500_000_000 { if Audio.now() > last + 16_000_000 { last = Audio.now(); d.look(live, door) } }
+        }
+        if ask == "catalogo" {
+            let from = Audio.now()
+            while Audio.now() < from + 2_000_000_000 && d.catalog.len() == 0 { d.look(live, door) }
+            d.act(live, door, .Browse { strip: 0 })
+            d.act(live, door, .Others { on: true })
+        }
+        if ask == "lista" { d.act(live, door, .Browse { strip: 0 }) }
+        if ask == "master" { d.mastering = true; d.op(live, "chain_set", bdaw.Args { targets: ["master"], chain: bdaw.chain_presets()[4].1.clone() }, ""); d.op(live, "play_set", bdaw.Args { on: .Some(true) }, "") }
+        let kind = if ask == "carrete" { "reel" } else if ask.starts_with("fx-") { ask[3..ask.len()].clone() } else { "" }
+        if kind != "" {
+            // The window of one effect with its first starting point, over sound that is playing.
+            let code = if bdaw.fx_presets(kind).len() > 0 { bdaw.fx_presets(kind)[0].1.clone() } else { kind.clone() }
+            d.op(live, "chain_set", bdaw.Args { targets: ["master"], chain: [code] }, "")
+            d.look(live, door)
+            if d.s.mix.find("master") is .Some(i) { if d.s.mix.strips[i].fx.len() > 0 { let id = d.s.mix.strips[i].fx[0].id; d.open_fx(id) } }
+            d.op(live, "play_set", bdaw.Args { on: .Some(true) }, "")
+        }
+        if ask == "master" || kind != "" {
+            // Some music goes by, so there is something to see.
+            let from = Audio.now()
+            let last = from
+            while Audio.now() < from + 3_000_000_000 { if Audio.now() > last + 16_000_000 { last = Audio.now(); d.look(live, door) } }
+        }
+        if ask == "carrete" {
+            // The machine as somebody uses it: turned around, a control in the hand and the brake on.
+            d.deck.to_yaw = 0.42
+            d.deck.to_pitch = 0.46
+            d.op(live, "fx_set", bdaw.Args { targets: ["master"], fx: "reel#${d.lens.id}", param: "stop", value: .Some(1.0) }, "")
+            d.act(live, door, .DeckOver { n: .Some(0) })
+            let from = Audio.now()
+            while Audio.now() < from + 250_000_000 {}
+            d.look(live, door)
+        }
+        if ask == "atajos" { d.help = true }
+        if ask == "menu" { d.act(live, door, .Menu { aim: .Strip { strip: 1 }, x: 420.0, y: 260.0 }) }
+        if ask == "nombre" { d.act(live, door, .Rename { aim: .Strip { strip: 1 } }) }
+        if ask == "acercado" { d.per = 120.0; d.left = 6.0; d.follow = false }
+    } else if ask == "celular" {
+        // Made-up address and devices, to see and scan the pairing panel without opening the network.
+        d.url = "http://192.168.1.20:8791/"
+        d.phone = true
+        let now = Audio.now()
+        std.sync.Shared.with_mutex(door, { mut x =>
+            for g in [("iPhone de Ana", "musico", "cue1"), ("iPad de cabina", "ingeniero", "")] {
+                let code = x.open_code(g.1, g.2, now)
+                let _ = x.pair(code, g.0, now)
+            }
+            let _ = x.open_code("musico", "cue1", now)
+        })
+        d.look(live, door)
+    } else if ask != "" { if d.s.mix.find(ask) is .Some(i) { d.act(live, door, .Why { strip: i }); d.act(live, door, .Preview) } }
+    let title = "OpenStudio: ${d.s.name}"
+    let seen = false
+    while r.next(mut d,
+        { _, mut sh => sh.window(ui.app.MAIN, title, size.0, size.1); sh.every("tick", std.time.millis(16), .Tick) },
+        { _, x, mut v => draw_desk(x, mut v) },
+        { mut x, move m, mut c =>
+            let asks = m is .Rename { .. }
+            x.act(live, door, m)
+            x.look(live, door)
+            if asks { c.focus(name_field()) }
+        }) {
+        let shape: ui.PointerCursor = if d.shape == 2 { .ResizeEW } else if d.shape == 1 || (d.lens.id > 0 && d.deck.over.is_some()) { .Pointer } else { .Default }
+        let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.set_cursor(shape); d.film(mut w) })
+        if !seen && !r.is_open(ui.app.MAIN) { return false }
+        seen = true
+        if until_ns > 0 && Audio.now() > until_ns { r.request_quit() }
+    }
+    seen
+}

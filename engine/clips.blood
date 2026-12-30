@@ -1,0 +1,231 @@
+/// Editing regions. A region is a window on a recorded file: no edit ever writes to the audio.
+namespace bdaw
+
+/// Shorter than this a region is only a click.
+pub const CLIP_MIN: u64 = 64
+
+/// No session is longer than this: 34 days at 96 kHz.
+const FAR: u64 = 0x40_0000_0000
+
+priv fn shifted(at: u64, delta: i64) -> Option<u64> {
+    let far = FAR.to_i64()
+    if delta > far || delta < -far { return .None }
+    let to = at.to_i64() + delta
+    if to < 0 || to > far { .None } else { .Some(to.to_u64()) }
+}
+
+/// The regions an operation names, by id or every one on its target strips.
+priv fn named_clips(m: Mix, a: Args) -> Vec<u64> fails { Refused } {
+    let out: Vec<u64> = []
+    if a.clips.len() > 0 {
+        for id in a.clips {
+            let .Some(i) = m.clips.find_index({ c => c.id == id }) else { fail no("unknown_clip", "No existe la región $id") }
+            if out.contains(i) { fail no("duplicate_target", "$id está repetida") }
+            out.push(i)
+        }
+    } else {
+        if a.targets.len() == 0 { fail no("needs_clips", "Di qué regiones, con clips o con targets") }
+        for i in 0..m.clips.len() { if a.targets.contains(m.clips[i].strip) { out.push(i) } }
+        if out.len() == 0 { fail no("empty_selection", "Esos canales no tienen regiones") }
+    }
+    for i in out {
+        if m.find(m.clips[i].strip) is .Some(s) { if m.strips[s].locked { fail no("locked", "${m.strips[s].name} está protegida") } }
+    }
+    out
+}
+
+priv fn new_clip_id(m: Mix, mut next_id: u64) -> str {
+    let id = "region-$next_id"
+    while m.clips.find_index({ c => c.id == id }).is_some() { next_id += 1; id = "region-$next_id" }
+    next_id += 1
+    id
+}
+
+priv fn edit_clips(mut m: Mix, mut next_id: u64, op: Op) fails { Refused } {
+    let a = op.arguments
+    let which = named_clips(m, a)?
+    if a.track != "" {
+        let .Some(t) = m.find(a.track) else { fail no("unknown_target", "No existe el canal ${a.track}") }
+        if !m.strips[t].is_track() { fail no("not_a_track", "Las regiones van en pistas") }
+        if m.strips[t].locked { fail no("locked", "${m.strips[t].name} está protegida") }
+    }
+    match op.name {
+        "clip_move" | "clip_copy" => {
+            // Moved regions go last, so what someone just placed is what sounds.
+            let moved: Vec<Clip> = []
+            for i in which {
+                let c = m.clips[i].clone()
+                let .Some(start) = shifted(c.start, a.delta) else { fail no("out_of_range", "Quedaría fuera de la sesión") }
+                c.start = start
+                if a.track != "" { c.strip = a.track.clone() }
+                moved.push(move c)
+            }
+            if op.name == "clip_move" {
+                if a.delta == 0 && (a.track == "" || moved.find_index({ c => m.clips.find_index({ x => x == c }).is_none() }).is_none()) { return }
+                m.clips.retain { c => moved.find_index({ x => x.id == c.id }).is_none() }
+            }
+            for c in move moved {
+                if op.name == "clip_copy" { c.id = new_clip_id(m, mut next_id) }
+                m.clips.push(move c)
+            }
+        }
+        "clip_trim" => {
+            if which.len() != 1 { fail no("one_target", "Recorta una región a la vez") }
+            let c = m.clips[which[0]].clone()
+            let whole = c.file_frames()
+            if a.pos > FAR || a.frames > FAR { fail no("out_of_range", "Quedaría fuera de la sesión") }
+            // The audio itself stays where it was on the timeline.
+            if a.pos + c.offset < c.start { fail no("out_of_file", "La región ya empieza al inicio de su audio") }
+            let offset = a.pos + c.offset - c.start
+            if a.frames < CLIP_MIN { fail no("too_short", "La región quedaría demasiado corta") }
+            if offset >= whole || a.frames > whole - offset { fail no("out_of_file", "No hay más audio de ese lado") }
+            m.clips[which[0]] = Clip {
+                start: a.pos, frames: a.frames, offset, whole
+                fade_in: std.num.min(c.fade_in, a.frames), fade_out: std.num.min(c.fade_out, a.frames), ..c
+            }
+        }
+        "clip_split" => {
+            let any = false
+            for i in which {
+                let c = m.clips[i].clone()
+                if a.pos < c.start + CLIP_MIN || a.pos + CLIP_MIN > c.end() { continue }
+                any = true
+                let first = a.pos - c.start
+                let whole = c.file_frames()
+                let right = Clip {
+                    id: new_clip_id(m, mut next_id), start: a.pos, offset: c.offset + first, frames: c.frames - first, whole
+                    fade_in: 0, fade_out: std.num.min(c.fade_out, c.frames - first), ..c.clone()
+                }
+                m.clips[i] = Clip { frames: first, whole, fade_in: std.num.min(c.fade_in, first), fade_out: 0, ..c }
+                m.clips.push(right)
+            }
+            if !any { fail no("nothing_there", "Ninguna de esas regiones pasa por ese punto") }
+        }
+        "clip_remove" => {
+            let ids: Vec<str> = [m.clips[i].id.clone() for i in which]
+            m.clips.retain { c => !ids.contains(c.id) }
+        }
+        "clip_gain" => { let db = in_range(a.db, -60.0, 24.0, "db")?; for i in which { m.clips[i].db = db } }
+        "clip_fade" => {
+            if a.fade_in.is_none() && a.fade_out.is_none() { fail no("needs_value", "Falta fade_in o fade_out") }
+            for i in which {
+                let n = m.clips[i].frames
+                if a.fade_in is .Some(x) { m.clips[i].fade_in = std.num.min(x, n); m.clips[i].fade_out = std.num.min(m.clips[i].fade_out, n - m.clips[i].fade_in) }
+                if a.fade_out is .Some(x) { m.clips[i].fade_out = std.num.min(x, n); m.clips[i].fade_in = std.num.min(m.clips[i].fade_in, n - m.clips[i].fade_out) }
+            }
+        }
+        "clip_rename" => for i in which { m.clips[i].name = a.label.clone() }
+        _ => fail no("unknown_op", "No existe la operación ${op.name}")
+    }
+}
+
+/// Leaves `strip` silent from `a` to `b`, cutting the regions that cross those points.
+priv fn carve(mut m: Mix, mut next_id: u64, strip: str, a: u64, b: u64) {
+    let more: Vec<Clip> = []
+    for i in 0..m.clips.len() {
+        let c = m.clips[i].clone()
+        if c.strip != strip || c.end() <= a || c.start >= b { continue }
+        let whole = c.file_frames()
+        if c.end() > b {
+            let gone = b - c.start
+            more.push(Clip { id: new_clip_id(m, mut next_id), start: b, offset: c.offset + gone, frames: c.end() - b, whole, fade_in: 0, fade_out: std.num.min(c.fade_out, c.end() - b), ..c.clone() })
+        }
+        let left = if c.start < a { a - c.start } else { 0 }
+        m.clips[i] = Clip { frames: left, whole, fade_in: std.num.min(c.fade_in, left), fade_out: 0, ..c }
+    }
+    m.clips.retain { c => c.strip != strip || c.frames >= CLIP_MIN || c.start >= b || c.end() < a }
+    for c in move more { if c.frames >= CLIP_MIN { m.clips.push(move c) } }
+}
+
+/// Another region of the same file on the same track, at the same volume.
+priv fn Clip.beside(o: Clip, c: Clip) -> bool { o.id != c.id && o.strip == c.strip && o.file == c.file && o.db == c.db }
+
+/// Joins region `id` with the neighbours that go on in the same file.
+priv fn join_around(mut m: Mix, id: str) {
+    while true {
+        let .Some(i) = m.clips.find_index({ c => c.id == id }) else { return }
+        let c = m.clips[i].clone()
+        if m.clips.find_index({ o => o.beside(c) && o.end() == c.start && o.offset + o.frames == c.offset && o.fade_out == 0 && c.fade_in == 0 }) is .Some(k) {
+            let o = m.clips[k].clone()
+            m.clips[i] = Clip { start: o.start, offset: o.offset, frames: o.frames + c.frames, fade_in: o.fade_in, ..c }
+            let gone = o.id.clone()
+            m.clips.retain { x => x.id != gone }
+            continue
+        }
+        if m.clips.find_index({ o => o.beside(c) && o.start == c.end() && o.offset == c.offset + c.frames && o.fade_in == 0 && c.fade_out == 0 }) is .Some(k) {
+            let o = m.clips[k].clone()
+            m.clips[i] = Clip { frames: o.frames + c.frames, fade_out: o.fade_out, ..c }
+            let gone = o.id.clone()
+            m.clips.retain { x => x.id != gone }
+            continue
+        }
+        return
+    }
+}
+
+priv fn edit_takes(mut m: Mix, mut next_id: u64, op: Op) fails { Refused } {
+    let a = op.arguments
+    if a.clips.len() == 0 { fail no("needs_clips", "Di qué toma, con clips") }
+    for id in a.clips {
+        let .Some(i) = m.takes.find_index({ c => c.id == id }) else { fail no("unknown_clip", "No existe la toma $id") }
+        let t = m.takes[i].clone()
+        if m.find(t.strip) is .Some(s) { if m.strips[s].locked { fail no("locked", "${m.strips[s].name} está protegida") } }
+        if op.name == "take_remove" { let _ = (try m.takes.remove(i)).ok(); continue }
+        if a.clips.len() != 1 { fail no("one_target", "Elige una toma a la vez") }
+        let from = if a.frames == 0 { t.start } else { std.num.max(t.start, a.pos) }
+        let to = if a.frames == 0 { t.end() } else { std.num.min(t.end(), a.pos + a.frames) }
+        if a.pos > FAR || a.frames > FAR || to < from + CLIP_MIN { fail no("nothing_there", "Esa toma no tiene nada en ese tramo") }
+        carve(mut m, mut next_id, t.strip, from, to)
+        let id = new_clip_id(m, mut next_id)
+        m.clips.push(Clip { id: id.clone(), start: from, offset: t.offset + from - t.start, frames: to - from, whole: t.file_frames(), fade_in: 0, fade_out: 0, ..t })
+        join_around(mut m, id)
+    }
+}
+
+/// How the sound of a take falls on the timeline. `lead` samples were counted before the music, and
+/// the person heard it `late` samples after it left, so their sound comes back that much later.
+@derive(Copy, Eq, Show)
+pub struct Pass { pub start: u64, pub offset: u64, pub frames: u64, pub whole: bool }
+
+/// Every pass of a take of `frames` samples that began at `start`: one, or one for each round of the
+/// cycle. Only what falls inside the window of `cues` counts; the file keeps the rest.
+pub fn passes(start: u64, frames: u64, lead: u64, late: u64, cues: Cues) -> Vec<Pass> {
+    let out: Vec<Pass> = []
+    let (low, high) = cues.window()
+    let turns = cues.cycle.on && cues.cycle.to >= cues.cycle.from + CYCLE_MIN && start < cues.cycle.to
+    let at = lead + late
+    let from = start
+    while at < frames {
+        let end = if turns { cues.cycle.to } else { std.num.min(high, FAR) }
+        let long = std.num.max(end, from) - from
+        let a = std.num.max(from, low)
+        let b = std.num.min(std.num.min(end, high), from + (frames - at))
+        if b > a && b - a >= CLIP_MIN { out.push(Pass { start: a, offset: at + a - from, frames: b - a, whole: b == std.num.min(end, high) }) }
+        if !turns { break }
+        at += long
+        from = cues.cycle.from
+    }
+    out
+}
+
+/// A stretch of one region that is heard, once what lies on top of it is taken away.
+pub struct Heard { pub clip: u64, pub start: u64, pub frames: u64 }
+
+/// What sounds on `strip`, in no particular order. Later regions cover earlier ones.
+pub fn Mix.heard(m: Mix, strip: str) -> Vec<Heard> {
+    let out: Vec<Heard> = []
+    for i in 0..m.clips.len() {
+        let c = m.clips[i]
+        if c.strip != strip || c.frames == 0 { continue }
+        let left: Vec<Heard> = []
+        for h in out {
+            let (a, b) = (h.start, h.start + h.frames)
+            if b <= c.start || a >= c.end() { left.push(Heard { clip: h.clip, start: a, frames: b - a }); continue }
+            if a < c.start { left.push(Heard { clip: h.clip, start: a, frames: c.start - a }) }
+            if b > c.end() { left.push(Heard { clip: h.clip, start: c.end(), frames: b - c.end() }) }
+        }
+        left.push(Heard { clip: i, start: c.start, frames: c.frames })
+        out = left
+    }
+    out
+}

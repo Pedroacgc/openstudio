@@ -1,0 +1,196 @@
+/// Plugins of others, each in a process of its own. The keeper opens the ones the session asks for,
+/// follows their delay and says when one stops. The sound itself goes through `native/plug.c`.
+namespace bdaw_app
+
+/// A plugin this computer has.
+@derive(Eq)
+pub struct Plug { pub id: str, pub name: str, pub maker: str, pub version: str }
+
+/// One that the session uses, by the number of its effect. `door` is its place in `native/plug.c`.
+pub struct Rack {
+    pub fx: u64, pub id: str, pub door: u32, pub status: u64 = PLUG_LOADING, pub late: u64 = 0, pub broken: u64 = 0
+    pub wait: u64 = 0, pub pid: u64 = 0, pub open: bool = false, pub why: str = "", pub saved: u64 = 0
+    /// Its window opens as soon as it can.
+    show: bool = false
+}
+
+pub const PLUG_LOADING: u64 = 1
+pub const PLUG_READY: u64 = 2
+const PLUG_DEAD: u64 = 3
+const PLUG_FAILED: u64 = 4
+const PLUG_HUNG: u64 = 5
+
+/// How a plugin is doing, for people.
+pub fn Rack.words(r: Rack) -> str {
+    match r.status {
+        PLUG_LOADING => "Abriendo", PLUG_READY => "Funcionando"
+        PLUG_FAILED => "No abrió: ${r.why}", PLUG_HUNG => "Dejó de responder y se cerró", _ => "Se cerró solo"
+    }
+}
+
+/// Reads the list of plugins. Nothing of them runs for this.
+pub fn plug_list() -> Vec<Plug> needs { Audio } {
+    let buf: Vec<u8> = Vec.filled(1 << 19, 0)
+    let n = Audio.plug_list(mut buf)
+    buf.truncate(n)
+    let out: Vec<Plug> = []
+    for line in (std.text.from_utf8(buf) ?? "").lines() {
+        let f = line.split("\t")
+        if f.len() == 4 && bdaw.is_plug(f[0]) { out.push(Plug { id: f[0].clone(), name: f[1].clone(), maker: f[2].clone(), version: f[3].clone() }) }
+    }
+    out
+}
+
+priv fn open_plug(dir: str, fx: u64, id: str, title: str, rate: u64, alone: bool) -> i32 needs { Audio } {
+    provide { std.mem.Arena } {
+        let .Ok(a) = (try std.ffi.CStr.from_str(id)) else { return -1 }
+        let .Ok(b) = (try std.ffi.CStr.from_str("$dir/plugins/$fx-$id.state")) else { return -1 }
+        let c = std.ffi.CStr.from_str(title) ?? c"OpenStudio"
+        Audio.plug_open(a, b, c, rate.to_u32(), if alone { 1 } else { 0 })
+    }
+}
+priv fn plug_error(door: u32) -> str needs { Audio } {
+    let buf: Vec<u8> = Vec.filled(256, 0)
+    let n = Audio.plug_error(door, mut buf)
+    buf.truncate(n)
+    std.text.from_utf8(buf) ?? "no abrió"
+}
+
+/// Samples from what a plugin is given to when its result is used. It has a whole block of time, and
+/// one more to spare: with one alone, any delay of the system is heard.
+pub fn plug_trip(block: u64) -> u64 { 2 * block }
+
+/// Gives each plugin of `s` its door and the trip, for a plan.
+pub fn Core.place_plugs(c: Core, mut s: bdaw.Session, block: u64) {
+    for i in 0..s.mix.strips.len() { for k in 0..s.mix.strips[i].fx.len() {
+        if s.mix.strips[i].fx[k].kind != "au" { continue }
+        let id = s.mix.strips[i].fx[k].id
+        s.mix.strips[i].fx[k].trip = plug_trip(block)
+        if c.racks.find_index({ r => r.fx == id && (r.status == PLUG_LOADING || r.status == PLUG_READY) }) is .Some(q) { s.mix.strips[i].fx[k].door = c.racks[q].door.to_u64() + 1 }
+    } }
+}
+
+/// Opens, closes and follows. Several times a second, on the control side.
+pub fn Core.tend(mut c: Core) needs { Audio } {
+    Audio.plug_tend()
+    let rate = c.studio.session.rate
+    let changed = false
+    let want: Vec<(u64, str, str)> = []
+    for s in c.studio.session.mix.strips { for f in s.fx { if f.kind == "au" { want.push((f.id, f.plug.clone(), s.name.clone())) } } }
+    if want.len() == 0 && c.racks.len() == 0 { return }
+    for r in c.racks { if want.find_index({ w => w.0 == r.fx && w.1 == r.id }).is_none() { Audio.plug_close(r.door); changed = true } }
+    c.racks.retain { r => want.find_index({ w => w.0 == r.fx && w.1 == r.id }).is_some() }
+    for w in want {
+        if c.racks.find_index({ r => r.fx == w.0 }).is_some() { continue }
+        let door = open_plug(c.dir, w.0, w.1, w.2, rate, false)
+        let show = c.asked_plugs.contains(w.0)
+        c.asked_plugs.retain { x => x != w.0 }
+        if door >= 0 { c.racks.push(Rack { fx: w.0, id: w.1.clone(), door: door.to_u32(), show }) }
+        else {
+            // A place without a door: it says why and is not tried again until somebody asks.
+            let why = if door == -2 { "falta el programa au_host junto a OpenStudio" } else { "ya no caben más plugins" }
+            c.racks.push(Rack { fx: w.0, id: w.1.clone(), door: 9999, status: PLUG_FAILED, why: why.clone() })
+            c.notes.push("Un plugin no abrió: $why. El canal suena sin él")
+        }
+        changed = true
+    }
+    let x: Vec<u64> = Vec.filled(7, 0)
+    for q in 0..c.racks.len() {
+        let door = c.racks[q].door
+        if Audio.plug_info(door, mut x) == 0 { continue }
+        let (was, fx, broken) = (c.racks[q].status, c.racks[q].fx, c.racks[q].broken)
+        c.racks[q].status = x[0]
+        c.racks[q].wait = x[1]
+        c.racks[q].late = x[2]
+        c.racks[q].broken = x[3]
+        c.racks[q].pid = x[4]
+        c.racks[q].open = x[5] > 0 && x[0] == PLUG_READY
+        c.racks[q].saved = x[6]
+        let name = c.plug_name(fx)
+        if x[0] != was {
+            changed = true
+            if x[0] == PLUG_FAILED { c.racks[q].why = plug_error(door) }
+            if x[0] > PLUG_READY { c.notes.push("$name: ${c.racks[q].words()}. El canal sigue sonando sin él") }
+        }
+        if x[3] > broken && broken == 0 { c.notes.push("$name dio números que no son sonido. Se quitaron y se reinició") }
+        if x[0] != PLUG_READY { continue }
+        if c.racks[q].show { c.racks[q].show = false; Audio.plug_ask(door, 0) }
+        // The delay belongs to the session, so everything keeps its place even without the plugin.
+        for i in 0..c.studio.session.mix.strips.len() { for k in 0..c.studio.session.mix.strips[i].fx.len() {
+            let f = c.studio.session.mix.strips[i].fx[k]
+            if f.id != fx || f.kind != "au" { continue }
+            if f.wait != x[1] {
+                c.studio.session.mix.strips[i].fx[k].wait = x[1]
+                if x[1] + 2048 > bdaw.PLUG_LATE { c.notes.push("$name atrasa ${x[1]} muestras, más de lo que se puede emparejar") }
+                changed = true
+            }
+        } }
+    }
+    for i in 0..c.studio.session.mix.strips.len() { for k in 0..c.studio.session.mix.strips[i].fx.len() {
+        let f = c.studio.session.mix.strips[i].fx[k]
+        if f.kind != "au" || f.title != "" { continue }
+        let id = f.plug.clone()
+        if c.catalog.find_index({ p => p.id == id }) is .Some(q) { c.studio.session.mix.strips[i].fx[k].title = c.catalog[q].name.clone(); changed = true }
+    } }
+    if changed { c.seen_plugs += 1; c.dirty = true; c.publish() }
+}
+
+pub fn Core.plug_name(c: Core, fx: u64) -> str {
+    for s in c.studio.session.mix.strips { for f in s.fx { if f.id == fx { return "${f.label()} en ${s.name}" } } }
+    "Plugin"
+}
+
+/// Opens the window of a plugin, or the plugin again when it had stopped.
+pub fn Core.show_plug(mut c: Core, fx: u64) -> bool needs { Audio } {
+    let .Some(q) = c.racks.find_index({ r => r.fx == fx }) else { return false }
+    match c.racks[q].status { PLUG_READY => Audio.plug_ask(c.racks[q].door, 0), PLUG_LOADING => c.racks[q].show = true, _ => { let _ = c.retry_plug(fx) } }
+    true
+}
+pub fn Core.retry_plug(mut c: Core, fx: u64) -> bool needs { Audio } {
+    let .Some(q) = c.racks.find_index({ r => r.fx == fx }) else { return false }
+    Audio.plug_close(c.racks[q].door)
+    c.racks.retain { r => r.fx != fx }
+    c.publish()
+    true
+}
+
+/// Its settings on disk as they are now, before something else reads them. Waits for a second at most.
+pub fn save_plugs(live: std.sync.Shared<std.sync.Mutex<Core>>) needs { Audio, std.sys.Clock } {
+    let had: Vec<(u32, u64)> = std.sync.Shared.with_mutex(live, { c =>
+        let out: Vec<(u32, u64)> = []
+        let x: Vec<u64> = Vec.filled(7, 0)
+        for r in c.racks { if r.status == PLUG_READY && Audio.plug_info(r.door, mut x) == 1 { out.push((r.door, x[6])); Audio.plug_ask(r.door, 1) } }
+        out
+    })
+    let x: Vec<u64> = Vec.filled(7, 0)
+    let until = Audio.now() + 1_000_000_000
+    for h in had { while Audio.now() < until && Audio.plug_info(h.0, mut x) == 1 && x[6] == h.1 && x[0] == PLUG_READY { std.sys.Clock.sleep(std.time.millis(5)) } }
+}
+
+/// Plugins of its own for a mix that nobody hears, with the settings of the ones in use. Gives their
+/// doors, or why the mix cannot be made as it sounds.
+pub fn bounce_plugs(live: std.sync.Shared<std.sync.Mutex<Core>>, mut s: bdaw.Session, n: u64) -> (Vec<u32>, str) needs { Audio, std.sys.Clock } {
+    let doors: Vec<u32> = []
+    let any = false
+    for t in s.mix.strips { for f in t.fx { if f.kind == "au" { any = true } } }
+    if !any { return (doors, "") }
+    save_plugs(live)
+    let dir = std.sync.Shared.with_mutex(live, { c => c.dir.clone() })
+    let x: Vec<u64> = Vec.filled(7, 0)
+    for i in 0..s.mix.strips.len() { for k in 0..s.mix.strips[i].fx.len() {
+        let f = s.mix.strips[i].fx[k].clone()
+        if f.kind != "au" { continue }
+        s.mix.strips[i].fx[k].trip = n
+        s.mix.strips[i].fx[k].door = 0
+        if !f.on && !s.mix.strips[i].rides("fx:${f.id}:on") { continue }
+        let door = open_plug(dir, f.id, f.plug, "", s.rate, true)
+        if door < 0 { return (doors, "${f.label()} no abrió. Apágalo o quítalo para exportar sin él") }
+        doors.push(door.to_u32())
+        let until = Audio.now() + 40_000_000_000
+        while Audio.plug_info(door.to_u32(), mut x) == 1 && x[0] == PLUG_LOADING && Audio.now() < until { std.sys.Clock.sleep(std.time.millis(5)) }
+        if x[0] != PLUG_READY { return (doors, "${f.label()} no abrió${if x[0] == PLUG_FAILED { ": ${plug_error(door.to_u32())}" } else { "" }}. Apágalo o quítalo para exportar sin él") }
+        s.mix.strips[i].fx[k].wait = x[1]
+        s.mix.strips[i].fx[k].door = door.to_u64() + 1
+    } }
+    (doors, "")
+}

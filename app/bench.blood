@@ -1,0 +1,85 @@
+/// Compares the Blood mixer with the plain C reference on the same plan and samples, and proves both
+/// give the same audio. `bench [TRACKS BUSES BLOCK SECONDS]`
+namespace bdaw_app.bench
+
+pub extern service Ref {
+    fn render(ints: [u64], floats: [f32], media: [f32], input: [f32], n: u64,
+        mut transport: [u64], mut state: [f32], mut scratch: [f32], mut work: [f32],
+        mut meters: [f32], mut hw_out: [f32], mut taps: [f32]) -> u32 = "bdawn_ref"
+}
+
+struct Run { transport: Vec<u64>, state: Vec<f32>, scratch: Vec<f32>, work: Vec<f32>, meters: Vec<f32>, hw: Vec<f32>, taps: Vec<f32>, times: Vec<u64> }
+
+priv fn fresh(n: u64) -> Run {
+    Run {
+        transport: Vec.filled(bdaw.T_LEN, 0), state: Vec.filled(bdaw.state_len(), 0.0), scratch: Vec.filled(bdaw.scratch_len(n), 0.0)
+        work: Vec.filled(bdaw.work_len(n), 0.0), meters: Vec.filled(bdaw.meter_len(), 0.0), hw: Vec.filled(2 * n, 0.0), taps: Vec.filled(bdaw.TAPS * 2 * n, 0.0), times: []
+    }
+}
+
+priv fn one(p: bdaw.Plan, media: Vec<f32>, input: Vec<f32>, n: u64, mut r: Run, in_c: bool) needs { Ref, bdaw_app.Audio } {
+    let t0 = bdaw_app.Audio.now()
+    let _ = if in_c {
+        Ref.render(p.ints, p.floats, media, input, n, mut r.transport, mut r.state, mut r.scratch, mut r.work, mut r.meters, mut r.hw, mut r.taps)
+    } else {
+        bdaw.render_block(p.ints, p.floats, media, input, n, mut r.transport, mut r.state, mut r.scratch, mut r.work, mut r.meters, mut r.hw, mut r.taps)
+    }
+    r.times.push(bdaw_app.Audio.now() - t0)
+}
+
+priv fn show(name: str, mut r: Run, budget_ns: u64) needs { std.sys.Stdio } {
+    r.times.sort()
+    let k = r.times.len()
+    let p50 = r.times[k / 2]
+    let p99 = r.times[k * 99 / 100]
+    let p999 = r.times[k * 999 / 1000]
+    let top = r.times[k - 1]
+    bdaw_app.say("$name  p50 ${p50 / 1000} us  p99 ${p99 / 1000} us  p99.9 ${p999 / 1000} us  max ${top / 1000} us  (p99.9 uses ${p999 * 1000 / budget_ns / 10}.${p999 * 1000 / budget_ns % 10}% of the block)")
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let a = std.os.args()
+    let tracks = std.num.parse_u64(a.get_cloned(0) ?? "") ?? 256
+    let buses = std.num.parse_u64(a.get_cloned(1) ?? "") ?? 32
+    let n = std.num.parse_u64(a.get_cloned(2) ?? "") ?? 64
+    let seconds = std.num.parse_u64(a.get_cloned(3) ?? "") ?? 10
+    let s = bdaw.Session.starter("bench", "bench")
+    s.mix.strips = [bdaw.Strip { id: "master", name: "m", kind: "master", slot: 0, hw: 1 }]
+    for b in 0..buses { s.mix.strips.push(bdaw.Strip { id: "b$b", name: "b", kind: "bus", slot: 1 + b, out: "master", db: -3.0 }) }
+    for t in 0..tracks {
+        let to = "b${t % buses}"
+        let fx = "b${(t + 7) % buses}"
+        s.mix.strips.push(bdaw.Strip {
+            id: "t$t", name: "t", kind: "track", slot: 1 + buses + t, out: to, db: -20.0, pan: (t % 9).to_f64() / 4.0 - 1.0
+            sends: [bdaw.Send { bus: fx, db: -12.0, post: true, state: t }]
+        })
+        s.mix.clips.push(bdaw.Clip { id: "c$t", strip: "t$t", take: 1, file: "f", start: 0, frames: std.u32.MAX.to_u64() })
+    }
+    // Forty seconds of noise read by every track from its own place.
+    let media: Vec<f32> = []
+    let seed: u32 = 1
+    for _k in 0..48000 * 40u64 { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); media.push((seed >> 8).to_f32() / 8388608.0 - 1.0) }
+    let refs: Vec<bdaw.MediaRef> = [bdaw.MediaRef { file: "f", offset: 0, frames: media.len() }]
+    let .Ok(p) = (try bdaw.build_plan(s, bdaw.Transport { play: true }, ["master"], refs, 1)) else { bdaw_app.say("no plan"); return 1 }
+    let input: Vec<f32> = Vec.filled(2 * n, 0.0)
+    let blood = fresh(n)
+    let c = fresh(n)
+    let worst: f32 = 0.0
+    let loud: f32 = 0.0
+    let blocks = std.num.min(seconds, 39) * 48000 / n
+    provide { Ref, bdaw_app.Audio } {
+        let _ = bdaw_app.Audio.init(0)
+        for i in 0..blocks {
+            // Alternate who goes first so neither gets the warm cache every time.
+            if i % 2 == 0 { one(p, media, input, n, mut blood, false); one(p, media, input, n, mut c, true) }
+            else { one(p, media, input, n, mut c, true); one(p, media, input, n, mut blood, false) }
+            for k in 0..2 * n { worst = std.f32.max(worst, (blood.hw[k] - c.hw[k]).abs()); loud = std.f32.max(loud, blood.hw[k].abs()) }
+        }
+    }
+    let budget = n * 1_000_000_000 / 48000
+    bdaw_app.say("$tracks tracks, $buses buses, $tracks sends, block $n at 48 kHz, $blocks blocks, one thread")
+    show("Blood", mut blood, budget)
+    show("C    ", mut c, budget)
+    bdaw_app.say("largest difference between both outputs: $worst (signal peak $loud)")
+    0
+}

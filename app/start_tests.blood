@@ -1,0 +1,40 @@
+namespace bdaw_app_tests
+
+test "a session name becomes a folder that can exist" {
+    assert bdaw_app.folder_name("  Mi / canción: 2 ", []) == "Mi - canción- 2"
+    assert bdaw_app.folder_name("..oculta", []) == "oculta"
+    assert bdaw_app.folder_name(" ... ", []) == ""
+    assert bdaw_app.folder_name("Ensayo", ["ENSAYO", "ensayo 2"]) == "Ensayo 3"
+}
+
+priv fn plug(uid: str, ins: u64, outs: u64, chosen: u64) -> bdaw_app.Device {
+    bdaw_app.Device { uid: uid.clone(), name: uid.clone(), inputs: ins, outputs: outs, rate: 48000, min_block: 32, max_block: 4096, latency_in: 0, latency_out: 0, chosen }
+}
+
+test "last time's devices stay while plugged in, and the system's take their place" {
+    let l = bdaw_app.Lobby { devices: [plug("mic", 1, 0, 1), plug("bocinas", 0, 2, 2), plug("interfaz", 2, 2, 0)], prefs: bdaw_app.Prefs { input: "interfaz", output: "interfaz" } }
+    l.settle()
+    assert l.prefs.input == "interfaz" && l.prefs.output == "interfaz"
+    l.devices = [plug("mic", 1, 0, 1), plug("bocinas", 0, 2, 2)]
+    l.settle()
+    assert l.prefs.input == "mic" && l.prefs.output == "bocinas" && !l.prefs.pretend
+    // Listening only is a choice, not a missing device.
+    l.act(.In { uid: "-" })
+    l.settle()
+    assert l.prefs.input == "-"
+    // Without any output only the trial mode is possible.
+    l.devices = []
+    l.settle()
+    assert l.prefs.pretend
+}
+
+test "creating needs a name and never lands on an old session" {
+    let l = bdaw_app.Lobby {}
+    l.act(.Name { text: "  " })
+    l.act(.Create)
+    assert l.done == "" && l.why != ""
+    l.recents = [bdaw_app.Recent { dir: "/m/Demo", name: "Demo", line: "", when: 0, bits: [], lanes: 0 }]
+    l.act(.Name { text: "demo" })
+    l.act(.Create)
+    assert l.done == "demo 2" && l.fresh
+}

@@ -1,0 +1,426 @@
+/// Automation: controls that follow a curve along the song.
+///
+/// A strip has a `Lane` for each control that moves. A lane keeps real values (dB, Hz), and goes from
+/// one dot to the next in a straight line over the travel of the control, so a fade on a fader sounds
+/// like a hand moving it. Switches jump at each dot.
+namespace bdaw
+
+@derive(Copy, std.Json, Eq, Show)
+pub struct Dot { pub at: u64, pub v: f64 }
+
+/// `key` is `db`, `pan`, `mute`, `send:BUS`, `fx:ID:on` or `fx:ID:PARAM`.
+@derive(std.Json, Eq, Show)
+pub struct Lane {
+    pub key: str
+    /// Off keeps the curve without following it.
+    pub on: bool = true
+    pub dots: Vec<Dot> = []
+}
+
+/// More dots than anyone draws. Recorded moves are thinned to what is heard.
+pub const LANE_MOST: u64 = 4000
+
+// How a lane goes between two dots, for the audio thread.
+const M_LINE: u64 = 0
+const M_STEP: u64 = 1
+const M_LOG: u64 = 2
+const M_FADER: u64 = 3
+const M_PAN_L: u64 = 4
+const M_PAN_R: u64 = 5
+const M_BAL_L: u64 = 6
+const M_BAL_R: u64 = 7
+
+/// One control that can follow a curve: its range, how it moves and what it is set to by hand.
+@derive(Eq, Show)
+pub struct Control { pub key: str, pub label: str, pub unit: str, pub lo: f64, pub hi: f64, pub shape: u64, pub set: f64 }
+
+pub fn Control.step(c: Control) -> bool { c.shape == M_STEP }
+
+const FADER_END: f64 = -60.0
+/// Where a fader is for a level, from 0 to 1, with more room near 0 dB.
+pub fn fader_place(db: f64) -> f64 {
+    if db <= FADER_END { 0.0 } else if db < -20.0 { (db - FADER_END) / 40.0 * 0.35 } else { std.f64.min(1.0, 0.35 + (db + 20.0) / 32.0 * 0.65) }
+}
+pub fn fader_db(t: f64) -> f64 {
+    if t <= 0.0 { DB_OFF } else if t < 0.35 { FADER_END + t / 0.35 * 40.0 } else { std.f64.min(DB_MAX, -20.0 + (t - 0.35) / 0.65 * 32.0) }
+}
+
+/// Where the control is in its travel for a value, from 0 to 1, and back.
+pub fn Control.place(c: Control, v: f64) -> f64 {
+    match c.shape {
+        M_FADER => fader_place(v)
+        M_LOG => std.f64.ln(std.f64.max(v, c.lo) / c.lo) / std.f64.ln(c.hi / c.lo)
+        _ => (v - c.lo) / (c.hi - c.lo)
+    }
+}
+pub fn Control.value(c: Control, t: f64) -> f64 {
+    let x = std.f64.clamp(t, 0.0, 1.0)
+    match c.shape {
+        M_FADER => fader_db(x)
+        M_LOG => c.lo * std.f64.pow(c.hi / c.lo, x)
+        M_STEP => if x >= 0.5 { c.hi } else { c.lo }
+        _ => c.lo + x * (c.hi - c.lo)
+    }
+}
+
+/// Every control of strip `i` that can follow a curve. What would change how long an effect takes or
+/// how much memory it needs cannot.
+pub fn Mix.controls(m: Mix, i: u64, rate: u64) -> Vec<Control> {
+    let out: Vec<Control> = []
+    let s = m.strips[i]
+    out.push(Control { key: "db", label: "Volumen", unit: "dB", lo: DB_OFF, hi: DB_MAX, shape: M_FADER, set: s.db })
+    out.push(Control { key: "pan", label: "Panorama", unit: "pan", lo: -1.0, hi: 1.0, shape: M_LINE, set: s.pan })
+    out.push(Control { key: "mute", label: "Silencio", unit: "on", lo: 0.0, hi: 1.0, shape: M_STEP, set: 0.0 })
+    for x in s.sends {
+        let name = if m.find(x.bus) is .Some(k) { m.strips[k].name.clone() } else { x.bus.clone() }
+        out.push(Control { key: "send:${x.bus}", label: "Envío a $name", unit: "dB", lo: DB_OFF, hi: DB_MAX, shape: M_FADER, set: x.db })
+    }
+    for f in s.fx {
+        out.push(Control { key: "fx:${f.id}:on", label: "${f.label()}: encendido", unit: "on", lo: 0.0, hi: 1.0, shape: M_STEP, set: if f.on { 1.0 } else { 0.0 } })
+        let ps = fx_params(f.kind)
+        for n in 0..ps.len() { if fx_moves(f, ps, n, rate) { out.push(fx_control(f, ps, n)) } }
+    }
+    out
+}
+
+/// The control called `key` on strip `i`.
+pub fn Mix.control(m: Mix, i: u64, key: str, rate: u64) -> Option<Control> {
+    let s = m.strips[i]
+    let p = key.split(":")
+    if p[0] == "fx" && p.len() == 3 && p[2] != "on" {
+        let id = std.num.parse_u64(p[1]) ?? 0
+        let .Some(k) = s.fx.find_index { x => x.id == id } else { return .None }
+        let ps = fx_params(s.fx[k].kind)
+        let .Some(n) = ps.find_index { x => x.key == p[2] } else { return .None }
+        return if fx_moves(s.fx[k], ps, n, rate) { .Some(fx_control(s.fx[k], ps, n)) } else { .None }
+    }
+    for c in move m.controls(i, rate) { if c.key == key { return .Some(c) } }
+    .None
+}
+
+priv fn fx_control(f: Fx, ps: Vec<Param>, n: u64) -> Control {
+    let p = ps[n]
+    let band = if p.group.starts_with("Banda") { " (${p.group})" } else { "" }
+    Control {
+        key: "fx:${f.id}:${p.key}", label: "${f.label()}: ${p.label}$band", unit: p.unit.clone(), lo: p.lo, hi: p.hi
+        shape: if p.unit == "on" { M_STEP } else if p.log { M_LOG } else { M_LINE }, set: f.values[n]
+    }
+}
+
+priv fn fx_moves(f: Fx, ps: Vec<Param>, n: u64, rate: u64) -> bool {
+    let p = ps[n]
+    if p.unit == "pick" || p.unit == "n" && p.key == "bands" || p.key == "look" { return false }
+    // A band that is off is left out of the plan, so it cannot be turned on by a curve.
+    if p.key.ends_with(".on") { return false }
+    if p.unit != "on" && p.key != "b1.range" && !p.key.ends_with(".range") { return true }
+    let (a, b) = (f.clone(), f.clone())
+    a.values[n] = p.lo
+    b.values[n] = p.hi
+    fx_size(a, rate) == fx_size(b, rate) && fx_latency(a, rate) == fx_latency(b, rate)
+}
+
+pub fn Strip.lane(s: Strip, key: str) -> Option<u64> { s.lanes.find_index { l => l.key == key } }
+
+/// Whether the control follows a curve now.
+pub fn Strip.rides(s: Strip, key: str) -> bool { if s.lane(key) is .Some(k) { s.lanes[k].on && s.lanes[k].dots.len() > 0 } else { false } }
+
+/// The value of a curve at a place, as the ear gets it.
+pub fn Lane.at(l: Lane, c: Control, pos: u64) -> f64 {
+    let n = l.dots.len()
+    if n == 0 { return c.set }
+    let k = next_dot(l.dots, pos)
+    if k == 0 { return l.dots[0].v }
+    let a = l.dots[k - 1]
+    if k == n || c.step() { return a.v }
+    let b = l.dots[k]
+    let x = c.place(a.v) + (c.place(b.v) - c.place(a.v)) * (pos - a.at).to_f64() / (b.at - a.at).to_f64()
+    c.value(x)
+}
+
+/// First dot after `pos`.
+priv fn next_dot(dots: Vec<Dot>, pos: u64) -> u64 {
+    let (lo, hi) = (0u64, dots.len())
+    while lo < hi { let m = (lo + hi) / 2; if dots[m].at <= pos { lo = m + 1 } else { hi = m } }
+    lo
+}
+
+/// What a control is set to at `pos`: its curve, or what the hand left.
+pub fn Mix.now(m: Mix, i: u64, key: str, pos: u64, rate: u64) -> f64 {
+    let .Some(c) = m.control(i, key, rate) else { return 0.0 }
+    if !m.strips[i].rides(key) { return c.set }
+    let k = m.strips[i].lane(key) ?? 0
+    m.strips[i].lanes[k].at(c, pos)
+}
+
+/// The strip with every fader, send and effect where its curves have it at `pos`, for drawing.
+pub fn Mix.as_heard(m: Mix, i: u64, pos: u64, rate: u64) -> Strip {
+    let s = m.strips[i].clone()
+    for l in m.strips[i].lanes {
+        if !l.on || l.dots.len() == 0 { continue }
+        let .Some(c) = m.control(i, l.key, rate) else { continue }
+        s.put(l.key, l.at(c, pos))
+    }
+    s
+}
+
+/// Sets a control by its key.
+fn Strip.put(mut s: Strip, key: str, v: f64) {
+    match key { "db" => { s.db = v; return }, "pan" => { s.pan = v; return }, "mute" => { s.mute = s.mute || v > 0.5; return }, _ => {} }
+    let p = key.split(":")
+    if p[0] == "send" { for k in 0..s.sends.len() { if s.sends[k].bus == p[1] { s.sends[k].db = v } }; return }
+    let id = std.num.parse_u64(p[1]) ?? 0
+    let .Some(k) = s.fx.find_index { x => x.id == id } else { return }
+    if p[2] == "on" { s.fx[k].on = v > 0.5; return }
+    if fx_params(s.fx[k].kind).find_index({ x => x.key == p[2] }) is .Some(n) { s.fx[k].values[n] = v }
+}
+
+/// Puts `with` in place of the dots from `from` to `to`, both included.
+priv fn Lane.splice(mut l: Lane, from: u64, to: u64, with: Vec<Dot>) {
+    let out: Vec<Dot> = []
+    for d in l.dots { if d.at < from { out.push(d) } }
+    for d in with { out.push(d) }
+    for d in l.dots { if d.at > to { out.push(d) } }
+    l.dots = move out
+}
+
+/// A line drawn by hand, with only the dots it needs.
+pub fn thinned(dots: Vec<Dot>, c: Control) -> Vec<Dot> { thin(dots, c, 0.006) }
+
+/// Leaves out the dots that a straight line between their neighbours already passes through, within
+/// `slack` of the travel of the control. Dots 5 ms apart or less are one move.
+fn thin(dots: Vec<Dot>, c: Control, slack: f64) -> Vec<Dot> {
+    if dots.len() < 3 || c.step() { return dots.clone() }
+    let keep: Vec<bool> = Vec.filled(dots.len(), false)
+    keep[0] = true
+    keep[dots.len() - 1] = true
+    let todo: Vec<(u64, u64)> = [(0u64, dots.len() - 1)]
+    while todo.len() > 0 {
+        let (a, b) = todo.pop() ?? (0, 0)
+        if b < a + 2 { continue }
+        let (pa, pb) = (c.place(dots[a].v), c.place(dots[b].v))
+        let (far, at) = (0.0f64, a)
+        for k in a + 1..b {
+            let t = (dots[k].at - dots[a].at).to_f64() / std.num.max(1, dots[b].at - dots[a].at).to_f64()
+            let off = std.f64.abs(c.place(dots[k].v) - (pa + (pb - pa) * t))
+            if off > far { far = off; at = k }
+        }
+        if far > slack { keep[at] = true; todo.push((a, at)); todo.push((at, b)) }
+    }
+    let out: Vec<Dot> = []
+    for k in 0..dots.len() { if keep[k] { out.push(dots[k]) } }
+    out
+}
+
+/// Moves the whole curve so that it passes through `v` at `pos`, as far as its highest and lowest dots
+/// allow. What was silent stays silent.
+priv fn Lane.shift(mut l: Lane, c: Control, pos: u64, v: f64) {
+    let by = c.place(v) - c.place(l.at(c, pos))
+    for d in l.dots {
+        let p = c.place(d.v)
+        if c.shape == M_FADER && p <= 0.0 { continue }
+        by = std.f64.min(by, 1.0 - p)
+        by = std.f64.max(by, (if c.shape == M_FADER { 0.002 } else { 0.0 }) - p)
+    }
+    for k in 0..l.dots.len() {
+        let p = c.place(l.dots[k].v)
+        if c.shape == M_FADER && p <= 0.0 { continue }
+        l.dots[k].v = c.value(p + by)
+    }
+}
+
+/// Forgets the curves of what is not there any more.
+fn Mix.prune(mut m: Mix) {
+    for i in 0..m.strips.len() {
+        if m.strips[i].lanes.len() == 0 { continue }
+        let s = m.strips[i].clone()
+        m.strips[i].lanes.retain { l =>
+            let p = l.key.split(":")
+            match p[0] {
+                "send" => s.sends.find_index({ x => x.bus == p[1] }).is_some()
+                "fx" => s.fx.find_index({ f => "${f.id}" == p[1] }).is_some()
+                _ => true
+            }
+        }
+    }
+}
+
+/// `auto_set`, `auto_clear` and `auto_mode`, on strip `i`.
+fn edit_lanes(mut m: Mix, i: u64, op: Op, rate: u64) fails { Refused } {
+    let a = op.arguments
+    if op.name == "auto_mode" {
+        if RIDE_MODES.find_index({ k => k == a.kind }).is_none() { fail no("bad_kind", "kind debe ser read, touch, latch u off") }
+        m.strips[i].ride = a.kind.clone()
+        return
+    }
+    if op.name == "auto_clear" {
+        if a.param == "" { m.strips[i].lanes = [] } else { m.strips[i].lanes.retain { l => l.key != a.param } }
+        return
+    }
+    let .Some(c) = m.control(i, a.param, rate) else { fail no("unknown_param", "${m.strips[i].name} no tiene ${a.param} para automatizar. Usa db, pan, mute, send:BUS o fx:ID:PARAM") }
+    let last: u64 = 0
+    for k in 0..a.points.len() {
+        let d = a.points[k]
+        let _ = in_range(.Some(d.v), c.lo, c.hi, c.label)?
+        if d.at > FAR || (k > 0 && d.at <= last) { fail no("bad_points", "Los puntos van en orden y sin repetir lugar") }
+        last = d.at
+    }
+    let k = m.strips[i].lane(a.param) ?? m.strips[i].lanes.len()
+    if k == m.strips[i].lanes.len() { m.strips[i].lanes.push(Lane { key: a.param.clone() }) }
+    if a.on is .Some(on) { m.strips[i].lanes[k].on = on; if a.points.len() == 0 && a.frames == 0 { return } }
+    // Without a stretch the points are the whole curve.
+    let (from, to): (u64, u64) = if a.frames == 0 { (0, FAR) } else { (a.pos, a.pos + a.frames) }
+    for d in a.points { if d.at < from || d.at > to { fail no("bad_points", "Hay puntos fuera del tramo") } }
+    m.strips[i].lanes[k].splice(from, to, a.points)
+    if m.strips[i].lanes[k].dots.len() > LANE_MOST { fail no("too_big", "Caben $LANE_MOST puntos en una curva") }
+    if m.strips[i].lanes[k].dots.len() == 0 { drop_at(mut m.strips[i].lanes, k) }
+}
+
+pub const RIDE_MODES: [str; 4] = ["read", "touch", "latch", "off"]
+
+/// The control an operation moves and where to, when it can follow a curve.
+fn moved_by(m: Mix, i: u64, op: Op) -> Option<(str, f64)> {
+    let a = op.arguments
+    match op.name {
+        "fader_set" => .Some(("db", a.db ?? 0.0))
+        "pan_set" => .Some(("pan", a.pan ?? 0.0))
+        "mute_set" => .Some(("mute", if a.on ?? false { 1.0 } else { 0.0 }))
+        "send_set" => .Some(("send:${a.bus}", a.db ?? 0.0))
+        "fx_set" => {
+            let .Some(k) = m.fx_find(i, a.fx) else { return .None }
+            let id = m.strips[i].fx[k].id
+            if a.param != "" && a.param != "side" { .Some(("fx:$id:${a.param}", a.value ?? 0.0)) } else if a.on is .Some(b) { .Some(("fx:$id:on", if b { 1.0 } else { 0.0 })) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+/// A control in somebody's hand while the music plays.
+struct Ride { who: str, strip: str, key: str, dots: Vec<Dot>, was: f64, latch: bool }
+
+/// A hand moved a control with a curve, or on a strip that records moves. `was` is the mix before.
+fn Studio.steer(mut st: Studio, mut m: Mix, was: Mix, who: str, held: bool, op: Op) {
+    let rate = st.session.rate
+    for id in op.arguments.targets {
+        let (i, j) = (m.find(id) ?? 0, was.find(id) ?? 0)
+        let .Some(x) = moved_by(m, i, op) else { continue }
+        let (key, v) = x
+        let .Some(c) = m.control(i, key, rate) else { continue }
+        let .Some(before) = was.control(j, key, rate) else { continue }
+        let records = st.transport.play && (m.strips[i].ride == "touch" || m.strips[i].ride == "latch")
+        if records && held && !c.step() {
+            let r = st.rides.find_index({ r => r.strip == id && r.key == key }) ?? st.rides.len()
+            if r == st.rides.len() {
+                st.rides.push(Ride { who: who.clone(), strip: id.clone(), key: key.clone(), dots: [], was: before.set, latch: m.strips[i].ride == "latch" })
+            }
+            st.note_ride(mut m, r, v)
+            continue
+        }
+        let lane = m.strips[i].lane(key)
+        if c.step() {
+            // A switch pressed while playing leaves a dot there, and holds until the next one.
+            if !records { continue }
+            m.strips[i].put_back(key, before.set, was.strips[j].mute)
+            let k = lane ?? m.strips[i].lanes.len()
+            if lane.is_none() { m.strips[i].lanes.push(Lane { key: key.clone(), dots: [Dot { at: 0, v: if key == "mute" { 0.0 } else { before.set } }] }) }
+            m.strips[i].lanes[k].splice(st.heard, st.heard, [Dot { at: st.heard, v }])
+            continue
+        }
+        if !m.strips[i].rides(key) || st.rides.find_index({ r => r.strip == id && r.key == key }).is_some() { continue }
+        // Otherwise the whole curve goes up or down with the hand.
+        m.strips[i].put_back(key, before.set, false)
+        m.strips[i].lanes[lane ?? 0].shift(c, st.heard, v)
+    }
+}
+
+fn Strip.put_back(mut s: Strip, key: str, v: f64, mute: bool) { if key == "mute" { s.mute = mute } else { s.put(key, v) } }
+
+/// Writes down where the control is now. When a cycle came round, what was written so far is kept first.
+fn Studio.note_ride(mut st: Studio, mut m: Mix, r: u64, v: f64) {
+    let n = st.rides[r].dots.len()
+    if n > 0 && st.heard < st.rides[r].dots[n - 1].at {
+        let end = if st.session.cues.cycle.on { std.num.max(st.session.cues.cycle.to, st.rides[r].dots[n - 1].at) } else { st.rides[r].dots[n - 1].at }
+        keep_ride(mut m, st.rides[r], end, st.session.rate)
+        st.rides[r].dots = []
+        n = 0
+    }
+    if n > 0 && st.rides[r].dots[n - 1].at == st.heard { st.rides[r].dots[n - 1].v = v } else { st.rides[r].dots.push(Dot { at: st.heard, v }) }
+}
+
+/// Puts a finished move into its curve, up to `end`. Before and after it the curve stays as it was.
+fn keep_ride(mut m: Mix, r: Ride, end: u64, rate: u64) {
+    if r.dots.len() == 0 { return }
+    let .Some(i) = m.find(r.strip) else { return }
+    let .Some(c) = m.control(i, r.key, rate) else { return }
+    let old = Lane { key: r.key.clone() }
+    if m.strips[i].lane(r.key) is .Some(k) { old = m.strips[i].lanes[k].clone() }
+    let stay = Control { set: r.was, ..c.clone() }
+    let from = r.dots[0].at
+    let last = r.dots[r.dots.len() - 1]
+    let all = r.dots.clone()
+    if end > last.at { all.push(Dot { at: end, v: last.v }) }
+    all = thin(all, c, 0.002)
+    // A tenth of a second to go back, as a hand would.
+    let back = std.num.max(end, last.at) + rate / 10
+    let with: Vec<Dot> = []
+    if from > 0 { with.push(Dot { at: from - 1, v: old.at(stay, from - 1) }) }
+    for d in all { with.push(d) }
+    with.push(Dot { at: back, v: old.at(stay, back) })
+    let k = m.strips[i].lane(r.key) ?? m.strips[i].lanes.len()
+    if k == m.strips[i].lanes.len() { m.strips[i].lanes.push(Lane { key: r.key.clone() }) }
+    m.strips[i].lanes[k].on = true
+    m.strips[i].lanes[k].splice(if from > 0 { from - 1 } else { 0 }, back, with)
+    if m.strips[i].lanes[k].dots.len() > LANE_MOST { m.strips[i].lanes[k].dots.truncate(LANE_MOST) }
+    m.strips[i].put(r.key, r.was)
+}
+
+/// Ends the moves of `who`, or everybody's when it is empty. A latched control stays until the music stops.
+fn Studio.let_go(mut st: Studio, mut m: Mix, who: str, stop: bool) {
+    let left: Vec<Ride> = []
+    let rides = st.rides.clone()
+    st.rides = []
+    for r in move rides {
+        if !stop && (who != "" && r.who != who || r.latch) { left.push(move r); continue }
+        // Held past the end of a cycle, it stays to that end.
+        let y = st.session.cues.cycle
+        let past = r.dots.len() > 0 && st.heard < r.dots[r.dots.len() - 1].at
+        keep_ride(mut m, r, if past && y.on { y.to } else { st.heard }, st.session.rate)
+    }
+    st.rides = move left
+}
+
+/// Controls in somebody's hand, as strip and key: they do as the hand says, not as the curve does.
+pub fn Studio.held(st: Studio) -> Vec<(str, str)> { [(r.strip.clone(), r.key.clone()) for r in st.rides] }
+
+/// What hands are writing now, for drawing.
+pub fn Studio.writing(st: Studio) -> Vec<(str, str, Vec<Dot>)> { [(r.strip.clone(), r.key.clone(), r.dots.clone()) for r in st.rides] }
+
+/// Ends every move, before the studio stops by itself.
+pub fn Studio.end_rides(mut st: Studio) {
+    let mix = st.session.mix.clone()
+    if st.rides.len() == 0 { return }
+    st.let_go(mut mix, "", true)
+    st.session.mix = move mix
+    st.session.revision += 1
+}
+
+/// Ends the moves of somebody who left. Says if there were any.
+pub fn Studio.release(mut st: Studio, who: str) -> bool {
+    if st.rides.find_index({ r => r.who == who }).is_none() { return false }
+    let mix = st.session.mix.clone()
+    st.let_go(mut mix, who, false)
+    st.session.mix = move mix
+    st.session.revision += 1
+    true
+}
+
+/// The session as it has to sound, with the held controls off their curves.
+pub fn Studio.sounding(st: Studio) -> Session {
+    let s = st.session.clone()
+    for i in 0..s.mix.strips.len() {
+        let off = s.mix.strips[i].ride == "off"
+        for k in 0..s.mix.strips[i].lanes.len() {
+            if off || st.rides.find_index({ r => r.strip == s.mix.strips[i].id && r.key == s.mix.strips[i].lanes[k].key }).is_some() { s.mix.strips[i].lanes[k].on = false }
+        }
+    }
+    s
+}

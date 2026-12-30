@@ -1,0 +1,649 @@
+/// Realtime mixer. `render_block` runs on the audio thread: it only reads the immutable plan that
+/// `bdaw.plan` built and writes buffers the host allocated beforehand. No heap, locks, I/O or logs.
+///
+/// The plan is two flat arrays, so the host can publish it with one atomic exchange.
+/// ints:   header (`H_*`), then `H_ORDER` slot numbers in processing order, slot records (`S_*`),
+///         send records (`N_*`) grouped by source, clip records (`C_*`) grouped by slot.
+/// floats: `FH` header values (glide, metronome gain, rate, samples in a beat), then 4 per slot (gain,
+///         pan L, pan R, one when it may be heard), then 1 per send, then the chain of every slot with effects: how many,
+///         and a record (`R_*` in `chain.blood`) for each.
+///
+/// Effects may hold the sound back. The plan says how much every path has to wait so that all of them
+/// meet in time: a slot whose sound must wait writes it to a ring and each path reads its own delay.
+namespace bdaw
+
+pub const PLAN_MAGIC: u64 = 0x4244_4157_0001
+pub const H_MAGIC: u64 = 0
+pub const H_SLOTS: u64 = 1
+pub const H_ORDER: u64 = 2
+pub const H_PLAY: u64 = 3
+pub const H_LOCATE_SEQ: u64 = 4
+pub const H_LOCATE_POS: u64 = 5
+pub const H_REC: u64 = 6
+pub const H_SENDS: u64 = 7
+pub const H_CLIPS: u64 = 8
+/// Eight monitor taps: slot number plus one, or zero for silence.
+pub const H_TAP0: u64 = 9
+pub const H_SEQ: u64 = 17
+/// Length of a beat in samples times 65536, and beats in a bar.
+pub const H_BEAT: u64 = 18
+pub const H_BAR: u64 = 19
+/// Samples the first output runs behind the transport because of its effects.
+pub const H_LATE: u64 = 20
+/// One when the metronome sounds with the music, and samples of count before a take.
+pub const H_CLICK: u64 = 21
+pub const H_WAIT: u64 = 22
+/// The stretch that repeats. `H_TO` is zero when nothing does.
+pub const H_FROM: u64 = 23
+pub const H_TO: u64 = 24
+/// Curves of controls, after the clips.
+pub const H_LANES: u64 = 25
+/// Effects made by others: how many, and where their records are.
+pub const H_PLUGS: u64 = 26
+pub const H_PLUGS_AT: u64 = 27
+pub const H_LEN: u64 = 28
+
+pub const S_ACTIVE: u64 = 0
+pub const S_KIND: u64 = 1
+pub const S_INPUT: u64 = 2
+pub const S_MONITOR: u64 = 3
+pub const S_OUT: u64 = 4
+pub const S_HW: u64 = 5
+pub const S_SEND0: u64 = 6
+pub const S_SENDN: u64 = 7
+pub const S_CLIP0: u64 = 8
+pub const S_CLIPN: u64 = 9
+/// Where the effects of the slot are in `floats`, or zero.
+pub const S_FX: u64 = 10
+/// Page of its ring plus one, the length of the ring, and how long its main output waits.
+pub const S_RING: u64 = 11
+pub const S_RLEN: u64 = 12
+pub const S_WAIT: u64 = 13
+/// One when both sides differ: it reads two inputs and pans as a balance.
+pub const S_WIDE: u64 = 14
+/// Its curves: where the first is in `ints`, how many, and how late the sound is at the fader.
+pub const S_LANE0: u64 = 15
+pub const S_LANEN: u64 = 16
+pub const S_LATE: u64 = 17
+pub const S_LEN: u64 = 18
+
+pub const N_DST: u64 = 0
+pub const N_POST: u64 = 1
+pub const N_STATE: u64 = 2
+pub const N_WAIT: u64 = 3
+pub const N_LEN: u64 = 4
+
+pub const C_START: u64 = 0
+pub const C_MEDIA: u64 = 1
+pub const C_FRAMES: u64 = 2
+/// The bits of its gain, then the length of each fade.
+pub const C_GAIN: u64 = 3
+pub const C_IN: u64 = 4
+pub const C_OUT: u64 = 5
+/// How far its right side lies from its left in the media, or zero when it has one side.
+pub const C_SIDE: u64 = 6
+pub const C_LEN: u64 = 7
+
+/// What a curve moves, which send or number of `floats`, where its dots are in `ints`, how many, how it
+/// goes between them, and how late the sound is there. A dot is a place and the bits of a value: the
+/// logarithm for `M_LOG`, the travel for `M_FADER`.
+pub const A_WHAT: u64 = 0
+pub const A_ARG: u64 = 1
+pub const A_DOT0: u64 = 2
+pub const A_DOTN: u64 = 3
+pub const A_SHAPE: u64 = 4
+pub const A_LATE: u64 = 5
+pub const A_LEN: u64 = 6
+const W_GAIN: u64 = 0
+const W_PAN: u64 = 1
+const W_MUTE: u64 = 2
+const W_SEND: u64 = 3
+const W_FX: u64 = 4
+/// Curves are worked out at every multiple of this on the timeline, so a block of any length gives the same.
+const GRID: u64 = 32
+
+pub const FH: u64 = 4
+pub const F_SLOT: u64 = 4
+
+pub const MAX_SLOTS: u64 = 512
+pub const MAX_SENDS: u64 = 2048
+/// Per slot: gain, pan L, pan R, initialised flag. Then per send: gain, initialised flag.
+pub const STATE_SLOT: u64 = 4
+pub const STATE_SEND: u64 = 2
+/// Per slot: peak before the fader, peak after it, and how much its dynamics hold back (0 to 1).
+pub const METER_SLOT: u64 = 3
+pub const TAPS: u64 = 8
+
+/// Transport words the host keeps between blocks: position, last locate, playing, recording.
+pub const T_POS: u64 = 0
+pub const T_LOCATE: u64 = 1
+pub const T_PLAYING: u64 = 2
+pub const T_REC: u64 = 3
+pub const T_REC_START: u64 = 4
+/// Blocks since the start, so effects notice when they were not called.
+pub const T_COUNT: u64 = 5
+/// Samples of count left, the last take that asked for one, and whether the cycle came round.
+pub const T_WAIT: u64 = 6
+pub const T_TAKE: u64 = 7
+pub const T_ROUND: u64 = 8
+pub const T_LEN: u64 = 16
+/// The cut where a cycle comes round is softened over this many samples. No cycle may be shorter
+/// than the largest block.
+const SEAM: u64 = 64
+pub const CYCLE_MIN: u64 = 8192
+
+/// After the mix: the sound around one effect for its picture, the rings, and the pool of effects.
+pub const WATCH_AT: u64 = MAX_SLOTS * STATE_SLOT + MAX_SENDS * STATE_SEND
+pub const RINGS_AT: u64 = WATCH_AT + WATCH_LEN
+pub const RINGS: u64 = 1 << 22
+pub const POOL_AT: u64 = RINGS_AT + RINGS
+pub fn state_len() -> u64 { POOL_AT + POOL }
+pub fn meter_len() -> u64 { MAX_SLOTS * METER_SLOT }
+pub fn scratch_len(max_block: u64) -> u64 { MAX_SLOTS * 2 * max_block }
+
+const SETTLED: f32 = 0.000001
+
+/// Adds `src * gain` to `dst`, gliding `gain` from `from` to `to` with one pole per sample.
+/// Returns the gain reached.
+@inline
+priv fn mix_glide(mut dst: [f32], src: [f32], from: f32, to: f32, coef: f32) -> f32 {
+    let n = std.num.min(dst.len(), src.len())
+    if (from - to).abs() <= SETTLED {
+        if to != 0.0 { mix_const(mut dst, src, to) }
+        return to
+    }
+    let g = from
+    for i in 0..n {
+        g += (to - g) * coef
+        dst[i] += src[i] * g
+    }
+    g
+}
+
+@inline
+priv fn mix_const(mut dst: [f32], src: [f32], g: f32) {
+    let n = std.num.min(dst.len(), src.len())
+    let v = std.simd.f32x4.splat(g)
+    let i: u64 = 0
+    while i + 4 <= n {
+        let sum = std.simd.f32x4.load_slice(dst, i) + std.simd.f32x4.load_slice(src, i) * v
+        std.simd.f32x4.store_slice(sum, mut dst, i)
+        i += 4
+    }
+    while i < n { dst[i] += src[i] * g; i += 1 }
+}
+
+/// Same glide for the fader stage, where the source and the destination are one buffer.
+@inline
+priv fn scale_glide(mut buf: [f32], from: f32, to: f32, coef: f32) -> f32 {
+    if (from - to).abs() <= SETTLED {
+        if to != 1.0 {
+            for i in 0..buf.len() { buf[i] = buf[i] * to }
+        }
+        return to
+    }
+    let g = from
+    for i in 0..buf.len() {
+        g += (to - g) * coef
+        buf[i] = buf[i] * g
+    }
+    g
+}
+
+/// Where a glide is after `n` samples.
+@inline
+priv fn reach(from: f32, to: f32, coef: f32, n: u64) -> f32 {
+    let g = to + (from - to) * std.f32.exp(n.to_f32() * std.f32.ln(1.0 - coef))
+    if (g - to).abs() <= SETTLED { to } else { g }
+}
+
+/// Adds `src` with a gain that goes in a straight line from `from` to `to`.
+@inline
+priv fn mix_ramp(mut dst: [f32], src: [f32], from: f32, to: f32) {
+    if from == to { if to != 0.0 { mix_const(mut dst, src, to) }; return }
+    let n = std.num.min(dst.len(), src.len())
+    let step = (to - from) / n.to_f32()
+    let g = from
+    for i in 0..n { g += step; dst[i] += src[i] * g }
+}
+
+@inline
+priv fn peak(xs: [f32]) -> f32 {
+    let n = xs.len()
+    let hi = std.simd.f32x4.splat(0.0)
+    let i: u64 = 0
+    while i + 4 <= n {
+        hi = std.simd.f32x4.max(hi, std.simd.f32x4.abs(std.simd.f32x4.load_slice(xs, i)))
+        i += 4
+    }
+    let p = std.simd.f32x4.reduce_max(hi)
+    while i < n { p = std.f32.max(p, xs[i].abs()); i += 1 }
+    p
+}
+
+/// Renders one block of `n` frames. `input` and `hw_out` are planar, `n` frames per channel; `taps`
+/// is planar stereo per tap. Returns 0, or a nonzero code when the plan does not fit the buffers.
+pub fn render_block(
+    ints: [u64], floats: [f32], media: [f32], input: [f32], n: u64,
+    mut transport: [u64], mut state: [f32], mut scratch: [f32], mut work: [f32],
+    mut meters: [f32], mut hw_out: [f32], mut taps: [f32],
+) -> u32 {
+    std.slice.fill(mut hw_out, 0.0)
+    std.slice.fill(mut taps, 0.0)
+    if n == 0 || ints.len() < H_LEN || ints[H_MAGIC] != PLAN_MAGIC { return 1 }
+    let slots = ints[H_SLOTS]
+    let order_n = ints[H_ORDER]
+    let slot_base = H_LEN + order_n
+    let send_base = slot_base + slots * S_LEN
+    let clip_base = send_base + ints[H_SENDS] * N_LEN
+    if slots > MAX_SLOTS || ints[H_SENDS] > MAX_SENDS { return 2 }
+    if ints.len() < clip_base + ints[H_CLIPS] * C_LEN + ints[H_LANES] * A_LEN { return 2 }
+    if floats.len() < FH + slots * F_SLOT + ints[H_SENDS] { return 2 }
+    if scratch.len() < slots * 2 * n || work.len() < work_len(n) { return 3 }
+    if transport.len() < T_LEN || state.len() < POOL_AT || meters.len() < meter_len() { return 3 }
+    let coef = floats[0]
+    transport[T_COUNT] = (transport[T_COUNT] + 1) & 0xFFFFF
+    let count = transport[T_COUNT].to_f32()
+
+    if ints[H_LOCATE_SEQ] != transport[T_LOCATE] {
+        transport[T_LOCATE] = ints[H_LOCATE_SEQ]
+        transport[T_POS] = ints[H_LOCATE_POS]
+        transport[T_ROUND] = 0
+    }
+    let pos = transport[T_POS]
+    let recording = ints[H_PLAY] != 0 && ints[H_REC] != 0
+    if recording && transport[T_TAKE] != ints[H_REC] {
+        // Counts only when nothing was playing, and in whole blocks, so the music starts on a block.
+        transport[T_TAKE] = ints[H_REC]
+        transport[T_REC_START] = pos
+        transport[T_WAIT] = if transport[T_PLAYING] == 0 { (ints[H_WAIT] + n - 1) / n * n } else { 0 }
+    }
+    if !recording { transport[T_WAIT] = 0 }
+    let wait = transport[T_WAIT]
+    let playing = ints[H_PLAY] != 0 && wait == 0
+    // Where the cycle comes round inside this block, or its end.
+    let (cut, back) = if playing && ints[H_TO] > 0 && pos < ints[H_TO] && pos + n >= ints[H_TO] { (ints[H_TO] - pos, true) } else { (n, false) }
+    let clock = Clock { pos, cut, from: ints[H_FROM], to: ints[H_TO], round: transport[T_ROUND] == 1, play: playing, n }
+    transport[T_REC] = if recording { ints[H_REC] } else { 0 }
+    transport[T_PLAYING] = if playing { 1 } else { 0 }
+
+    // A slot that left the plan must not glide from an old value when it comes back.
+    for s in 0..slots {
+        if ints[slot_base + s * S_LEN + S_ACTIVE] == 0 {
+            state[s * STATE_SLOT + 3] = 0.0
+        } else {
+            std.slice.fill(mut scratch[s * 2 * n..(s + 1) * 2 * n], 0.0)
+        }
+    }
+
+    let in_ch = input.len() / n
+    let out_ch = hw_out.len() / n
+    for k in 0..order_n {
+        let s = ints[H_LEN + k]
+        let r = slot_base + s * S_LEN
+        let at = s * 2 * n
+        let _ = std.slice.copy_from(mut work[0..2 * n], scratch[at..at + 2 * n])
+
+        if ints[r + S_KIND] == 0 {
+            // A track: its input when monitored, plus the clips under this block. One side feeds both.
+            let wide = ints[r + S_WIDE]
+            for side in 0..1 + wide {
+                let ch = ints[r + S_INPUT] + side
+                if ints[r + S_MONITOR] != 0 && ch > side && ch <= in_ch {
+                    mix_const(mut work[side * n..(side + 1) * n], input[(ch - 1) * n..ch * n], 1.0)
+                }
+            }
+            if playing {
+                let c0 = ints[r + S_CLIP0]
+                for c in c0..c0 + ints[r + S_CLIPN] {
+                    let q = clip_base + c * C_LEN
+                    for side in 0..1 + wide {
+                        let out = side * n
+                        play_clip(ints, q, media, pos, transport[T_ROUND] == 1, side, wide == 1, mut work[out..out + cut])
+                        if cut < n { play_clip(ints, q, media, ints[H_FROM], true, side, wide == 1, mut work[out + cut..out + n]) }
+                    }
+                }
+            }
+            if wide == 0 { std.slice.copy_within(mut work, n, 0, n) }
+        }
+
+        let pre = std.f32.max(peak(work[0..n]), peak(work[n..2 * n]))
+        meters[s * METER_SLOT] = pre
+        meters[s * METER_SLOT + 2] = 0.0
+        let x = ints[r + S_FX]
+        if x > 0 && x < floats.len() {
+            let now = Now { rate: floats[2], coef, n, pos, beat: floats[3], play: playing, side: false, count }
+            meters[s * METER_SLOT + 2] = run_chain(floats, x, now, WATCH_AT, RINGS_AT, POOL_AT, ints, ints[r + S_LANE0], ints[r + S_LANEN], clock, mut state, mut work)
+        }
+
+        let st = s * STATE_SLOT
+        let f = FH + s * F_SLOT
+        if state[st + 3] == 0.0 {
+            for j in 0..3u64 { state[st + j] = floats[f + j] }
+            state[st + 3] = 1.0
+        }
+
+        let send0 = ints[r + S_SEND0]
+        let sendn = ints[r + S_SENDN]
+        let g0 = state[st]
+        let ridden = ints[r + S_LANEN] > 0
+        if ridden {
+            let code = ride_stage(ints, floats, r, s, send_base, FH + slots * F_SLOT, clock, coef, count, mut state, mut scratch, mut work)
+            if code != 0 { return code }
+        } else if ints[r + S_RING] == 0 {
+            send_stage(ints, floats, send_base, FH + slots * F_SLOT, send0, sendn, 0, n, coef, mut state, mut scratch, work)
+            state[st] = scale_glide(mut work[0..n], g0, floats[f], coef)
+            let _ = scale_glide(mut work[n..2 * n], g0, floats[f], coef)
+            send_stage(ints, floats, send_base, FH + slots * F_SLOT, send0, sendn, 1, n, coef, mut state, mut scratch, work)
+        } else {
+            let ring = RINGS_AT + (ints[r + S_RING] - 1) * PAGE
+            let rlen = ints[r + S_RLEN]
+            if ring + RING_HEAD + 2 * rlen > state.len() || rlen < n { return 2 }
+            ring_write(mut state, ring, rlen, (s + 1).to_f32() + rlen.to_f32() * 1024.0, count, n, work)
+            let g1 = reach(g0, floats[f], coef, n)
+            for e in send0..send0 + sendn {
+                let q = send_base + e * N_LEN
+                let z = MAX_SLOTS * STATE_SLOT + ints[q + N_STATE] * STATE_SEND
+                let to = floats[FH + slots * F_SLOT + e]
+                if state[z + 1] == 0.0 { state[z] = to; state[z + 1] = 1.0 }
+                let (a, b) = (state[z], reach(state[z], to, coef, n))
+                state[z] = b
+                ring_read(state, ring, rlen, std.num.min(ints[q + N_WAIT], rlen - n), n, mut work, 6)
+                let d = ints[q + N_DST] * 2 * n
+                let (from, till) = if ints[q + N_POST] == 1 { (a * g0, b * g1) } else { (a, b) }
+                mix_ramp(mut scratch[d..d + n], work[6 * n..7 * n], from, till)
+                mix_ramp(mut scratch[d + n..d + 2 * n], work[7 * n..8 * n], from, till)
+            }
+            let wait = std.num.min(ints[r + S_WAIT], rlen - n)
+            if wait > 0 { ring_read(state, ring, rlen, wait, n, mut work, 0) }
+            let _ = scale_glide(mut work[0..n], g0, floats[f], coef)
+            state[st] = scale_glide(mut work[n..2 * n], g0, floats[f], coef)
+        }
+
+        if !ridden {
+            state[st + 1] = scale_glide(mut work[0..n], state[st + 1], floats[f + 1], coef)
+            state[st + 2] = scale_glide(mut work[n..2 * n], state[st + 2], floats[f + 2], coef)
+        }
+        meters[s * METER_SLOT + 1] = std.f32.max(peak(work[0..n]), peak(work[n..2 * n]))
+
+        let out = ints[r + S_OUT]
+        if out > 0 {
+            let d = (out - 1) * 2 * n
+            mix_const(mut scratch[d..d + 2 * n], work[0..2 * n], 1.0)
+        }
+        let hw = ints[r + S_HW]
+        if hw > 0 && hw + 1 <= out_ch {
+            mix_const(mut hw_out[(hw - 1) * n..(hw + 1) * n], work[0..2 * n], 1.0)
+        }
+        for t in 0..TAPS {
+            if ints[H_TAP0 + t] == s + 1 && taps.len() >= (t + 1) * 2 * n {
+                let _ = std.slice.copy_from(mut taps[t * 2 * n..(t + 1) * 2 * n], work[0..2 * n])
+            }
+        }
+    }
+    if ints[H_BEAT] > 65536 {
+        if playing && ints[H_CLICK] != 0 {
+            metronome(ints, floats, pos, ints[H_LATE], 0, cut, n, mut hw_out, mut taps)
+            if cut < n { metronome(ints, floats, ints[H_FROM], ints[H_LATE], cut, n, n, mut hw_out, mut taps) }
+        }
+        // The count keeps the beat of the place where the music will start.
+        if wait > 0 { metronome(ints, floats, pos + ints[H_WAIT], wait, 0, n, n, mut hw_out, mut taps) }
+    }
+    if wait > 0 { transport[T_WAIT] = wait - std.num.min(wait, n) }
+    if back { transport[T_ROUND] = 1 }
+    if playing { transport[T_POS] = if back { ints[H_FROM] + n - cut } else { pos + n } }
+    0
+}
+
+/// Where a block is on the timeline: from `cut` on it goes on from the start of the cycle.
+@derive(Copy)
+struct Clock { pos: u64, cut: u64, from: u64, to: u64, round: bool, play: bool, n: u64 }
+
+/// Place on the timeline of sample `i` of a sound that comes `late`, `ahead` samples early.
+@inline
+fn Clock.at(c: Clock, i: u64, late: u64, ahead: u64) -> u64 {
+    if !c.play { return c.pos }
+    let p = (if i >= c.cut { c.from + (i - c.cut) } else { c.pos + i }) + ahead
+    if c.to > 0 && (c.round || i >= c.cut) && p < c.from + late { return p + (c.to - c.from) - std.num.min(late, p + (c.to - c.from)) }
+    p - std.num.min(late, p)
+}
+
+/// Value of the curve at `q` of `ints`, as it is stored.
+fn lane_raw(ints: [u64], q: u64, pos: u64) -> f32 {
+    let at = ints[q + A_DOT0]
+    let n = ints[q + A_DOTN]
+    let (lo, hi) = (0u64, n)
+    while lo < hi { let m = (lo + hi) / 2; if ints[at + 2 * m] <= pos { lo = m + 1 } else { hi = m } }
+    if lo == 0 { return std.f32.from_bits(ints[at + 1].to_u32()) }
+    let a = std.f32.from_bits(ints[at + 2 * lo - 1].to_u32())
+    if lo == n || ints[q + A_SHAPE] == M_STEP { return a }
+    let b = std.f32.from_bits(ints[at + 2 * lo + 1].to_u32())
+    let from = ints[at + 2 * lo - 2]
+    a + (b - a) * ((pos - from).to_f32() / (ints[at + 2 * lo] - from).to_f32())
+}
+
+/// What the stored value means to the sound: a gain, or the number an effect expects.
+@inline
+fn lane_real(shape: u64, x: f32) -> f32 {
+    match shape {
+        M_LOG => std.f32.exp(x)
+        M_FADER => if x <= 0.0 { 0.0 } else if x < 0.35 { from_db(-60.0 + x / 0.35 * 40.0) } else { from_db(-20.0 + (x - 0.35) / 0.65 * 32.0) }
+        M_PAN_L => std.f32.cos((x + 1.0) * 0.7853982)
+        M_PAN_R => std.f32.sin((x + 1.0) * 0.7853982)
+        M_BAL_L => std.f32.min(1.0, 1.0 - x)
+        M_BAL_R => std.f32.min(1.0, 1.0 + x)
+        _ => x
+    }
+}
+
+/// Fills `out` with the curve at `q`. `ahead` makes up for the glide that comes after.
+priv fn lane_fill(ints: [u64], q: u64, shape: u64, c: Clock, late: u64, ahead: u64, mut out: [f32]) {
+    let i: u64 = 0
+    while i < c.n {
+        let p = c.at(i, late, ahead)
+        let base = p / GRID * GRID
+        let a = lane_real(shape, lane_raw(ints, q, base))
+        if !c.play { std.slice.fill(mut out, lane_real(shape, lane_raw(ints, q, p))); return }
+        let b = lane_real(shape, lane_raw(ints, q, base + GRID))
+        let step = (b - a) / GRID.to_f32()
+        let end = std.num.min(c.n, i + GRID - (p - base))
+        if i < c.cut { end = std.num.min(end, c.cut) }
+        for k in i..end { out[k] = a + step * (p - base + (k - i)).to_f32() }
+        i = end
+    }
+}
+
+/// The curve of `what` in the slot at `r`, or zero.
+@inline
+priv fn lane_of(ints: [u64], r: u64, what: u64, arg: u64) -> u64 {
+    for k in 0..ints[r + S_LANEN] {
+        let q = ints[r + S_LANE0] + k * A_LEN
+        if ints[q + A_WHAT] == what && ints[q + A_ARG] == arg { return q }
+    }
+    0
+}
+
+/// Turns the wanted gains in `xs` into gains without steps, from `g` on. Returns the last one.
+@inline
+priv fn soften(mut xs: [f32], g0: f32, coef: f32) -> f32 {
+    let g = g0
+    for i in 0..xs.len() { g += (xs[i] - g) * coef; xs[i] = g }
+    g
+}
+
+/// Sends, fader and panorama of a strip with curves. Gains are worked out for each sample, in the
+/// channels of `work` from 8 on, for the moment the sound had when it was played.
+priv fn ride_stage(
+    ints: [u64], floats: [f32], r: u64, s: u64, send_base: u64, fbase: u64, c: Clock, coef: f32, count: f32,
+    mut state: [f32], mut scratch: [f32], mut work: [f32],
+) -> u32 {
+    let n = c.n
+    let st = s * STATE_SLOT
+    let f = FH + s * F_SLOT
+    let late = ints[r + S_LATE]
+    let ahead = (1.0 / coef).to_u64()
+    let (vol, mute, pan) = (lane_of(ints, r, W_GAIN, 0), lane_of(ints, r, W_MUTE, 0), lane_of(ints, r, W_PAN, 0))
+    let ringed = ints[r + S_RING] != 0
+    let ring = if ringed { RINGS_AT + (ints[r + S_RING] - 1) * PAGE } else { 0 }
+    let rlen = ints[r + S_RLEN]
+    if ringed {
+        if ring + RING_HEAD + 2 * rlen > state.len() || rlen < n { return 2 }
+        ring_write(mut state, ring, rlen, (s + 1).to_f32() + rlen.to_f32() * 1024.0, count, n, work)
+    } else { let _ = std.slice.copy_within(mut work, 6 * n, 0, 2 * n) }
+    let g0 = state[st]
+    let have: u64 = 0xFFFF_FFFF_FFFF
+    for e in ints[r + S_SEND0]..ints[r + S_SEND0] + ints[r + S_SENDN] {
+        let q = send_base + e * N_LEN
+        let z = MAX_SLOTS * STATE_SLOT + ints[q + N_STATE] * STATE_SEND
+        let wait = if ringed { std.num.min(ints[q + N_WAIT], rlen - n) } else { 0 }
+        if ringed { ring_read(state, ring, rlen, wait, n, mut work, 6) }
+        let own = lane_of(ints, r, W_SEND, e)
+        if own > 0 { lane_fill(ints, own, ints[own + A_SHAPE], c, late + wait, ahead, mut work[10 * n..11 * n]) } else { std.slice.fill(mut work[10 * n..11 * n], floats[fbase + e]) }
+        if state[z + 1] == 0.0 { state[z] = work[10 * n]; state[z + 1] = 1.0 }
+        state[z] = soften(mut work[10 * n..11 * n], state[z], coef)
+        if ints[q + N_POST] == 1 {
+            if have != wait { let _ = fader_curve(ints, floats[f], floats[f + 3], vol, mute, c, late + wait, ahead, g0, coef, mut work[8 * n..9 * n]); have = wait }
+            for i in 0..n { work[10 * n + i] = work[10 * n + i] * work[8 * n + i] }
+        }
+        let d = ints[q + N_DST] * 2 * n
+        for i in 0..2 * n { scratch[d + i] += work[6 * n + i] * work[10 * n + i % n] }
+    }
+    let wait = if ringed { std.num.min(ints[r + S_WAIT], rlen - n) } else { 0 }
+    if wait > 0 { ring_read(state, ring, rlen, wait, n, mut work, 0) }
+    state[st] = fader_curve(ints, floats[f], floats[f + 3], vol, mute, c, late + wait, ahead, g0, coef, mut work[8 * n..9 * n])
+    for side in 0..2u64 {
+        let ch = 9 * n
+        if pan > 0 {
+            let round = ints[r + S_KIND] == 0 && ints[r + S_WIDE] == 0
+            lane_fill(ints, pan, (if round { M_PAN_L } else { M_BAL_L }) + side, c, late + wait, ahead, mut work[ch..ch + n])
+        } else { std.slice.fill(mut work[ch..ch + n], floats[f + 1 + side]) }
+        state[st + 1 + side] = soften(mut work[ch..ch + n], state[st + 1 + side], coef)
+        for i in 0..n { work[side * n + i] = work[side * n + i] * work[8 * n + i] * work[ch + i] }
+    }
+    0
+}
+
+/// Fader and mute together, by curve or by hand.
+priv fn fader_curve(ints: [u64], hand: f32, open: f32, vol: u64, mute: u64, c: Clock, late: u64, ahead: u64, g0: f32, coef: f32, mut out: [f32]) -> f32 {
+    if open == 0.0 { std.slice.fill(mut out, 0.0) } else if vol > 0 { lane_fill(ints, vol, ints[vol + A_SHAPE], c, late, ahead, mut out) } else { std.slice.fill(mut out, hand) }
+    if mute > 0 && open != 0.0 {
+        let i: u64 = 0
+        while i < c.n {
+            // A switch looks at every place it may change.
+            let p = c.at(i, late, 0)
+            let end = if c.play { std.num.min(c.n, i + GRID - p % GRID) } else { c.n }
+            if i < c.cut { end = std.num.min(end, c.cut) }
+            if lane_raw(ints, mute, p / GRID * GRID) > 0.5 { for k in i..end { out[k] = 0.0 } }
+            i = end
+        }
+    }
+    soften(mut out, g0, coef)
+}
+
+/// Adds one side of a clip to `out`, whose first sample is at `pos` on the timeline. `round` says the
+/// sound came here from the end of the cycle, so what was already sounding has to enter softly.
+@inline
+priv fn play_clip(ints: [u64], q: u64, media: [f32], pos: u64, round: bool, side: u64, wide: bool, mut out: [f32]) {
+    let n = out.len()
+    let start = ints[q + C_START]
+    let end = start + ints[q + C_FRAMES]
+    if start >= pos + n || end <= pos { return }
+    let from = std.num.max(start, pos)
+    let to = std.num.min(end, pos + n)
+    let m = ints[q + C_MEDIA] + (from - start)
+    let far = ints[q + C_SIDE]
+    if m + far + (to - from) > media.len() { return }
+    let g = std.f32.from_bits(ints[q + C_GAIN].to_u32())
+    if wide {
+        // One side on a stereo track sounds as loud as it does in the middle of its own.
+        if far == 0 { g = g * 0.70710677 } else { m += far * side }
+        clip_part(ints, q, media[m..m + (to - from)], from, to, round, g, mut out[from - pos..to - pos])
+    } else if far == 0 {
+        clip_part(ints, q, media[m..m + (to - from)], from, to, round, g, mut out[from - pos..to - pos])
+    } else {
+        clip_part(ints, q, media[m..m + (to - from)], from, to, round, g * 0.5, mut out[from - pos..to - pos])
+        clip_part(ints, q, media[m + far..m + far + (to - from)], from, to, round, g * 0.5, mut out[from - pos..to - pos])
+    }
+}
+
+@inline
+priv fn clip_part(ints: [u64], q: u64, src: [f32], from: u64, to: u64, round: bool, g: f32, mut out: [f32]) {
+    let start = ints[q + C_START]
+    let end = start + ints[q + C_FRAMES]
+    let (fin, fout) = (ints[q + C_IN], ints[q + C_OUT])
+    let (a, b) = (ints[H_FROM], ints[H_TO])
+    let enters = round && b > 0 && start < a && from >= a && from < a + SEAM
+    let leaves = b > 0 && end > b && from < b && to + SEAM > b
+    if from - start >= fin && end - to >= fout && !enters && !leaves { mix_const(mut out, src, g); return }
+    for i in from..to {
+        let v = fade(i - start, fin) * fade(end - 1 - i, fout)
+        if enters { v = v * fade(i - a, SEAM) }
+        if leaves && i < b { v = v * fade(b - 1 - i, SEAM) }
+        out[i - from] += src[i - from] * g * v
+    }
+}
+
+/// Equal power, so a fade out over a fade in keeps the level.
+@inline
+priv fn fade(at: u64, len: u64) -> f32 { if at >= len { 1.0 } else { std.f32.sin((at.to_f32() + 0.5) / len.to_f32() * 1.5707964) } }
+
+/// A short tone on every beat, higher on the first of the bar. It goes to the speakers and to whoever
+/// listens, never through a strip, so it cannot end up in a take or a mix.
+/// Samples `from..to` of the block; the first of them is `back` samples before `pos`.
+priv fn metronome(ints: [u64], floats: [f32], pos: u64, back: u64, from: u64, to: u64, n: u64, mut hw_out: [f32], mut taps: [f32]) {
+    let beat = ints[H_BEAT]
+    let rate = floats[2]
+    let long = (rate * 0.03).to_u64()
+    for i in from..to {
+        if pos + i - from < back { continue }
+        let p = pos + i - from - back
+        let k = (p << 16) / beat
+        let d = p - ((k * beat) >> 16)
+        if d >= long { continue }
+        let hz: f32 = if ints[H_BAR] > 0 && k % ints[H_BAR] == 0 { 1760.0 } else { 1175.0 }
+        let t = d.to_f32() / rate
+        let v = std.f32.sin(t * hz * 6.2831855) * std.f32.exp(-t * 170.0) * floats[1]
+        if hw_out.len() >= 2 * n { hw_out[i] += v; hw_out[n + i] += v }
+        for q in 0..TAPS {
+            if ints[H_TAP0 + q] > 0 && taps.len() >= (q + 1) * 2 * n { taps[q * 2 * n + i] += v; taps[(q * 2 + 1) * n + i] += v }
+        }
+    }
+}
+
+@inline
+priv fn send_stage(
+    ints: [u64], floats: [f32], base: u64, fbase: u64, first: u64, count: u64, post: u64, n: u64,
+    coef: f32, mut state: [f32], mut scratch: [f32], work: [f32],
+) {
+    for e in first..first + count {
+        let q = base + e * N_LEN
+        if ints[q + N_POST] == post {
+            let d = ints[q + N_DST] * 2 * n
+            let z = MAX_SLOTS * STATE_SLOT + ints[q + N_STATE] * STATE_SEND
+            let to = floats[fbase + e]
+            if state[z + 1] == 0.0 { state[z] = to; state[z + 1] = 1.0 }
+            let g0 = state[z]
+            state[z] = mix_glide(mut scratch[d..d + n], work[0..n], g0, to, coef)
+            let _ = mix_glide(mut scratch[d + n..d + 2 * n], work[n..2 * n], g0, to, coef)
+        }
+    }
+}
+
+/// C entry for the audio callback. Any thread may call it.
+@export("bdaw_render")
+pub fn render_c(
+    ints: [u64], floats: [f32], media: [f32], input: [f32], n: u64,
+    mut transport: [u64], mut state: [f32], mut scratch: [f32], mut work: [f32],
+    mut meters: [f32], mut hw_out: [f32], mut taps: [f32],
+) -> u32 {
+    render_block(ints, floats, media, input, n, mut transport, mut state, mut scratch, mut work,
+        mut meters, mut hw_out, mut taps)
+}
+
+/// Heap allocations this thread has made in Blood, so the host can prove the callback makes none.
+@export("bdaw_thread_allocs")
+pub fn thread_allocs() -> u64 { std.perf.heap_allocs() }
+
+/// How big the buffers of the host must be: 0 the state, 1 the meters, 2 the work channels.
+@export("bdaw_size")
+pub fn size_c(what: u64) -> u64 { match what { 0 => state_len(), 1 => meter_len(), _ => WORK } }

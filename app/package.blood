@@ -1,0 +1,20 @@
+/// OpenStudio programs: the studio, its command line and the hardware probe.
+Package {
+    name: "bdaw_app"
+    entry: "bdaw_app.main"
+    deps: [
+        Dep { name: "bdaw", allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    ffi: Ffi {
+        symbols: ["bdawn_*"]
+        macos: Link {
+            c_sources: ["native/host.c", "native/ref.c", "native/plug.c", "native/scene.m"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c17", "-O2", "-Wall", "-fobjc-arc"]
+            frameworks: ["CoreAudio", "AudioToolbox", "CoreFoundation", "AppKit", "CoreText", "Metal"]
+        }
+    }
+}

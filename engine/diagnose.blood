@@ -1,0 +1,98 @@
+/// Finds why a strip is not heard. It walks input, fader, mute, solo and every output up to the
+/// hardware, and compares the measured level before and after each point. No model is involved.
+namespace bdaw
+
+@derive(std.Json, Eq, Show)
+pub struct Step {
+    pub strip: str
+    pub point: str
+    pub ok: bool
+    /// Measured peak in dBFS, or the lowest value when nothing was measured.
+    pub level_db: f64
+    pub detail: str
+}
+
+/// `cause` is `ok`, or a stable word for the first broken point. `fix` is the smallest repair, to
+/// be sent as a preview. It is empty when a person has to act, such as plugging in a cable.
+@derive(std.Json, Eq, Show)
+pub struct Diagnosis {
+    pub strip: str
+    pub cause: str
+    pub summary: str
+    pub steps: Vec<Step>
+    pub fix: Vec<Op> = []
+}
+
+/// Below this a peak counts as silence.
+pub const SILENCE_DB: f64 = -70.0
+
+priv fn level(meters: [f32], slot: u64, after: u64) -> f64 {
+    let i = slot * METER_SLOT + after
+    if i < meters.len() { gain_to_db(meters[i].to_f64()) } else { DB_OFF }
+}
+
+priv fn one(id: str) -> Vec<str> { [id.clone()] }
+
+/// `meters` holds the two recent peaks per slot that `render_block` measures.
+pub fn diagnose(m: Mix, id: str, meters: [f32], playing: bool) -> Diagnosis {
+    let steps: Vec<Step> = []
+    let .Some(first) = m.find(id) else {
+        return Diagnosis { strip: id.clone(), cause: "unknown", summary: "No existe ese canal", steps }
+    }
+    let at = first
+    // The mix refuses cycles, so this visits each strip at most once.
+    for _hop in 0..m.strips.len() {
+        let s = m.strips[at]
+        let pre = level(meters, s.slot, 0)
+        let post = level(meters, s.slot, 1)
+        if s.is_track() {
+            let clips = m.clips.find_index({ c => c.strip == s.id }).is_some()
+            let live = s.monitor && s.input > 0
+            if pre < SILENCE_DB {
+                let (cause, detail) = if live {
+                    ("no_input", "La entrada ${s.input} está en silencio. Revisa cable, micrófono y ganancia")
+                } else if s.input == 0 && !clips {
+                    ("no_source", "No tiene entrada ni audio grabado")
+                } else if clips && !playing {
+                    ("stopped", "Tiene audio grabado, pero el transporte está detenido")
+                } else if s.input > 0 && !clips {
+                    ("monitor_off", "La entrada ${s.input} no se está escuchando")
+                } else {
+                    ("silent_source", "No hay sonido en este punto de la canción")
+                }
+                steps.push(Step { strip: s.id.clone(), point: "fuente", ok: false, level_db: pre, detail: detail.clone() })
+                let fix: Vec<Op> = if cause == "monitor_off" {
+                    [Op { name: "monitor_set", arguments: Args { targets: one(s.id), on: .Some(true) } }]
+                } else { [] }
+                return Diagnosis { strip: id.clone(), cause, summary: "${s.name}: $detail", steps, fix }
+            }
+        }
+        steps.push(Step { strip: s.id.clone(), point: "antes del fader", ok: pre >= SILENCE_DB, level_db: pre, detail: "Llega señal" })
+        let broken: Option<(str, str, Op)> = if s.mute {
+            .Some(("muted", "${s.name} está silenciado", Op { name: "mute_set", arguments: Args { targets: one(s.id), on: .Some(false) } }))
+        } else if !m.audible(s) {
+            let others: Vec<str> = []
+            for x in m.strips { if x.solo && x.is_track() { others.push(x.id.clone()) } }
+            .Some(("other_solo", "Otra pista está en solo", Op { name: "solo_set", arguments: Args { targets: others, on: .Some(false) } }))
+        } else if s.db <= SILENCE_DB {
+            .Some(("fader_down", "El fader de ${s.name} está abajo", Op { name: "fader_set", arguments: Args { targets: one(s.id), db: .Some(0.0) } }))
+        } else if s.out == "" && s.hw == 0 && s.kind != "cue" {
+            .Some(("no_output", "${s.name} no tiene salida", Op { name: "output_set", arguments: Args { targets: one(s.id), bus: "master" } }))
+        } else { .None }
+        if broken is .Some(b) {
+            steps.push(Step { strip: s.id.clone(), point: "después del fader", ok: false, level_db: post, detail: b.1.clone() })
+            let fix: Vec<Op> = [b.2.clone()]
+            return Diagnosis { strip: id.clone(), cause: b.0.clone(), summary: b.1.clone(), steps, fix }
+        }
+        steps.push(Step { strip: s.id.clone(), point: "después del fader", ok: post >= SILENCE_DB, level_db: post, detail: "Pasa" })
+        if m.find(s.out) is .Some(next) { at = next; continue }
+        if s.hw > 0 {
+            steps.push(Step { strip: s.id.clone(), point: "salida ${s.hw}-${s.hw + 1}", ok: post >= SILENCE_DB, level_db: post, detail: "Sale a la interfaz" })
+        }
+        break
+    }
+    Diagnosis {
+        strip: id.clone(), cause: "ok", steps
+        summary: "La señal llega a la salida. Si no la oyes, revisa el volumen de la Mac o la interfaz"
+    }
+}

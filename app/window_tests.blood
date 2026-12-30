@@ -1,0 +1,342 @@
+namespace bdaw_app.window_tests
+
+priv fn hits(at: ui.Id, down: (f32, f32), up: (f32, f32)) -> Vec<bdaw_app.Msg> {
+    let d = bdaw_app.Desk.new("http://127.0.0.1:1/")
+    let w = ui.Scene.open<bdaw_app.Msg>(64, 1180.0, 720.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, bdaw_app.draw_desk)
+    let got: Vec<bdaw_app.Msg> = []
+    let .Some(r) = w.rect_of(at) else { return got }
+    w.input_with(mut got, .Down { x: r.x + r.w * down.0, y: r.y + r.h * down.1 }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+    w.input_with(mut got, .Move { x: r.x + r.w * up.0, y: r.y + r.h * up.1 }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+    w.input_with(mut got, .Up { x: r.x + r.w * up.0, y: r.y + r.h * up.1 }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+    got
+}
+
+priv fn channel(i: u64) -> ui.Id { ui.key("all").child("root").child("work").child("main").child("mixer").index(i) }
+
+test "REC in the window sends one record request" {
+    let m = hits(ui.key("all").child("root").child("top").child("left").child("rec"), (0.5, 0.5), (0.5, 0.5))
+    assert m.len() == 1 && m[0] == bdaw_app.Msg.Rec
+}
+
+test "dragging a fader to the bottom turns it off" {
+    let m = hits(channel(0).child("fader"), (0.2, 0.3), (0.2, 1.0))
+    assert m.len() >= 2
+    let low = false
+    for x in m { if x is .Fader { strip, db } { if strip == 0 && db <= -119.0 { low = true } } }
+    assert low && m[m.len() - 1] == bdaw_app.Msg.Drop
+}
+
+test "with many channels the master stays in view and the bank moves" {
+    let d = bdaw_app.Desk.new("http://127.0.0.1:1/")
+    d.s = many(30)
+    let w = ui.Scene.open<bdaw_app.Msg>(64, 1180.0, 720.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, bdaw_app.draw_desk)
+    let mixer = ui.key("all").child("root").child("work").child("main").child("mixer")
+    let master = d.s.mix.find("master") ?? 99
+    let .Some(r) = w.rect_of(mixer.index(master)) else { assert false; return }
+    assert r.x + r.w <= 1180.5
+    let .Some(b) = w.rect_of(mixer.child("bank").child("next")) else { assert false; return }
+    let got: Vec<bdaw_app.Msg> = []
+    w.input_with(mut got, .Down { x: b.x + 5.0, y: b.y + 5.0 }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+    w.input_with(mut got, .Up { x: b.x + 5.0, y: b.y + 5.0 }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+    assert got.len() == 1
+    assert got[0] is .Bank { first } && first > 5
+}
+
+priv fn many(n: u64) -> bdaw.Session {
+    let st = bdaw.Studio.new(bdaw.Session.starter("s", "S"))
+    for i in 0..n {
+        let ops: Vec<bdaw.Op> = [bdaw.Op { name: "strip_add", arguments: bdaw.Args { label: "Voz $i", kind: "track" } }]
+        let _ = st.handle(bdaw.Actor.owner("t"), bdaw.Request { request_id: "$i", operations: ops }, 0)
+    }
+    st.session.clone()
+}
+
+priv fn rects(w: f32, h: f32, tab: bool) -> ui.Scene<bdaw_app.Msg> {
+    let d = bdaw_app.Desk.new("http://127.0.0.1:1/")
+    d.s = many(6)
+    d.tab = tab
+    let s = ui.Scene.open<bdaw_app.Msg>(64, w, h)
+    let sh = ui.FakeShell {}
+    let _ = s.step_with(d, mut sh, ui.OutlineText {}, bdaw_app.draw_desk)
+    s
+}
+
+/// From a phone to a big screen: the transport is whole and the main view has room.
+test "every window size keeps the transport and a usable view" {
+    let top = ui.key("all").child("root").child("top")
+    let main = ui.key("all").child("root").child("work").child("main")
+    for size in [(360.0f32, 560.0f32), (390.0, 780.0), (700.0, 700.0), (760.0, 480.0), (900.0, 600.0), (1180.0, 720.0), (2560.0, 1400.0)] {
+        for tab in [false, true] {
+            let s = rects(size.0, size.1, tab)
+            let rec = if size.0 < 760.0 { top.child("rec") } else { top.child("left").child("rec") }
+            let .Some(r) = s.rect_of(rec) else { assert false; return }
+            assert r.x >= 0.0 && r.x + r.w <= size.0 && r.w >= 40.0
+            let d = bdaw_app.Desk.new("")
+            d.tab = tab
+            let f = bdaw_app.frame_of(d, size.0, size.1)
+            if !(f.single && tab) {
+                let .Some(l) = s.rect_of(main.child("time").child("lanes")) else { assert false; return }
+                assert l.h >= 120.0 && l.x + l.w <= size.0 + 0.5
+            }
+            if f.mixer > 0.0 {
+                let .Some(m) = s.rect_of(main.child("mixer")) else { assert false; return }
+                assert m.y + m.h <= size.1 + 0.5 && m.x + m.w <= size.0 + 0.5
+            }
+        }
+    }
+}
+
+test "zooming keeps the place under the pointer" {
+    let d = bdaw_app.Desk.new("")
+    d.per = 100.0
+    d.left = 3.0
+    d.follow = false
+    let a = bdaw_app.span_of(d, 800.0)
+    assert (a.left - 3.0).abs() < 0.001
+    let m = bdaw_app.zoomed(a, 200.0, 2.0)
+    assert m is .See { left, per } && (per - 200.0).abs() < 0.01 && (left + 200.0 / per - 5.0).abs() < 0.001
+    assert bdaw_app.zoomed(a, 200.0, 0.01) == bdaw_app.Msg.Fit
+}
+
+test "two clicks on a fader return it to zero" {
+    let d = bdaw_app.Desk.new("")
+    let w = ui.Scene.open<bdaw_app.Msg>(64, 1180.0, 720.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, bdaw_app.draw_desk)
+    let .Some(r) = w.rect_of(channel(0).child("fader")) else { assert false; return }
+    let got: Vec<bdaw_app.Msg> = []
+    for _ in 0..2u64 {
+        w.input_with(mut got, .Down { x: r.x + 20.0, y: r.y + 60.0 }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+        w.input_with(mut got, .Up { x: r.x + 20.0, y: r.y + 60.0 }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+    }
+    let zero = false
+    for m in got { if m is .Fader { strip, db } { if db == 0.0 { zero = true } } }
+    assert zero
+}
+
+test "the head picks its track and its buttons still work" {
+    let head = ui.key("all").child("root").child("work").child("main").child("time").child("lanes").index(1).child("head")
+    let a = hits(head, (0.8, 0.1), (0.8, 0.1))
+    assert a.len() == 1 && a[0] == bdaw_app.Msg.Pick { strip: 1 }
+    let b = hits(head.child("b").child("k").child("m"), (0.5, 0.5), (0.5, 0.5))
+    assert b.len() == 1 && b[0] is .Flip { key, strip } && strip == 1
+}
+
+/// A desk with one region of two seconds from second 2 on the first track, 100 points per second.
+priv fn with_region() -> bdaw_app.Desk {
+    let d = bdaw_app.Desk.new("")
+    d.s.mix.clips = [bdaw.Clip { id: "c", strip: d.s.mix.strips[0].id.clone(), take: 1, file: "a", start: 96000, frames: 96000, whole: 192000, offset: 48000 }]
+    d.per = 100.0
+    d.follow = false
+    d
+}
+
+priv fn on_lane(d: bdaw_app.Desk, evs: Vec<ui.Input>) -> Vec<bdaw_app.Msg> {
+    let w = ui.Scene.open<bdaw_app.Msg>(64, 1180.0, 720.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, bdaw_app.draw_desk)
+    let got: Vec<bdaw_app.Msg> = []
+    let .Some(r) = w.rect_of(ui.key("all").child("root").child("work").child("main").child("time").child("lanes").index(0).child("lane")) else { return got }
+    for e in evs {
+        let at = match e { .Down { x, y } => ui.Input.Down { x: r.x + x, y: r.y + y }, .Move { x, y } => ui.Input.Move { x: r.x + x, y: r.y + y }, .Up { x, y } => ui.Input.Up { x: r.x + x, y: r.y + y }, _ => ui.Input.Move { x: 0.0, y: 0.0 } }
+        w.input_with(mut got, at, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+    }
+    got
+}
+
+test "the place where a region is taken decides what the drag does" {
+    let d = with_region()
+    for t in [(300.0f32, 40.0f32, bdaw_app.Mode.Move), (203.0, 40.0, bdaw_app.Mode.Begin), (397.0, 40.0, bdaw_app.Mode.End), (203.0, 8.0, bdaw_app.Mode.FadeIn), (397.0, 8.0, bdaw_app.Mode.FadeOut)] {
+        let m = on_lane(d, [.Down { x: t.0, y: t.1 }])
+        assert m.len() == 1
+        assert m[0] is .Take { mode, .. } && mode == t.2
+    }
+    assert on_lane(d, [.Down { x: 100.0, y: 40.0 }])[0] == bdaw_app.Msg.Clear { strip: 0 }
+}
+
+test "a held region keeps receiving the mouse until it is let go" {
+    let d = with_region()
+    d.sel = ["c"]
+    d.grab = .Some(bdaw_app.Grab { mode: .Move, clip: "c", x: 300.0, per: 100.0, secs: 0.0, lanes: 0, moved: false })
+    let m = on_lane(d, [.Down { x: 300.0, y: 40.0 }, .Move { x: 400.0, y: 500.0 }, .Up { x: 400.0, y: 500.0 }])
+    assert m.len() == 3
+    assert m[1] is .Haul { x, lanes } && x == 400.0 && lanes > 0
+    assert m[2] == bdaw_app.Msg.Let
+}
+
+test "dragging snaps to the beat and never leaves the audio" {
+    let d = with_region()
+    d.sel = ["c"]
+    let g = bdaw_app.Grab { mode: .Move, clip: "c", x: 300.0, per: 100.0, secs: 0.0, lanes: 0, moved: false }
+    let .Some(a) = d.hauled(g, 354.0, 0) else { assert false; return }
+    // 2.54 s falls on the half second at 120 beats per minute.
+    d.grab = .Some(a)
+    assert d.held(d.s.mix.clips[0]).start == 120000
+    let .Some(b) = d.hauled(g, -900.0, 0) else { assert false; return }
+    d.grab = .Some(b)
+    assert d.held(d.s.mix.clips[0]).start == 0
+    // One second of audio is hidden before the region, and one after it.
+    let .Some(e) = d.hauled(bdaw_app.Grab { mode: .Begin, clip: "c", x: 200.0, per: 100.0, secs: 0.0, lanes: 0, moved: false }, 20.0, 0) else { assert false; return }
+    d.grab = .Some(e)
+    let c = d.held(d.s.mix.clips[0])
+    assert c.start == 48000 && c.offset == 0 && c.frames == 144000
+}
+
+test "where a channel goes is chosen from a list of the buses and the master" {
+    let d = bdaw_app.Desk.new("http://127.0.0.1:1/")
+    d.pick = "voz"
+    d.menu = .Some((bdaw_app.Aim.Out { strip: 0 }, 20.0, 200.0))
+    let all = d.outs(0)
+    assert all.len() >= 2 && !all.contains(0)
+    let w = ui.Scene.open<bdaw_app.Msg>(64, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, bdaw_app.draw_desk)
+    let list = ui.key("all").child("menu").child("at").child("list").child("all")
+    let .Some(r) = w.rect_of(list.index(all[1])) else { assert false; return }
+    let got: Vec<bdaw_app.Msg> = []
+    w.input_with(mut got, .Down { x: r.x + 9.0, y: r.y + 9.0 }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+    w.input_with(mut got, .Up { x: r.x + 9.0, y: r.y + 9.0 }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+    assert got.len() == 1 && got[0] == bdaw_app.Msg.Route { strip: 0, to: all[1] }
+    d.menu = .None
+    let at = ui.key("all").child("root").child("work").child("inspector").child("in").child("out").child("to")
+    let w = ui.Scene.open<bdaw_app.Msg>(64, 1280.0, 800.0)
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, bdaw_app.draw_desk)
+    let .Some(b) = w.rect_of(at) else { assert false; return }
+    let open: Vec<bdaw_app.Msg> = []
+    w.input_with(mut open, .Down { x: b.x + 9.0, y: b.y + 9.0 }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+    assert open.len() == 1 && open[0] is .Menu { aim, x, y } && aim == bdaw_app.Aim.Out { strip: 0 }
+}
+
+/// Every point of a control answers, not only its words.
+priv fn answers(d: bdaw_app.Desk, at: ui.Id) -> bool {
+    let w = ui.Scene.open<bdaw_app.Msg>(64, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, bdaw_app.draw_desk)
+    let .Some(r) = w.rect_of(at) else { return false }
+    for fx in [0.04f32, 0.3, 0.5, 0.7, 0.96] {
+        for fy in [0.3f32, 0.5, 0.75] {
+            let got: Vec<bdaw_app.Msg> = []
+            let (x, y) = (r.x + r.w * fx, r.y + r.h * fy)
+            w.input_with(mut got, .Down { x, y }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+            w.input_with(mut got, .Up { x, y }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+            if got.len() != 1 { return false }
+        }
+    }
+    true
+}
+
+test "buttons answer on their whole surface" {
+    let d = bdaw_app.Desk.new("http://127.0.0.1:1/")
+    d.pick = "voz"
+    let root = ui.key("all").child("root")
+    let inside = root.child("work").child("inspector").child("in")
+    assert answers(d, inside.child("fx").child("add"))
+    assert answers(d, inside.child("out").child("to"))
+    assert answers(d, inside.child("why"))
+    assert answers(d, channel(0).child("b").child("m"))
+    assert answers(d, root.child("top").child("left").child("play"))
+    d.menu = .Some((bdaw_app.Aim.New, 300.0, 200.0))
+    assert answers(d, ui.key("all").child("menu").child("at").child("list").index(1))
+    d.menu = .None
+    d.browse = "voz"
+    let list = ui.key("all").child("browser").child("mid").child("card").child("list").child("in")
+    assert answers(d, list.child("chains").index(0).index(0).child("c"))
+    assert answers(d, list.child("Tono").index(0).index(1))
+}
+
+/// What one key sends.
+priv fn pressed(d: bdaw_app.Desk, w: f32, h: f32, key: ui.KeyIn, mods: ui.Mods) -> Vec<bdaw_app.Msg> {
+    let sc = ui.Scene.open<bdaw_app.Msg>(64, w, h)
+    let sh = ui.FakeShell {}
+    let _ = sc.step_with(d, mut sh, ui.OutlineText {}, bdaw_app.draw_desk)
+    let got: Vec<bdaw_app.Msg> = []
+    sc.input_with(mut got, .Key { key, mods }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+    got
+}
+
+test "every key in the help does what it says, once" {
+    let d = bdaw_app.Desk.new("http://127.0.0.1:1/")
+    d.s = many(3)
+    d.s.mix.clips.push(bdaw.Clip { id: "c1", strip: "voz", take: 1, file: "a.wav", start: 0, frames: 48000 })
+    d.sel = ["c1"]
+    let f = bdaw_app.frame_of(d, 1280.0, 800.0)
+    let all = bdaw_app.shorts(d, f, bdaw_app.span_of(d, f.work - f.head), f.work - f.head)
+    assert all.len() > 60
+    for i in 0..all.len() { for k in 0..i { assert !(all[i].key == all[k].key && all[i].mods == all[k].mods) } }
+    for x in all {
+        let got = pressed(d, 1280.0, 800.0, x.key, x.mods)
+        assert got.len() == 1 && got[0] == x.msg
+    }
+}
+
+test "letters answer as the keyboard sends them: capitals with Shift or with the capitals lock" {
+    let d = bdaw_app.Desk.new("http://127.0.0.1:1/")
+    d.s = many(3)
+    assert pressed(d, 1280.0, 800.0, .Char { ch: 'K' }, ui.Mods { shift: true }) == [bdaw_app.Msg.Count]
+    assert pressed(d, 1280.0, 800.0, .Char { ch: 'K' }, ui.Mods {}) == [bdaw_app.Msg.Click]
+    assert pressed(d, 1280.0, 800.0, .Char { ch: 'R' }, ui.Mods {}) == [bdaw_app.Msg.Rec]
+}
+
+test "while a name is being written the keys write" {
+    let d = bdaw_app.Desk.new("http://127.0.0.1:1/")
+    d.s = many(3)
+    d.naming = .Some((bdaw_app.Aim.Strip { strip: 0 }, "Voz"))
+    let some: Vec<u32> = ['r', 'm', ',', 'z']
+    for c in some { for x in pressed(d, 1280.0, 800.0, .Char { ch: c }, ui.Mods {}) { assert x is .Typed { .. } } }
+    assert pressed(d, 1280.0, 800.0, .Backspace, ui.Mods { cmd: true }).len() == 0
+}
+
+test "the keys for listening and undoing work over an effect and over the help" {
+    let d = bdaw_app.Desk.new("http://127.0.0.1:1/")
+    d.s = many(3)
+    for k in 0..3u64 {
+        let e = d.clone()
+        if k == 0 { e.help = true } else if k == 1 { e.browse = "voz" } else { e.s.mix.strips[0].fx.push(bdaw.Fx { id: 77, ..bdaw.Fx.fresh("comp") }); e.lens.id = 77 }
+        assert pressed(e, 1280.0, 800.0, .Space, ui.Mods {}) == [bdaw_app.Msg.Play]
+        assert pressed(e, 1280.0, 800.0, .Char { ch: 'z' }, ui.Mods { cmd: true }) == [bdaw_app.Msg.Undo]
+        assert pressed(e, 1280.0, 800.0, .Escape, ui.Mods {}) == [bdaw_app.Msg.Shut]
+        // Nothing that changes regions nobody sees.
+        assert pressed(e, 1280.0, 800.0, .Char { ch: 't' }, ui.Mods {}).len() == 0
+    }
+}
+
+test "every control of the tape machine is found where it is drawn, from any side and size" {
+    let all = bdaw_app.dials()
+    for y in [-0.6f32, -0.1, 0.6] { for p in [-0.1f32, 0.27, 0.8] { for size in [(1156.0f32, 616.0f32), (360.0, 170.0), (700.0, 420.0)] {
+        let k = bdaw_app.Deck { yaw: y, pitch: p }
+        let c = bdaw_app.deck_camera(k, size.0, size.1)
+        for i in 0..all.len() {
+            let q = c.see((all[i].x, all[i].y, 0.22))
+            assert q.0 > 0.0 && q.0 < 1.0 && q.1 > 0.0 && q.1 < 1.0
+            assert bdaw_app.dial_at(k, q.0, q.1, size.0, size.1) == .Some(i)
+        }
+        assert bdaw_app.dial_at(k, 0.5, 0.02, size.0, size.1) is .None
+    } } }
+    // Every control of the machine is a control of the effect.
+    let ps = bdaw.fx_params("reel")
+    for q in all { assert ps.find_index({ p => p.key == q.key }) is .Some(_) }
+}
+
+test "the shapes of the tape machine are whole: every triangle has points, and they face somewhere" {
+    for s in bdaw_app.deck_shapes() {
+        let n = (s.1.v.len() / 8).to_u32()
+        assert s.1.v.len() % 8 == 0 && s.1.ix.len() % 3 == 0 && s.1.ix.len() > 0
+        for k in s.1.ix { assert k < n }
+        for i in 0..n.to_u64() {
+            for j in 0..8u64 { assert std.f32.is_finite(s.1.v[i * 8 + j]) }
+            let l = s.1.v[i * 8 + 3] * s.1.v[i * 8 + 3] + s.1.v[i * 8 + 4] * s.1.v[i * 8 + 4] + s.1.v[i * 8 + 5] * s.1.v[i * 8 + 5]
+            assert (l - 1.0).abs() < 0.02
+        }
+    }
+}
+
+test "the tape goes around its guides without a break" {
+    let line = bdaw_app.thread([(-2.0, 0.9, -1.0), (-2.9, -0.7, -0.1), (-1.3, -0.6, 0.08), (0.0, -0.65, 0.15), (2.9, -0.7, -0.1), (2.0, 0.9, -0.5)])
+    for i in 1..line.len() { assert (line[i].0 - line[i - 1].2).abs() < 0.001 && (line[i].1 - line[i - 1].3).abs() < 0.001 }
+    // It leaves the first reel by its left side and reaches the last by its right.
+    assert line[0].0 < -2.9 && line[line.len() - 1].2 > 2.45
+}

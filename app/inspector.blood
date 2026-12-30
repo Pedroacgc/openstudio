@@ -1,0 +1,152 @@
+/// Everything about the chosen region and channel, with words instead of abbreviations.
+namespace bdaw_app
+
+priv fn at_of(p: bdaw.Param, x: f64) -> f32 {
+    (if p.log { std.f64.ln(x / p.lo) / std.f64.ln(p.hi / p.lo) } else { (x - p.lo) / (p.hi - p.lo) }).to_f32()
+}
+priv fn value_of(p: bdaw.Param, t: f32) -> f64 {
+    let x = if p.log { p.lo * std.f64.pow(p.hi / p.lo, t.to_f64()) } else { p.lo + (p.hi - p.lo) * t.to_f64() }
+    // Whole steps people can read, and exactly zero in the middle.
+    let fine = p.unit == "%" || p.unit == "x" || p.unit == "Q" || p.unit == "s" || p.unit == "oct"
+    let q = if p.unit == "Hz" && p.lo < 1.0 { 100.0 } else if p.unit == "Hz" || p.unit == "°" || p.unit == "n" || (p.unit == "ms" && x > 10.0) { 1.0 } else if fine && x < 10.0 { 100.0 } else { 10.0 }
+    if p.lo < 0.0 && p.hi > 0.0 && std.f64.abs(x) < (p.hi - p.lo) * 0.006 { return 0.0 }
+    std.f64.min(p.hi, std.f64.max(p.lo, std.f64.round(x * q) / q))
+}
+priv fn decimals(x: f64, n: f64) -> str {
+    let t = std.f64.round(std.f64.abs(x) * n).to_u64()
+    let k = n.to_u64()
+    let rest = t % k
+    let sign = if x < 0.0 && t > 0 { "-" } else { "" }
+    if rest == 0 { return "$sign${t / k}" }
+    "$sign${t / k}.${if k == 100 && rest < 10 { "0" } else { "" }}${if k == 100 && rest % 10 == 0 { rest / 10 } else { rest }}"
+}
+pub fn param_words(p: bdaw.Param, x: f64) -> str {
+    match p.unit {
+        "on" => if x > 0.5 { "Sí" } else { "No" }
+        "pick" => p.names[x.to_u64()].clone()
+        "auto" => if x >= p.hi { "Auto" } else { decimals(x, 10.0) }
+        "dB" => if p.lo >= 0.0 { "${decimals(x, 10.0)} dB" } else { "${db_words(x)} dB" }
+        "%" => "${decimals(x * 100.0, 1.0)}%"
+        "Hz" => if x >= 1000.0 { "${decimals(x / 1000.0, 10.0)} kHz" } else if p.lo < 1.0 { "${decimals(x, 100.0)} Hz" } else { "${decimals(x, 1.0)} Hz" }
+        "ms" => "${decimals(x, if x < 10.0 { 10.0 } else { 1.0 })} ms"
+        "s" => "${decimals(x, if x < 10.0 { 100.0 } else { 10.0 })} s"
+        ":1" => "${decimals(x, 10.0)}:1"
+        "°" => "${decimals(x, 1.0)}°"
+        "x" => "${decimals(x, 100.0)}x"
+        "n" => decimals(x, 1.0)
+        "Q" => decimals(x, 100.0)
+        "oct" => "${decimals(x, 100.0)} oct"
+        _ => decimals(x, 10.0)
+    }
+}
+
+priv fn section(mut v: ui.View<Msg>, title: str) { v.text("t", title, words(mut v, 11.0, DIM, ui.FACE_SEMIBOLD)) }
+
+/// A thin line between groups of settings.
+priv fn rule_line(mut v: ui.View<Msg>, key: str, w: f32) { v.rect(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 1.0 }, style: panel(mut v, LINE) }) }
+
+priv fn draw_inspector(d: Desk, i: u64, wide: f32, mut v: ui.View<Msg>) {
+    let s = d.s.mix.strips[i]
+    let tint = tint_of(d.s.mix, i)
+    let w = std.f32.min(wide, 420.0) - 28.0
+    v.scroll("inspector", ui.Box { w: .Fixed { pt: wide }, h: .Fill, style: panel(mut v, DECK) }) { mut v =>
+        let _ = v.paint_rect(block(wide - 1.0, 0.0, 1.0, v.vp().h, rgb(BG), 0.0))
+        v.col("in", ui.Box { gap: 16.0, pad: ui.Insets.xy(14.0, 14.0) }) { mut v =>
+            v.row("who", ui.Box { w: .Fixed { pt: w }, gap: 10.0, align: .Center }) { mut v =>
+                tile(mut v, icon_of(s), tint, 36.0)
+                v.col("l", ui.Box { gap: 1.0 }) { mut v =>
+                    v.text_box("n", s.name, .Fixed { pt: w - 82.0 }, .Fixed { pt: 19.0 }, words(mut v, 15.0, INK, ui.FACE_SEMIBOLD))
+                    v.text("k", match s.kind { "track" => "Pista", "bus" => "Bus", "cue" => "Mezcla de audífonos", _ => "Salida principal" }, words(mut v, 11.0, DIM, ui.FACE_REGULAR))
+                }
+                bare(mut v, "more", .More, "Renombrar, color, orden y más de ${s.name}", INK, 28.0, .Menu { aim: .Strip { strip: i }, x: wide - 30.0, y: 116.0 })
+            }
+            if d.sel.len() > 0 { if d.s.mix.clips.find_index({ c => c.id == d.sel[0] }) is .Some(k) { draw_region_panel(d, d.s.mix.clips[k], w, mut v) } }
+            v.col("level", ui.Box { gap: 6.0 }) { mut v =>
+                v.row("l", ui.Box { w: .Fixed { pt: w } }) { mut v => section(mut v, "Volumen"); v.space(); v.text("n", "${db_words(s.db)}${if s.db <= -119.9 { "" } else { " dB" }}", words(mut v, 12.0, INK, ui.FACE_TABULAR_MONO)) }
+                slide(mut v, "s", w, travel(s.db.to_f32()), 0.0, tint, "Volumen de ${s.name}", { x => Msg.Fader { strip: i, db: untravel(x) } })
+                v.row("p", ui.Box { w: .Fixed { pt: w }, align: .Center, gap: 10.0 }) { mut v =>
+                    section(mut v, "Panorama")
+                    v.space()
+                    v.text("n", pan_words(s.pan), words(mut v, 12.0, INK, ui.FACE_TABULAR_MONO))
+                    draw_pan(d, s, i, tint, mut v)
+                }
+            }
+            rule_line(mut v, "l1", w)
+            v.col("fx", ui.Box { gap: 4.0 }) { mut v =>
+                v.row("t", ui.Box { w: .Fixed { pt: w } }) { mut v => section(mut v, "Efectos"); v.space(); if s.fx.len() > 0 { v.text("n", "${s.fx.len()}", words(mut v, 11.0, DIM, ui.FACE_TABULAR_MONO)) } }
+                for k in 0..s.fx.len() { v.row_ix(k, ui.Box {}) { mut v => draw_link(d, s, k, w, mut v) } }
+                knob(mut v, "add", "Agregar efecto", "Ver los ${bdaw.FX_KINDS.len()} efectos y las cadenas listas", false, GREEN, w, 28.0, .Browse { strip: i })
+            }
+            rule_line(mut v, "l2", w)
+            if s.kind == "track" {
+                v.col("input", ui.Box { gap: 6.0 }) { mut v =>
+                    section(mut v, "Entrada")
+                    let many = std.num.min(d.st[ST_INPUTS], 5) + 1
+                    let each = (w - 4.0) / many.to_f32()
+                    v.row("c", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 }, pad: ui.Insets.all(2.0), style: track_of(mut v) }) { mut v =>
+                        seg(mut v, "none", "Nada", "Sin entrada", s.input == 0, each, 24.0, .Input { strip: i, input: 0 })
+                        for k in 1..many { v.row_ix(k, ui.Box { w: .Hug }) { mut v => seg(mut v, "k", "$k", if s.wide { "Grabar ${s.name} de las entradas $k y ${k + 1}" } else { "Grabar ${s.name} de la entrada $k" }, s.input == k, each, 24.0, .Input { strip: i, input: k }) } }
+                    }
+                }
+            }
+            if s.kind != "master" && s.kind != "cue" {
+                v.col("sends", ui.Box { gap: 6.0 }) { mut v =>
+                    section(mut v, "Envíos")
+                    for k in 0..s.sends.len() { draw_send(d, i, k, w, 24.0, 12.0, mut v) }
+                    for k in 0..d.s.mix.strips.len() {
+                        let b = d.s.mix.strips[k]
+                        if k == i || (b.kind != "bus" && b.kind != "cue") || b.id == s.out { continue }
+                        if s.sends.find_index({ x => x.bus == b.id }).is_some() { continue }
+                        v.row_ix(500 + k, ui.Box {}) { mut v => chip(mut v, "+ ${b.name}", DIM, false, w, "Enviar ${s.name} a ${b.name}", .NewSend { strip: i, bus: k }) }
+                    }
+                }
+                v.col("out", ui.Box { gap: 6.0 }) { mut v =>
+                    section(mut v, "Sale a")
+                    let to = name_in(d.s.mix, s.out)
+                    v.row("to", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 }, style: body(mut v, false, CAP, 6.0) }) { mut v =>
+                        v.text_box("n", to, .Fill, .Fixed { pt: 16.0 }, words(mut v, 12.0, INK, ui.FACE_MEDIUM))
+                        icon(mut v, "i", .Down, 14.0, 18.0, 28.0, rgb(DIM))
+                        v.describe_label("${s.name} sale a $to. Clic para mandarla a otro lado")
+                    }
+                    v.on_input_masked(ui.InputMask.of(.Down), { move ev => if ev.kind is .Down { button, clicks } { return ui.Reply<Msg>.Send(.Menu { aim: .Out { strip: i }, x: ev.rect.x, y: ev.rect.y + 32.0 }) }; ui.Reply<Msg>.Pass })
+                }
+            }
+            if s.kind != "master" { knob(mut v, "why", "¿Por qué no se oye?", "Revisar por qué no se oye ${s.name}", false, GREEN, w, 28.0, .Why { strip: i }) }
+        }
+    }
+}
+
+/// One effect of the chain. Its name opens the large window.
+priv fn draw_link(d: Desk, s: bdaw.Strip, k: u64, w: f32, mut v: ui.View<Msg>) {
+    let f = s.fx[k]
+    let hue = fx_hue(f.kind)
+    let name = f.label()
+    v.row("link", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 30.0 }, align: .Center, gap: 1.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 3.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 6.0, bg: .Some(rgb(if d.lens.id == f.id { 0x34373B } else { 0x1F2123 })) }) }) { mut v =>
+        bare(mut v, "on", .Power, if f.on { "Apagar $name" } else { "Encender $name" }, if f.on { REST } else { 0x55585D }, 24.0, .FxOn { id: f.id, on: !f.on })
+        v.row("open", ui.Box { w: .Fixed { pt: w - 98.0 }, h: .Fixed { pt: 26.0 }, align: .Center, gap: 6.0, style: v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x34373B)) }) }) { mut v =>
+            v.on_click(.OpenFx { id: f.id })
+            v.describe_label("Abrir $name: ${bdaw.fx_about(f.kind)}")
+            icon(mut v, "i", icon_fx(f.kind), 17.0, 20.0, 26.0, rgb(if f.on { hue } else { 0x55585D }))
+            v.text_box("n", name, .Fill, .Fixed { pt: 16.0 }, words(mut v, 12.0, if f.on { INK } else { DIM }, ui.FACE_MEDIUM))
+        }
+        if k > 0 { bare(mut v, "up", .Up, "Que $name suene antes", 0x6C7075, 22.0, .FxMove { id: f.id, down: false }) } else { v.spacer("up", .Fixed { pt: 22.0 }, .Hug) }
+        if k + 1 < s.fx.len() { bare(mut v, "down", .Down, "Que $name suene después", 0x6C7075, 22.0, .FxMove { id: f.id, down: true }) } else { v.spacer("down", .Fixed { pt: 22.0 }, .Hug) }
+        bare(mut v, "x", .Close, "Quitar $name", 0x6C7075, 22.0, .FxOff { id: f.id })
+    }
+}
+
+priv fn secs_words(d: Desk, n: u64) -> str { let t = n * 10 / d.s.rate; "${t / 10}.${t % 10} s" }
+
+priv fn draw_region_panel(d: Desk, c: bdaw.Clip, w: f32, mut v: ui.View<Msg>) {
+    v.col("region", ui.Box { w: .Fixed { pt: w }, gap: 7.0, pad: ui.Insets.all(9.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0x202225)) }) }) { mut v =>
+        v.row("h", ui.Box { align: .Center, gap: 2.0 }) { mut v =>
+            v.text_box("n", if d.sel.len() > 1 { "${d.sel.len()} regiones" } else if c.name != "" { c.name.clone() } else { "${name_in(d.s.mix, c.strip)}, toma ${c.take}" }, .Fill, .Fixed { pt: 16.0 }, words(mut v, 12.0, INK, ui.FACE_SEMIBOLD))
+            bare(mut v, "cut", .Cut, "Cortar en el cursor (T)", INK, 24.0, .Cut)
+            bare(mut v, "dup", .Copy, "Duplicar (Cmd D)", INK, 24.0, .Twice)
+            bare(mut v, "del", .Trash, "Quitar la región. El audio se queda en la carpeta (Suprimir)", INK, 24.0, .Erase)
+        }
+        v.row("g", ui.Box {}) { mut v => v.text("t", "Ganancia", words(mut v, 11.0, DIM, ui.FACE_REGULAR)); v.space(); v.text("n", "${db_words(c.db)} dB", words(mut v, 11.0, INK, ui.FACE_TABULAR_MONO)) }
+        slide(mut v, "gain", w - 18.0, ((c.db + 24.0) / 48.0).to_f32(), 0.5, 0x85898E, "Ganancia de la región, sin mover el fader", { t => Msg.Gain { db: if std.f32.abs(t - 0.5) < 0.012 { 0.0 } else { t * 48.0 - 24.0 } } })
+        v.text("f", "Dura ${secs_words(d, c.frames)}, entra en ${secs_words(d, c.fade_in)}, sale en ${secs_words(d, c.fade_out)}", words(mut v, 10.0, DIM, ui.FACE_REGULAR))
+    }
+}

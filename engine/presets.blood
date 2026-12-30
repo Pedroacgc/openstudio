@@ -1,0 +1,45 @@
+/// Starting points for each effect, and whole chains, written as `Fx.read` reads them. All are ours.
+namespace bdaw
+
+pub fn fx_presets(kind: str) -> Vec<(str, str)> {
+    let all: str = match kind {
+        "eq" => "Voz clara|b1.on=1 b1.shape=2 b1.hz=85 b1.slope=3 b2.on=1 b2.hz=280 b2.gain=-2.5 b2.q=1.2 b3.on=1 b3.hz=3600 b3.gain=2 b3.q=0.8 b4.on=1 b4.shape=3 b4.hz=10000 b4.gain=2.5\nGuitarra en su lugar|b1.on=1 b1.shape=2 b1.hz=100 b1.slope=2 b2.on=1 b2.hz=220 b2.gain=-3 b3.on=1 b3.hz=2500 b3.gain=1.5\nBajo con cuerpo|b1.on=1 b1.shape=2 b1.hz=32 b1.slope=3 b2.on=1 b2.shape=1 b2.hz=90 b2.gain=2.5 b3.on=1 b3.hz=320 b3.gain=-3 b4.on=1 b4.hz=900 b4.gain=2\nBombo|b1.on=1 b1.hz=58 b1.gain=4 b1.q=1.4 b2.on=1 b2.hz=350 b2.gain=-5 b2.q=1.1 b3.on=1 b3.hz=4000 b3.gain=3\nCalmar dureza (dinámico)|b1.on=1 b1.hz=3200 b1.q=1.2 b1.range=-5 b2.on=1 b2.hz=7000 b2.q=1.5 b2.range=-4\nResonancias (espectral)|b1.on=1 b1.hz=2800 b1.q=0.35 b1.range=-7 b1.spectral=1 b1.density=0.7\nMáster suave, fase lineal|phase=1 b1.on=1 b1.shape=2 b1.hz=26 b1.slope=2 b2.on=1 b2.shape=1 b2.hz=110 b2.gain=0.8 b3.on=1 b3.shape=3 b3.hz=11000 b3.gain=1.2\nTeléfono|b1.on=1 b1.shape=2 b1.hz=400 b1.slope=5 b2.on=1 b2.shape=4 b2.hz=3200 b2.slope=5 b3.on=1 b3.hz=1500 b3.gain=5"
+        "comp" => "Voz al frente|style=10 threshold=-24 ratio=3.5 attack=5 release=90 auto_gain=1\nPegamento de bus|style=12 threshold=-16 ratio=2 attack=30 release=120 range=5\nMáster discreto|style=11 threshold=-18 ratio=1.5 attack=40 release=300 knee=18 range=3\nBatería con golpe|style=3 threshold=-20 ratio=4 attack=25 release=80 auto_gain=1\nAplastar en paralelo|style=8 threshold=-38 ratio=20 attack=0.5 release=120 auto_gain=1 blend=0.35\nBombeo con el bombo|style=13 threshold=-30 ratio=8 attack=1 release=160 sc_high=1000\nDetalle hacia arriba|style=4 threshold=-34 ratio=2 blend=0.6\nBajo parejo|style=6 threshold=-24 ratio=4 attack=20 release=200 auto_gain=1"
+        "limit" => "Streaming|gain=4 ceiling=-1 style=1\nFuerte y moderno|gain=9 ceiling=-0.8 style=0 clip=0.3\nCuida la batería|gain=6 style=2 punch=0.6\nEntrega en 16 bits|gain=5 ceiling=-0.3 dither=3 noise=1"
+        "multi" => "Máster parejo|bands=4 b1.threshold=-26 b1.ratio=2 b1.range=-4 b2.threshold=-24 b2.ratio=1.6 b2.range=-3 b3.threshold=-26 b3.ratio=1.6 b3.range=-3 b4.threshold=-30 b4.ratio=2 b4.range=-4\nGraves firmes|bands=2 x1=130 b1.threshold=-28 b1.ratio=4 b1.range=-8 b1.attack=25 b2.state=3\nCalmar aspereza|bands=3 x1=2200 x2=6000 b1.state=3 b2.threshold=-32 b2.ratio=3 b2.range=-6 b2.attack=5 b3.state=3"
+        "deess" => "Voz aguda|low=6500 high=13000 threshold=-30\nVoz grave|low=4500 high=9500 threshold=-28\nMezcla completa|mode=1 low=6000 high=14000 range=4 threshold=-34"
+        "gate" => "Tarola|threshold=-32 attack=0.3 hold=60 release=140 sc_low=150\nGuitarra con distorsión|style=3 threshold=-52 release=180 gap=6\nVoz tranquila|style=2 threshold=-46 ratio=3 range=14 release=250"
+        "sat" => "Calor sutil|b1.style=0 b1.drive=6 b1.mix=0.6\nBajo que se oye en el celular|bands=2 x1=160 b1.style=4 b1.drive=3 b2.style=3 b2.drive=14 b2.mix=0.4\nVoz con mordida|b1.style=8 b1.drive=12 b1.mix=0.45\nBatería sucia|b1.style=11 b1.drive=18 b1.mix=0.35\nJuguete viejo|b1.style=15 b1.drive=24"
+        "delay" => "Eco corto de voz|sync=0 time=110 feed=0.08 mix=0.25\nPing-pong en octavos|sync=4 bounce=1 cross=1 feed=0.4 mix=0.28\nCinta cansada|sync=3 feed=0.55 high=3500 low=250 wow=0.35 drive=8\nDetrás de la voz|sync=3 feed=0.35 duck=0.8 mix=0.35 smear=0.4"
+        "reverb" => "Sala de voz|style=0 time=1.6 pre=30 mix=0.18 low=-5\nPlaca|style=1 time=2.2 pre=15 mix=0.22 bright=0.3\nCuarto chico|style=2 time=0.5 size=0.5 mix=0.2 far=0.2\nCatedral|style=0 time=7 size=1.4 pre=60 mix=0.3 low_time=1.3 high_time=0.5\nTarola de los ochenta|style=1 time=1.8 gate=260 mix=0.4\nBrillo que flota|style=0 time=5 bright=0.7 moving=0.6 duck=0.5 mix=0.35"
+        "filter" => "Barrido lento|f1.hz=900 f1.res=3 f1.lfo=2 rate=0.12 spread=60\nWah automático|f1.type=3 f1.hz=500 f1.res=5 f1.env=2.5\nRitmo en octavos|f1.hz=1200 f1.lfo=1.8 sync=4 wave=3 f1.res=2"
+        "excite" => "Aire|b3.amount=2 b4.amount=5\nMezcla cálida|b1.style=0 b1.amount=2 b2.style=0 b2.amount=3 b3.amount=2 b4.amount=2"
+        "image" => "Abrir los agudos|w3=0.25 w4=0.4 mono=110\nGraves al centro|mono=140\nMono con espacio|spread=0.6"
+        "impact" => "Más golpe|b1=0.3 b2=0.25 b3=0.25 b4=0.15\nMás sostén|b1=-0.3 b2=-0.25 b3=-0.2"
+        "lowend" => "Golpe definido|contrast=0.6\nGrave lleno|contrast=-0.4 mode=1"
+        "shaper" => "Voz áspera|low=2200 high=7000 mode=1\nPlatillos|low=5000 high=16000 mode=1 threshold=2\nMáster|low=1500 high=12000 mode=0 threshold=5"
+        "stable" => "Corrección ligera|amount=0.25\nPop|target=1 amount=0.45\nVoz que cambia de distancia|target=6 amount=0.5 speed=0.7\nClaridad|clear=0.5 amount=0.2"
+        "match" => "Parecido|amount=0.5 smooth=0.6\nMuy parecido|amount=0.9 smooth=0.2"
+        "rebal" => "Voz arriba|voice=2.5\nVoz atrás|voice=-3\nMás batería|drums=2.5"
+        "tape" => "15 pulgadas|drive=4\n30 pulgadas, limpio|speed=2 drive=2 harm=0.2\nCasete|speed=0 drive=10 harm=0.6 wow=0.3 high=-3"
+        "reel" => "Estudio de los setenta|drive=4 speed=2 wow=0.18 flutter=0.18\nMáster a 30|speed=3 width=2 cal=0 tape=2 wow=0.08 flutter=0.08 cross=0.1\nBatería pegada|drive=9 speed=2 tape=0 cal=2 bump=1.4\nBajo gordo|drive=7 speed=1 tape=1 bump=1.6 high=-1\nVoz de los sesenta|tape=0 speed=1 drive=6 bias=0.3 width=0 hiss=0.25 wow=0.25 flutter=0.25\nPianos que flotan|speed=1 wow=0.55 flutter=0.3 drive=3 age=0.2 high=-1.5\nCasete de la infancia|tape=3 speed=0 width=0 drive=6 wow=0.5 flutter=0.45 hiss=0.5 age=0.35 cross=0.5\nCinta olvidada|tape=0 speed=0 width=0 drive=10 bias=-0.5 wow=0.75 flutter=0.6 hiss=0.65 age=0.8 cross=0.6\nCrujiente|bias=-0.8 drive=10 cal=2 speed=2\nSolo calor|drive=2 speed=3 wow=0 flutter=0 cross=0"
+        "vinteq" => "Grave pasivo|low_up=4 low_down=2.5\nBrillo sedoso|high_up=4 high_hz=5 high_wide=0.8\nMáster|low_up=2 high_up=2 high_hz=4"
+        "mod" => "Chorus ancho|mix=0.5 depth=0.4\nFlanger|type=1 rate=0.25 feed=0.6 mix=0.5\nPhaser lento|type=2 rate=0.2 feed=0.4 mix=0.5\nTrémolo en octavos|type=3 sync=4 depth=0.7 spread=0 mix=1\nVibrato|type=5 rate=5 depth=0.25 mix=1"
+        "util" => "Mono|mono=1\nMás ancho|width=1.3"
+        "denoise" => "Ligero|amount=6\nFuerte|amount=18 smooth=0.7"
+        _ => ""
+    }
+    let out: Vec<(str, str)> = []
+    if all == "" { return out }
+    for line in all.split("\n") { let at = line.find("|") ?? 0; out.push((line[0..at].clone(), "$kind ${line[at + 1..line.len()]}")) }
+    out
+}
+
+/// Whole chains for a channel.
+pub fn chain_presets() -> Vec<(str, Vec<str>)> {
+    [("Voz lista", ["gate style=2 threshold=-52 ratio=2 range=10", "eq b1.on=1 b1.shape=2 b1.hz=85 b1.slope=3 b2.on=1 b2.hz=280 b2.gain=-2.5 b2.q=1.2 b4.on=1 b4.shape=3 b4.hz=10000 b4.gain=2.5", "deess threshold=-30", "comp style=10 threshold=-24 ratio=3.5 attack=5 release=90 auto_gain=1", "sat b1.style=0 b1.drive=5 b1.mix=0.4"])
+        ("Guitarra acústica", ["eq b1.on=1 b1.shape=2 b1.hz=95 b1.slope=2 b2.on=1 b2.hz=220 b2.gain=-3 b3.on=1 b3.shape=3 b3.hz=9000 b3.gain=2", "comp style=9 threshold=-24 ratio=2.5 attack=15 release=160 auto_gain=1"])
+        ("Bajo", ["eq b1.on=1 b1.shape=2 b1.hz=32 b1.slope=3 b3.on=1 b3.hz=320 b3.gain=-3", "comp style=6 threshold=-24 ratio=4 attack=20 release=200 auto_gain=1", "sat bands=2 x1=160 b1.style=4 b1.drive=3 b2.style=3 b2.drive=12 b2.mix=0.35"])
+        ("Bus de batería", ["comp style=12 threshold=-18 ratio=3 attack=20 release=100 auto_gain=1", "sat b1.style=5 b1.drive=6 b1.mix=0.5", "impact b1=0.2 b3=0.2"])
+        ("Máster completo", ["eq b1.on=1 b1.shape=2 b1.hz=26 b1.slope=2", "stable amount=0.25", "multi bands=4 b1.threshold=-26 b1.ratio=2 b1.range=-3 b2.threshold=-24 b2.ratio=1.6 b2.range=-2 b3.threshold=-26 b3.ratio=1.6 b3.range=-2 b4.threshold=-30 b4.ratio=2 b4.range=-3", "excite b3.amount=1.5 b4.amount=2.5", "image w4=0.2 mono=110", "limit gain=4 ceiling=-1 style=1"])]
+}

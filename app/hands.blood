@@ -1,0 +1,361 @@
+/// `openstudio FOLDER --sim --check manos`: does with messages what a hand does with the mouse, against a
+/// studio that is really running, and says what did not come out as it should. For the full test.
+namespace bdaw_app
+
+priv fn Desk.region(d: Desk, id: str) -> bdaw.Clip {
+    if d.s.mix.clips.find_index({ c => c.id == id }) is .Some(k) { d.s.mix.clips[k].clone() } else { bdaw.Clip { id: "", strip: "", take: 0, file: "", start: 0, frames: 0 } }
+}
+
+/// Takes a region at `x`, drags it `dx` points and `lanes` lanes, and lets go. 100 points are a second.
+priv fn Desk.drag(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, mode: Mode, id: str, dx: f32, lanes: i64) needs { Audio, std.sys.Random } {
+    d.act(live, door, .Take { mode, id: id.clone(), x: 500.0, per: 100.0, left: 0.0, more: false })
+    d.act(live, door, .Haul { x: 500.0 + dx / 2.0, lanes: 0 })
+    d.act(live, door, .Haul { x: 500.0 + dx, lanes })
+    d.act(live, door, .Let)
+    d.look(live, door)
+}
+
+priv fn hands(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>) -> Vec<str> needs { Audio, std.sys.Random } {
+    let bad: Vec<str> = []
+    // With the takes of the first track open, two tracks down is further away.
+    d.open = d.s.mix.strips[0].id.clone()
+    let (first, tall) = (d.open.clone(), 100.0 + takes_h(d, d.open))
+    if lanes_away(d, first, 50.0, 100.0) != 0 || lanes_away(d, first, tall + 50.0, 100.0) != 1 || lanes_away(d, d.s.mix.strips[1].id, -10.0, 100.0) != -1 { bad.push("contar pistas") }
+    d.open = ""
+    let voice = d.s.mix.strips[0].id.clone()
+    let guitar = d.s.mix.strips[1].id.clone()
+    let id = ""
+    for c in d.s.mix.clips { if c.strip == voice && id == "" { id = c.id.clone() } }
+    let was = d.region(id)
+    let sec = d.s.rate
+    d.act(live, door, .Apart { on: true })
+    d.act(live, door, .Format { n: 3 })
+    d.act(live, door, .Export)
+    // A curve: two dots, one moved, one line drawn by hand and one dot taken away.
+    let one = d.s.mix.strips[0].id.clone()
+    for p in [(1.02f64, 0.5f32), (3.98, 0.9)] { d.act(live, door, spot(0, 0, p.0, p.1, false, false)); d.act(live, door, spot(0, 2, p.0, p.1, false, false)); d.look(live, door) }
+    if d.lane_dots(one) != [1 * sec, 4 * sec] { bad.push("poner puntos") }
+    d.act(live, door, spot(0, 0, 4.0, 0.9, false, false))
+    d.act(live, door, spot(0, 1, 5.01, 0.4, false, false))
+    d.act(live, door, spot(0, 2, 5.01, 0.4, false, false))
+    d.look(live, door)
+    if d.lane_dots(one) != [1 * sec, 5 * sec] { bad.push("mover un punto") }
+    d.act(live, door, spot(0, 0, 2.0, 0.2, true, false))
+    for k in 1..21u64 { d.act(live, door, spot(0, 1, 2.0 + k.to_f64() / 20.0, 0.2 + k.to_f32() / 40.0, false, false)) }
+    d.act(live, door, spot(0, 2, 3.0, 0.7, false, false))
+    d.look(live, door)
+    let drawn = d.lane_dots(one)
+    if drawn.len() < 4 || drawn.len() > 12 || drawn[0] != sec || drawn[drawn.len() - 1] != 5 * sec { bad.push("dibujar a mano") }
+    d.act(live, door, spot(0, 0, 5.0, 0.4, false, true))
+    d.look(live, door)
+    if d.lane_dots(one).len() != drawn.len() - 1 { bad.push("quitar un punto") }
+    d.act(live, door, .WipeCurve { strip: 0 })
+    d.look(live, door)
+    if d.s.mix.strips[0].lanes.len() != 0 { bad.push("quitar la curva") }
+    // A fader moved while it plays is written, and one undo takes it back.
+    d.act(live, door, .RideMode { strip: 0 })
+    d.act(live, door, .Play)
+    for k in 0..6u64 {
+        let from = Audio.now()
+        while Audio.now() < from + 60_000_000 {}
+        d.look(live, door)
+        d.act(live, door, .Fader { strip: 0, db: -3.0 * k.to_f32() })
+    }
+    d.look(live, door)
+    if d.rides.len() != 1 { bad.push("tener el fader en la mano") }
+    d.act(live, door, .Drop)
+    d.look(live, door)
+    if d.rides.len() != 0 || d.lane_dots(one).len() < 3 { bad.push("escribir el fader") }
+    d.act(live, door, .Play)
+    d.act(live, door, .Undo)
+    d.look(live, door)
+    if d.s.mix.strips[0].lanes.len() != 0 { bad.push("deshacer lo escrito") }
+    d.op(live, "auto_mode", bdaw.Args { targets: [one.clone()], kind: "read" }, "")
+    d.op(live, "locate", bdaw.Args {}, "")
+    d.look(live, door)
+    // A cycle from 2.02 to 5.96 s lands on the beats; its end moves alone; a click turns it off.
+    for ph in 0..2u64 { d.act(live, door, .Rule { band: 1, a: 2.02, b: 5.96, per: 100.0, phase: ph }) }
+    d.look(live, door)
+    if d.s.cues.cycle != (bdaw.Stretch { on: true, from: 2 * sec, to: 6 * sec }) { bad.push("dibujar el ciclo") }
+    for ph in 0..2u64 { d.act(live, door, .Rule { band: 1, a: 5.98, b: 8.0, per: 100.0, phase: ph }) }
+    d.look(live, door)
+    if d.s.cues.cycle != (bdaw.Stretch { on: true, from: 2 * sec, to: 8 * sec }) { bad.push("alargar el ciclo") }
+    for ph in 0..2u64 { d.act(live, door, .Rule { band: 1, a: 4.0, b: 5.0, per: 100.0, phase: ph }) }
+    d.look(live, door)
+    if d.s.cues.cycle != (bdaw.Stretch { on: true, from: 3 * sec, to: 9 * sec }) { bad.push("mover el ciclo") }
+    for ph in 0..2u64 { d.act(live, door, .Rule { band: 1, a: 4.0, b: 4.0, per: 100.0, phase: ph }) }
+    d.look(live, door)
+    if d.s.cues.cycle.on { bad.push("apagar el ciclo") }
+    let half = sec / 2
+    // 1.04 s to the right lands on the beat, one lane down.
+    d.drag(live, door, .Move, id, 104.0, 1)
+    if d.region(id).start != was.start + sec || d.region(id).strip != guitar { bad.push("mover") }
+    d.act(live, door, .Undo)
+    d.look(live, door)
+    if d.region(id) != was { bad.push("deshacer el movimiento") }
+    // A shaky click changes nothing and leaves nothing to undo.
+    d.drag(live, door, .Move, id, 2.0, 0)
+    if d.region(id) != was || d.sel != [id.clone()] { bad.push("un clic no mueve") }
+    d.drag(live, door, .Begin, id, 100.0, 0)
+    if d.region(id).start != was.start + sec || d.region(id).offset != was.offset + sec || d.region(id).frames != was.frames - sec { bad.push("recortar el principio") }
+    d.drag(live, door, .End, id, -50.0, 0)
+    if d.region(id).frames != was.frames - sec - half { bad.push("recortar el final") }
+    d.drag(live, door, .FadeIn, id, 50.0, 0)
+    if d.region(id).fade_in != half { bad.push("entrada suave") }
+    let n = d.s.mix.clips.len()
+    d.act(live, door, .Locate { at: (d.region(id).start + sec).to_f32() / sec.to_f32(), left: 0.0 })
+    let from = Audio.now()
+    while Audio.now() < from + 100_000_000 {}
+    d.look(live, door)
+    d.act(live, door, .Cut)
+    d.look(live, door)
+    if d.s.mix.clips.len() != n + 1 || d.region(id).frames != sec { bad.push("cortar") }
+    d.sel = [id.clone()]
+    d.act(live, door, .Erase)
+    d.look(live, door)
+    if d.s.mix.clips.len() != n || d.region(id).id != "" { bad.push("borrar") }
+    d.act(live, door, .Undo)
+    d.look(live, door)
+    d.sel = [id.clone()]
+    d.act(live, door, .Keep)
+    d.act(live, door, .Locate { at: 60.0, left: 0.0 })
+    from = Audio.now()
+    while Audio.now() < from + 100_000_000 {}
+    d.look(live, door)
+    d.act(live, door, .Paste)
+    d.look(live, door)
+    if d.sel.len() != 1 || d.sel[0] == id || d.region(d.sel[0]).start != 60 * sec { bad.push("copiar y pegar") }
+    for x in d.wound(live, door) { bad.push(x.clone()) }
+    for x in d.keyed(live, door) { bad.push(x.clone()) }
+    d.act(live, door, .Rename { aim: .Strip { strip: 0 } })
+    d.act(live, door, .Typed { text: " Coro alto " })
+    d.act(live, door, .Named)
+    d.act(live, door, .Tint { strip: 0, n: 9 })
+    d.act(live, door, .Shift { strip: 0, down: true })
+    d.look(live, door)
+    let .Some(k) = d.s.mix.find(voice) else { bad.push("canal"); return bad }
+    if d.s.mix.strips[k].name != "Coro alto" || d.s.mix.strips[k].tint != 9 || k != 1 { bad.push("nombre, color y orden del canal") }
+    let had = d.s.mix.strips[k].fx.len()
+    d.act(live, door, .NewFx { strip: k, kind: "eq" })
+    d.look(live, door)
+    let id = d.lens.id
+    if d.s.mix.strips[k].fx.len() != had + 1 || id == 0 { bad.push("agregar efecto"); return bad }
+    // Two clicks on the picture make a band, a drag moves it, and all of the drag is one undo.
+    d.act(live, door, .Touch { id, x: 0.5, y: 0.5, w: 800.0, h: 300.0, clicks: 2, right: false })
+    d.look(live, door)
+    d.act(live, door, .Touch { id, x: 0.5, y: 0.5, w: 800.0, h: 300.0, clicks: 1, right: false })
+    for t in [0.55f32, 0.6, 0.7] { d.act(live, door, .Slide { id, x: t, y: 0.25, dynamic: false }); d.look(live, door) }
+    d.act(live, door, .Release)
+    let e = d.s.mix.strips[k].fx[had].clone()
+    if e.at("b1.on") != 1.0 || e.at("b1.gain") != 7.5 || std.f64.abs(e.at("b1.hz") - 2518.0) > 2.0 { bad.push("arrastrar una banda: ${e.at("b1.hz")} ${e.at("b1.gain")}") }
+    d.act(live, door, .Undo)
+    d.look(live, door)
+    if d.s.mix.strips[k].fx[had].at("b1.gain") != 0.0 || d.s.mix.strips[k].fx[had].at("b1.on") != 1.0 { bad.push("deshacer el arrastre de la banda") }
+    d.act(live, door, .Swap { id })
+    d.act(live, door, .Load { id, code: bdaw.fx_presets("eq")[0].1.clone() })
+    d.look(live, door)
+    if d.s.mix.strips[k].fx[had].at("b4.hz") != 10000.0 { bad.push("ajuste de fábrica") }
+    d.act(live, door, .Swap { id })
+    d.look(live, door)
+    if d.s.mix.strips[k].fx[had].at("b4.on") != 0.0 || d.s.mix.strips[k].fx[had].at("b1.on") != 1.0 { bad.push("comparar A y B") }
+    let n_clips = d.s.mix.clips.len()
+    d.sel = [d.s.mix.clips[0].id.clone()]
+    d.act(live, door, .Erase)
+    d.look(live, door)
+    if d.s.mix.clips.len() != n_clips || d.s.mix.strips[k].fx[had].at("b1.on") != 0.0 { bad.push("suprimir quita la banda y no la región") }
+    // One turn of a knob is one undo, however many steps it took.
+    for t in [0.8f32, 0.6, 0.5, 0.4] { d.act(live, door, .Turn { strip: k, id, param: 1, t }) }
+    d.act(live, door, .Drop)
+    d.look(live, door)
+    let high = d.s.mix.strips[k].fx[had].clone()
+    d.act(live, door, .Undo)
+    d.look(live, door)
+    if high == d.s.mix.strips[k].fx[had] || d.s.mix.strips[k].fx.len() != had + 1 { bad.push("perilla de efecto") }
+    d.act(live, door, .NewFx { strip: k, kind: "comp" })
+    d.look(live, door)
+    d.act(live, door, .FxMove { id: d.lens.id, down: false })
+    d.look(live, door)
+    if d.s.mix.strips[k].fx[had].kind != "comp" { bad.push("orden de efectos") }
+    d.act(live, door, .Shut)
+    if d.lens.id != 0 { bad.push("cerrar el efecto") }
+    // The matching effect hears the main output for a while and keeps its tone; the person keeps the setting.
+    if d.s.mix.find("master") is .Some(m) {
+        d.act(live, door, .NewFx { strip: m, kind: "match" })
+        d.look(live, door)
+        let heard = d.lens.id
+        d.act(live, door, .Learn { id: heard, on: true })
+        d.look(live, door)
+        let since = Audio.now()
+        while Audio.now() < since + 6_000_000_000 && d.lens.shown[0] < 1.2 { d.look(live, door) }
+        d.act(live, door, .Learn { id: heard, on: false })
+        d.said = ""
+        d.look(live, door)
+        let f = d.s.mix.strips[m].fx[d.s.mix.strips[m].fx.len() - 1].clone()
+        if f.at("learn") != 0.0 || f.at("a12") == 0.0 { bad.push("aprender el tono") }
+        d.act(live, door, .Rename { aim: .Preset { id: heard } })
+        d.act(live, door, .Typed { text: "Mi tono" })
+        d.act(live, door, .Named)
+        let asked = Audio.now()
+        while Audio.now() < asked + 1_000_000_000 && d.own.len() == 0 { d.look(live, door) }
+        if d.own.len() != 1 || d.own[0].0 != "Mi tono" { bad.push("guardar un ajuste propio") }
+        d.act(live, door, .Shut)
+        d.act(live, door, .Play)
+        d.look(live, door)
+    }
+    d.act(live, door, .Rename { aim: .Tempo })
+    d.act(live, door, .Typed { text: "93.5" })
+    d.act(live, door, .Named)
+    d.act(live, door, .Beats { n: 3 })
+    d.act(live, door, .Click)
+    d.look(live, door)
+    if d.s.mix.bpm != 93.5 || d.s.mix.beats != 3 || !d.s.mix.click { bad.push("tempo") }
+    let strips = d.s.mix.strips.len()
+    d.act(live, door, .Remove { strip: k })
+    d.look(live, door)
+    if d.s.mix.strips.len() != strips - 1 || d.s.mix.find(voice).is_some() { bad.push("borrar canal") }
+    if d.said != "" { bad.push(d.said.clone()) }
+    bad
+}
+
+/// Where the dots of the first curve of a channel are.
+priv fn Desk.lane_dots(d: Desk, id: str) -> Vec<u64> {
+    let .Some(i) = d.s.mix.find(id) else { return [] }
+    if d.s.mix.strips[i].lanes.len() == 0 { return [] }
+    [x.at for x in d.s.mix.strips[i].lanes[0].dots]
+}
+priv fn spot(strip: u64, phase: u64, at: f64, t: f32, free: bool, twice: bool) -> Msg { .Dot { strip, phase, at, t, per: 100.0, free, twice } }
+
+priv fn Desk.settle(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>) needs { Audio, std.sys.Random } {
+    let from = Audio.now()
+    while Audio.now() < from + 100_000_000 {}
+    d.look(live, door)
+}
+
+/// The machine of Carrete on the first track, taken with the hand.
+priv fn Desk.wound(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>) -> Vec<str> needs { Audio, std.sys.Random } {
+    let bad: Vec<str> = []
+    d.act(live, door, .NewFx { strip: 0, kind: "reel" })
+    d.look(live, door)
+    let id = d.lens.id
+    let (w, h): (f32, f32) = (1156.0, 616.0)
+    let see = deck_camera(d.deck, w, h)
+    let all = dials()
+    for i in 0..all.len() {
+        let p = see.see((all[i].x, all[i].y, 0.22))
+        let was = match d.the_fx(id) { .Some(f) => f.at(all[i].key), .None => { bad.push("poner el Carrete"); return bad } }
+        d.act(live, door, .DeckDown { id, x: p.0, y: p.1, w, h, twice: false })
+        // Up, or down for what is already at the top.
+        d.act(live, door, .DeckMove { strip: 0, id, x: p.0, y: p.1 - 70.0 / h, fine: false, h })
+        d.act(live, door, .DeckUp)
+        d.look(live, door)
+        if d.the_fx(id) is .Some(f) { if f.at(all[i].key) == was { bad.push("mover ${all[i].key} en el Carrete") } }
+        if all[i].form == 1 {
+            d.act(live, door, .DeckDown { id, x: p.0, y: p.1, w, h, twice: true })
+            d.look(live, door)
+            if d.the_fx(id) is .Some(f) { if f.at(all[i].key) != bdaw.Fx.fresh("reel").at(all[i].key) { bad.push("regresar ${all[i].key}") } }
+        }
+    }
+    let was = d.deck.to_yaw
+    d.act(live, door, .DeckDown { id, x: 0.01, y: 0.98, w, h, twice: false })
+    d.act(live, door, .DeckMove { strip: 0, id, x: 0.21, y: 0.98, fine: false, h })
+    d.act(live, door, .DeckUp)
+    if d.deck.to_yaw == was || d.deck.grip.is_some() { bad.push("girar la máquina") }
+    let p = deck_camera(d.deck, w, h).see((-2.10, DECK_LOW, 0.1))
+    d.act(live, door, .DeckDown { id, x: p.0, y: p.1, w, h, twice: false })
+    if d.deck.zero != -14.0 || d.deck.grip.is_some() { bad.push("cambiar la referencia de las agujas") }
+    d.act(live, door, .FxOff { id })
+    d.look(live, door)
+    bad
+}
+
+/// What the keyboard does, on the first region of the first track.
+priv fn Desk.keyed(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>) -> Vec<str> needs { Audio, std.sys.Random } {
+    let bad: Vec<str> = []
+    let sec = d.s.rate
+    let bar = (60.0 / d.s.mix.bpm * d.s.mix.beats.to_f64() * sec.to_f64()).to_u64()
+    d.act(live, door, .Start)
+    d.settle(live, door)
+    for by in [4i64, 1, -1] { d.act(live, door, .Bars { by }); d.settle(live, door) }
+    if d.st[ST_POS] != 4 * bar { bad.push("moverse por compases") }
+    d.act(live, door, .Bars { by: -9 })
+    d.settle(live, door)
+    if d.st[ST_POS] != 0 { bad.push("no pasar del inicio") }
+    d.act(live, door, .Finish)
+    d.settle(live, door)
+    if d.st[ST_POS] != d.last() || d.last() == 0 { bad.push("ir al final") }
+    d.act(live, door, .Start)
+    d.settle(live, door)
+    d.act(live, door, .Pick { strip: 0 })
+    d.sel = []
+    d.act(live, door, .Near { next: true })
+    if d.sel.len() != 1 { bad.push("elegir con flechas"); return bad }
+    let id = d.sel[0].clone()
+    d.act(live, door, .Near { next: true })
+    if d.sel.len() == 1 && d.sel[0] != id { d.act(live, door, .Near { next: false }); if d.sel != [id.clone()] { bad.push("regresar con flechas") } }
+    d.sel = [id.clone()]
+    let was = d.region(id)
+    let n = d.s.mix.clips.len()
+    d.act(live, door, .Nudge { by: 1, bar: true })
+    d.look(live, door)
+    if d.region(id).start != was.start + bar { bad.push("empujar un compás") }
+    d.act(live, door, .Nudge { by: -9, bar: true })
+    d.look(live, door)
+    if d.region(id).start != 0 { bad.push("empujar hasta el inicio") }
+    d.act(live, door, .Lane { by: 1 })
+    d.look(live, door)
+    if d.region(id).strip == was.strip { bad.push("pasar a la pista de abajo") }
+    d.act(live, door, .Lane { by: -1 })
+    d.act(live, door, .Locate { at: 3.0, left: 0.0 })
+    d.settle(live, door)
+    d.act(live, door, .Here)
+    d.look(live, door)
+    if d.region(id).start != 3 * sec || d.region(id).strip != was.strip { bad.push("llevar al cursor") }
+    d.act(live, door, .Around)
+    d.look(live, door)
+    if d.s.cues.cycle != (bdaw.Stretch { on: true, from: 3 * sec, to: d.region(id).end() }) { bad.push("ciclo sobre la región") }
+    d.act(live, door, .Loop)
+    // Cut and paste: the region leaves and comes back somewhere else, the same sound.
+    let gone = d.region(id)
+    d.act(live, door, .Snip)
+    d.look(live, door)
+    if d.s.mix.clips.len() != n - 1 || d.region(id).id != "" { bad.push("cortar regiones") }
+    d.act(live, door, .Locate { at: 30.0, left: 0.0 })
+    d.settle(live, door)
+    d.act(live, door, .Paste)
+    d.look(live, door)
+    if d.sel.len() != 1 || d.s.mix.clips.len() != n { bad.push("pegar lo cortado"); return bad }
+    let new = d.region(d.sel[0])
+    if new.start != 30 * sec || new.file != gone.file || new.offset != gone.offset || new.frames != gone.frames { bad.push("pegar lo mismo que se cortó") }
+    d.act(live, door, .All { on: true })
+    if d.sel.len() != n { bad.push("elegir todas") }
+    d.act(live, door, .All { on: false })
+    if d.sel.len() != 0 { bad.push("no elegir ninguna") }
+    d.act(live, door, .Flip { key: .Mute, strip: 0 })
+    d.act(live, door, .Flip { key: .Solo, strip: 1 })
+    d.look(live, door)
+    d.act(live, door, .Quiet { solo: false })
+    d.act(live, door, .Quiet { solo: true })
+    d.look(live, door)
+    for x in d.s.mix.strips { if x.mute || x.solo { bad.push("quitar silencios y solos"); break } }
+    let db = d.s.mix.strips[0].db
+    d.act(live, door, .Louder { strip: 0, by: 1.0 })
+    d.look(live, door)
+    if std.f64.abs(d.s.mix.strips[0].db - db - 1.0) > 0.01 { bad.push("subir 1 dB") }
+    // The space bar ends a take.
+    d.act(live, door, .Start)
+    d.settle(live, door)
+    d.act(live, door, .Rec)
+    d.look(live, door)
+    let rolling = d.tr.rec > 0
+    d.settle(live, door)
+    d.act(live, door, .Play)
+    d.look(live, door)
+    if rolling && (d.tr.rec > 0 || d.tr.play) { bad.push("terminar la toma con la barra") }
+    if !rolling { bad.push("grabar") }
+    d.said = ""
+    // Leave things as they were for what comes next.
+    let mine = d.s.mix.clips.len()
+    d.settle(live, door)
+    while d.s.mix.clips.len() > mine { d.act(live, door, .Undo); d.look(live, door) }
+    bad
+}

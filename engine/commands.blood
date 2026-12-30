@@ -1,0 +1,846 @@
+/// The one way to change a session. The window, the phone, the command line and an assistant all
+/// send a `Request`; none of them edits the mix by itself.
+namespace bdaw
+
+@derive(Copy, Eq, Show)
+pub enum Need { See, Mix, Record, Edit }
+
+/// One operation of the public registry.
+pub struct OpSpec {
+    pub name: str
+    pub args: str
+    pub about: str
+    pub need: Need
+    pub undo: bool
+    /// Other words people use for it, for `find_ops`.
+    pub words: str = ""
+}
+
+/// Every public operation. `describe_ops` publishes it and the parity test walks it.
+pub fn registry() -> Vec<OpSpec> {
+    [
+        OpSpec { name: "fader_set", args: "targets o selection, db", about: "Fader en dB, de -120 (apagado) a +12", need: .Mix, undo: true, words: "volumen subir bajar nivel" }
+        OpSpec { name: "pan_set", args: "targets o selection, pan", about: "Panorama de -1 a 1", need: .Mix, undo: true, words: "paneo izquierda derecha centro" }
+        OpSpec { name: "mute_set", args: "targets o selection, on", about: "Silencia en la mezcla. No deja de grabar", need: .Mix, undo: true, words: "mutear callar quitar silencio" }
+        OpSpec { name: "solo_set", args: "targets o selection, on", about: "Solo en sitio", need: .Mix, undo: true, words: "aislar" }
+        OpSpec { name: "monitor_set", args: "targets o selection, on", about: "Escuchar la entrada de la pista", need: .Mix, undo: true, words: "monitoreo oir" }
+        OpSpec { name: "send_set", args: "targets o selection, bus, db, tap (pre o post)", about: "Crea o ajusta un envío", need: .Mix, undo: true, words: "mandar enviar envio reverb retorno audifonos cue" }
+        OpSpec { name: "send_remove", args: "targets o selection, bus", about: "Quita un envío", need: .Mix, undo: true, words: "borrar envio" }
+        OpSpec { name: "arm_set", args: "targets o selection, on", about: "Arma la pista para grabar", need: .Record, undo: true, words: "armar desarmar" }
+        OpSpec { name: "record_start", args: "", about: "Empieza una toma nueva", need: .Record, undo: false, words: "grabar rec" }
+        OpSpec { name: "record_stop", args: "take", about: "Termina exactamente esa toma", need: .Record, undo: false, words: "parar grabacion detener" }
+        OpSpec { name: "play_set", args: "on", about: "Reproduce o detiene", need: .Record, undo: false, words: "reproducir parar tocar" }
+        OpSpec { name: "locate", args: "pos", about: "Mueve el cursor, en muestras", need: .Record, undo: false, words: "cursor posicion inicio" }
+        OpSpec { name: "strip_add", args: "label, kind (track, bus o cue), input, on (pista estéreo)", about: "Agrega un canal", need: .Edit, undo: true, words: "crear pista bus canal nueva audifonos" }
+        OpSpec { name: "input_set", args: "targets o selection, input", about: "Asigna la entrada física", need: .Edit, undo: true, words: "microfono entrada" }
+        OpSpec { name: "output_set", args: "targets o selection, bus", about: "Destino principal", need: .Edit, undo: true, words: "salida ruta enrutar bus" }
+        OpSpec { name: "lock_set", args: "targets o selection, on", about: "Protege la pista de cambios", need: .Edit, undo: true, words: "bloquear proteger" }
+        OpSpec { name: "strip_rename", args: "targets (uno), label", about: "Cambia el nombre de un canal", need: .Edit, undo: true, words: "renombrar nombre llamar" }
+        OpSpec { name: "strip_remove", args: "targets o selection", about: "Quita canales con sus regiones. Los audios siguen en la carpeta", need: .Edit, undo: true, words: "borrar eliminar pista canal bus" }
+        OpSpec { name: "strip_move", args: "targets (uno), pos (lugar nuevo, desde 0)", about: "Cambia el orden de un canal", need: .Edit, undo: true, words: "reordenar subir bajar orden" }
+        OpSpec { name: "tint_set", args: "targets o selection, input (1 a 12, 0 automático)", about: "Color del canal", need: .Edit, undo: true, words: "color pintar" }
+        OpSpec { name: "clip_move", args: "clips, delta (muestras, puede ser negativo), track", about: "Mueve regiones en el tiempo o a otra pista", need: .Edit, undo: true, words: "mover region toma audio recorrer" }
+        OpSpec { name: "clip_copy", args: "clips, delta (muestras), track", about: "Copia regiones", need: .Edit, undo: true, words: "duplicar repetir copiar pegar region" }
+        OpSpec { name: "clip_trim", args: "clips (una), pos (inicio), frames (duración)", about: "Recorta o alarga una región dentro de su audio", need: .Edit, undo: true, words: "recortar alargar region inicio final" }
+        OpSpec { name: "clip_split", args: "clips o targets, pos", about: "Corta regiones en ese punto", need: .Edit, undo: true, words: "cortar dividir partir region tijera" }
+        OpSpec { name: "clip_remove", args: "clips", about: "Quita regiones. El audio sigue en la carpeta", need: .Edit, undo: true, words: "borrar eliminar region toma" }
+        OpSpec { name: "clip_gain", args: "clips, db", about: "Volumen propio de la región", need: .Edit, undo: true, words: "ganancia nivel region" }
+        OpSpec { name: "clip_fade", args: "clips, fade_in, fade_out (muestras)", about: "Entrada y salida gradual", need: .Edit, undo: true, words: "fundido fade desvanecer entrada salida" }
+        OpSpec { name: "clip_rename", args: "clips, label", about: "Cambia el nombre de una región", need: .Edit, undo: true, words: "renombrar nombre region" }
+        OpSpec { name: "tempo_set", args: "bpm (20 a 400), beats (tiempos por compás)", about: "Tempo y compás de la sesión", need: .Edit, undo: true, words: "velocidad ritmo bpm compas" }
+        OpSpec { name: "click_set", args: "on", about: "Metrónomo", need: .Record, undo: true, words: "metronomo clic claqueta" }
+        OpSpec { name: "fx_set", args: "targets o selection, fx (tipo, o tipo#número si hay varios), param y value, u on; param side con bus elige qué canal lo dispara", about: "Pone o ajusta un efecto. Hay: ${fx_words()}. fx_help dice los controles de cada uno", need: .Mix, undo: true, words: "efecto ecualizador graves medios agudos compresor reverb eco comprimir" }
+        OpSpec { name: "fx_add", args: "targets o selection, fx (tipo, o un plugin como aufx.dcmp.appl de la orden plugins), label (nombre del plugin), pos (lugar en la cadena, desde 0)", about: "Agrega otro efecto a la cadena", need: .Mix, undo: true, words: "agregar efecto plugin insertar" }
+        OpSpec { name: "fx_move", args: "targets (uno), fx, pos", about: "Cambia el lugar de un efecto en la cadena", need: .Mix, undo: true, words: "orden cadena mover efecto" }
+        OpSpec { name: "fx_load", args: "targets o selection, fx, chain (un texto como eq b1.on=1 b1.gain=-3)", about: "Deja un efecto justo como dice el texto; lo demás vuelve a lo normal", need: .Mix, undo: true, words: "preset ajuste cargar efecto" }
+        OpSpec { name: "chain_set", args: "targets o selection, chain (textos, uno por efecto en orden)", about: "Cambia toda la cadena de efectos de un canal", need: .Mix, undo: true, words: "cadena masterizar preset efectos" }
+        OpSpec { name: "fx_remove", args: "targets o selection, fx", about: "Quita un efecto", need: .Mix, undo: true, words: "quitar borrar efecto" }
+        OpSpec { name: "take_pick", args: "clips (una toma de takes), pos y frames (qué parte; sin frames, toda)", about: "Pone esa parte de esa toma en la pista y quita lo que sonaba ahí", need: .Edit, undo: true, words: "elegir mejor toma comp compilar parte" }
+        OpSpec { name: "take_remove", args: "clips (tomas de takes)", about: "Quita tomas de la lista. El audio sigue en la carpeta", need: .Edit, undo: true, words: "borrar descartar toma" }
+        OpSpec { name: "cross_set", args: "value (0 a 200 ms)", about: "Cuánto se cruzan dos regiones que se tocan", need: .Edit, undo: true, words: "fundido cruzado crossfade union" }
+        OpSpec { name: "wide_set", args: "targets o selection, on", about: "Pista estéreo: graba su entrada y la que sigue", need: .Edit, undo: true, words: "estereo mono par" }
+        OpSpec { name: "count_set", args: "beats (compases, 0 a 4)", about: "Compases de cuenta antes de grabar", need: .Record, undo: false, words: "cuenta entrada precuenta" }
+        OpSpec { name: "cycle_set", args: "on, pos (inicio) y frames (duración); sin frames conserva el tramo", about: "Repite un tramo. Al grabar, cada vuelta es una toma", need: .Record, undo: false, words: "ciclo repetir vuelta loop" }
+        OpSpec { name: "punch_set", args: "on, pos (inicio) y frames (duración); sin frames conserva el tramo", about: "Solo ese tramo de la toma reemplaza lo que había", need: .Record, undo: false, words: "punch pinchar corregir reemplazar" }
+        OpSpec { name: "auto_set", args: "targets (uno), param (db, pan, mute, send:BUS o fx:ID:PARAM), points (at en muestras y v), pos y frames (tramo que reemplaza; sin frames, toda la curva), on", about: "Dibuja la curva de un control que se mueve solo", need: .Mix, undo: true, words: "automatizar automatizacion curva puntos" }
+        OpSpec { name: "auto_clear", args: "targets o selection, param (vacío: todas)", about: "Quita curvas de automatización", need: .Mix, undo: true, words: "borrar automatizacion" }
+        OpSpec { name: "auto_mode", args: "targets o selection, kind (read, touch, latch u off)", about: "Qué pasa al mover un control mientras suena: read sube o baja la curva, touch la escribe hasta soltar, latch hasta detener, off no la sigue", need: .Mix, undo: true, words: "automatizacion leer tocar escribir grabar movimientos" }
+        OpSpec { name: "auto_let", args: "", about: "Suelta los controles que tenías en la mano", need: .See, undo: false, words: "soltar" }
+        OpSpec { name: "undo", args: "", about: "Deshace el último cambio completo", need: .Edit, undo: false }
+        OpSpec { name: "redo", args: "", about: "Rehace", need: .Edit, undo: false }
+    ]
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Args {
+    pub targets: Vec<str> = []
+    /// Instead of `targets`: words that must all match, such as `tracks name:voz`. See `Mix.pick`.
+    pub selection: str = ""
+    pub bus: str = ""
+    pub db: Option<f64> = .None
+    pub pan: Option<f64> = .None
+    pub on: Option<bool> = .None
+    pub tap: str = "post"
+    pub take: u64 = 0
+    pub pos: u64 = 0
+    pub input: u64 = 0
+    pub kind: str = ""
+    pub label: str = ""
+    pub clips: Vec<str> = []
+    pub delta: i64 = 0
+    pub track: str = ""
+    pub frames: u64 = 0
+    pub fade_in: Option<u64> = .None
+    pub fade_out: Option<u64> = .None
+    pub bpm: Option<f64> = .None
+    pub beats: u64 = 0
+    pub fx: str = ""
+    pub param: str = ""
+    /// Effects written as text. See `Fx.read`.
+    pub chain: Vec<str> = []
+    pub value: Option<f64> = .None
+    /// Dots of a curve.
+    pub points: Vec<Dot> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Op { pub name: str, pub arguments: Args = Args {} }
+
+/// `mode` is `apply`, `preview` or `commit`. `revision` zero means the sender does not depend on
+/// other controls, which is right for a fader. Previews and commits always name one.
+@derive(std.Json, Eq, Show)
+pub struct Request {
+    pub session: str = ""
+    pub revision: u64 = 0
+    pub request_id: str
+    pub mode: str = "apply"
+    pub plan: str = ""
+    /// Same text on every step of one finger or mouse movement, so undo takes it back whole.
+    pub gesture: str = ""
+    pub operations: Vec<Op> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Change { pub target: str, pub field: str, pub before: str, pub after: str }
+
+@derive(std.Json, Eq, Show)
+pub struct Reply {
+    pub ok: bool
+    pub code: str = "ok"
+    pub message: str = ""
+    pub request_id: str = ""
+    pub revision: u64 = 0
+    /// True when this answers a repeated request and nothing was done again.
+    pub replayed: bool = false
+    pub plan: str = ""
+    pub take: u64 = 0
+    pub changes: Vec<Change> = []
+}
+
+/// Who is asking. The host decides it from the connection, never from the message.
+@derive(Eq, Show)
+pub struct Actor {
+    pub id: str
+    pub needs: Vec<str>
+    /// A musician's own headphone mix: the only thing they may change or hear.
+    pub cue: str = ""
+}
+
+pub fn Actor.owner(id: str) -> Actor { Actor { id: id.clone(), needs: ["see", "mix", "record", "edit"] } }
+/// Runs the transport and arms tracks, without touching the mix.
+pub fn Actor.operator(id: str) -> Actor { Actor { id: id.clone(), needs: ["see", "record"] } }
+pub fn Actor.musician(id: str, cue: str) -> Actor { Actor { id: id.clone(), needs: ["see"], cue: cue.clone() } }
+
+/// Whether this one may hear `strip`. A listener gets the main mix and nothing else.
+pub fn Actor.may_hear(a: Actor, strip: str) -> bool {
+    if a.cue != "" { strip == a.cue } else { strip == "master" || a.may(.Mix) || a.may(.Record) }
+}
+pub fn Actor.listener(id: str) -> Actor { Actor { id: id.clone(), needs: ["see"] } }
+
+pub fn Actor.may(a: Actor, n: Need) -> bool {
+    a.needs.contains(match n { .See => "see", .Mix => "mix", .Record => "record", .Edit => "edit" })
+}
+
+struct Answered { key: str, body: Request, reply: Reply }
+struct Pending { id: str, actor: str, revision: u64, expires_ns: u64, ops: Vec<Op> }
+
+/// The live session with its transport, history and recently answered requests.
+pub struct Studio {
+    pub session: Session
+    pub transport: Transport = Transport {}
+    /// Where the playhead was when the request came.
+    pub at: u64 = 0
+    /// What was coming out then: effects make it later.
+    pub heard: u64 = 0
+    rides: Vec<Ride> = []
+    /// Whole mixes. A take that arrives later is added to every one, so undo never hides a recording.
+    pub undo: Vec<Mix> = []
+    pub redo: Vec<Mix> = []
+    answered: Vec<Answered> = []
+    pending: Vec<Pending> = []
+    plans: u64 = 0
+    gesture: str = ""
+}
+
+const KEEP_ANSWERS: u64 = 512
+const KEEP_UNDO: u64 = 200
+/// Long enough for a person to read an assistant's proposal.
+const PLAN_TTL_NS: u64 = 600_000_000_000
+
+pub fn Studio.new(move session: Session) -> Studio { Studio { session } }
+
+@derive(Eq, Show)
+struct Refused { code: str, message: str }
+
+priv fn no(code: str, message: str) -> Refused { Refused { code: code.clone(), message: message.clone() } }
+
+/// Runs one request. `now_ns` is a clock that never goes back.
+pub fn Studio.handle(mut st: Studio, who: Actor, req: Request, now_ns: u64) -> Reply {
+    let key = "${who.id}/${req.request_id}"
+    if req.request_id == "" { return refuse(st, req, no("bad_request", "Falta request_id")) }
+    for a in st.answered {
+        if a.key == key {
+            if a.body != req { return refuse(st, req, no("request_id_reused", "Ese request_id ya se usó con otra orden")) }
+            return Reply { replayed: true, ..a.reply.clone() }
+        }
+    }
+    let reply = try { st.run(who, req, now_ns)? } catch { e => refuse(st, req, e) }
+    // A refusal is not remembered: the sender may fix the cause and try again.
+    if reply.ok {
+        if st.answered.len() >= KEEP_ANSWERS { drop_at(mut st.answered, 0) }
+        st.answered.push(Answered { key, body: req.clone(), reply: reply.clone() })
+    }
+    reply
+}
+
+priv fn refuse(st: Studio, req: Request, e: Refused) -> Reply {
+    Reply {
+        ok: false, code: e.code.clone(), message: e.message.clone()
+        request_id: req.request_id.clone(), revision: st.session.revision, take: st.transport.rec
+    }
+}
+
+priv fn Studio.run(mut st: Studio, who: Actor, req: Request, now_ns: u64) -> Reply fails { Refused } {
+    if req.session != "" && req.session != st.session.id {
+        fail no("other_session", "La orden es para otra sesión")
+    }
+    if req.revision != 0 && req.revision != st.session.revision {
+        fail no("stale_revision", "La sesión cambió: va en la revisión ${st.session.revision}")
+    }
+    // Everything after this line works on fixed ids, so a plan names exactly what it will change.
+    let ops = resolve(st.session.mix, req.operations)?
+    match req.mode {
+        "apply" => {
+            let rides = st.rides.clone()
+            try { st.execute(who, req, move ops)? } catch { e => { st.rides = move rides; fail e } }
+        }
+        "preview" => {
+            if req.revision == 0 { fail no("needs_revision", "Una vista previa necesita la revisión base") }
+            let mix = st.session.mix.clone()
+            let next_id = st.session.next_id
+            for op in ops {
+                if !(spec_of(op.name)?).undo { fail no("not_previewable", "${op.name} no se puede previsualizar") }
+                allow(who, op)?
+                let was = mix.clone()
+                edit(mut mix, mut next_id, op, st.session.rate)?
+                st.steer(mut mix, was, who.id, false, op)
+            }
+            let _ = check_order(mix)?
+            st.plans += 1
+            let id = "plan-${st.plans}"
+            let live: Vec<Pending> = []
+            for p in st.pending { if p.expires_ns > now_ns { live.push(p.clone()) } }
+            st.pending = move live
+            st.pending.push(Pending {
+                id: id.clone(), actor: who.id.clone(), revision: st.session.revision
+                expires_ns: now_ns + PLAN_TTL_NS, ops: ops.clone()
+            })
+            Reply {
+                ok: true, request_id: req.request_id.clone(), revision: st.session.revision
+                plan: id, changes: diff(st.session.mix, mix), message: "Vista previa. No cambió nada"
+            }
+        }
+        "commit" => {
+            let .Some(i) = st.pending.find_index({ p => p.id == req.plan && p.actor == who.id }) else {
+                fail no("unknown_plan", "No existe ese plan")
+            }
+            let p = st.pending[i].clone()
+            if p.expires_ns <= now_ns { fail no("plan_expired", "El plan caducó. Vuelve a pedirlo") }
+            if p.revision != st.session.revision { fail no("stale_revision", "La sesión cambió desde la vista previa") }
+            let reply = st.execute(who, req, p.ops.clone())?
+            drop_at(mut st.pending, i)
+            reply
+        }
+        _ => fail no("bad_mode", "mode debe ser apply, preview o commit")
+    }
+}
+
+priv fn resolve(m: Mix, ops: Vec<Op>) -> Vec<Op> fails { Refused } {
+    let out: Vec<Op> = []
+    for op in ops {
+        let x = op.clone()
+        if x.arguments.selection != "" {
+            if x.arguments.targets.len() > 0 { fail no("targets_and_selection", "Usa targets o selection, no los dos") }
+            x.arguments.targets = m.pick(x.arguments.selection)?
+            x.arguments.selection = ""
+        }
+        out.push(move x)
+    }
+    out
+}
+
+/// The ids that match every word of `text`: `all`, `tracks`, `buses`, `cues`, `armed`, `muted`,
+/// `soloed`, `name:PART`, `to:BUS` (main output) and `send:BUS`. No match is an error.
+pub fn Mix.pick(m: Mix, text: str) -> Vec<str> fails { Refused } {
+    let out: Vec<str> = []
+    for s in m.strips {
+        let all = true
+        let some = false
+        for part in text.split(" ") {
+            let raw = part.clone()
+            if raw == "" { continue }
+            some = true
+            all = all && match raw {
+                "all" => s.kind != "master"
+                "tracks" => s.kind == "track"
+                "buses" => s.kind == "bus"
+                "cues" => s.kind == "cue"
+                "armed" => s.arm
+                "muted" => s.mute
+                "soloed" => s.solo
+                _ => if raw.starts_with("name:") { plain(s.name).contains(plain(raw[5..raw.len()].clone())) }
+                    else if raw.starts_with("to:") { s.out == raw[3..raw.len()] }
+                    else if raw.starts_with("send:") { s.sends.find_index({ x => x.bus == raw[5..raw.len()] }).is_some() }
+                    else { fail no("bad_selection", "No entiendo \"$raw\" en selection") }
+            }
+        }
+        if all && some { out.push(s.id.clone()) }
+    }
+    if out.len() == 0 { fail no("empty_selection", "Ningún canal coincide con \"$text\"") }
+    out
+}
+
+/// Lower case and without Spanish accents, for searching.
+pub fn plain(s: str) -> str {
+    let t = std.text.ascii_lower_str(s)
+    for p in [("á", "a"), ("é", "e"), ("í", "i"), ("ó", "o"), ("ú", "u"), ("ü", "u"), ("ñ", "n"), ("Á", "a"), ("É", "e"), ("Í", "i"), ("Ó", "o"), ("Ú", "u"), ("Ñ", "n")] {
+        t = t.replace(p.0, p.1)
+    }
+    t
+}
+
+/// The operations that best match `text`, at most `most`. Empty text gives them all.
+pub fn find_ops(text: str, most: u64) -> Vec<OpSpec> {
+    let hits: Vec<(u64, OpSpec)> = []
+    let top: u64 = 0
+    for o in move registry() {
+        let hay = plain("${o.name} ${o.about} ${o.words}")
+        let n: u64 = 0
+        for w in plain(text).split(" ") {
+            // Compared by stem, so "envíos" finds "envío".
+            let stem = w[0..w.floor_char_boundary(std.num.min(w.len(), 5))].clone()
+            if stem.len() > 2 && hay.contains(stem) { n += 1 }
+        }
+        top = std.num.max(top, n)
+        hits.push((n, o))
+    }
+    let out: Vec<OpSpec> = []
+    for h in move hits { if (text == "" || (h.0 > 0 && h.0 == top)) && out.len() < most { out.push(h.1) } }
+    out
+}
+
+/// A change in the words people use for it.
+pub fn change_words(c: Change) -> str {
+    let on = c.after == "true"
+    match c.field {
+        "mute" => if on { "silenciar" } else { "quitar el silencio" }
+        "solo" => if on { "poner en solo" } else { "quitar el solo" }
+        "monitor" => if on { "escuchar la entrada" } else { "dejar de escuchar la entrada" }
+        "arm" => if on { "armar" } else { "desarmar" }
+        "locked" => if on { "proteger" } else { "quitar la protección" }
+        "db" => "volumen de ${c.before} a ${c.after} dB"
+        "pan" => "panorama de ${c.before} a ${c.after}"
+        "input" => "entrada de ${c.before} a ${c.after}"
+        "out" => "salida de ${c.before} a ${c.after}"
+        "name" => "nombre de ${c.before} a ${c.after}"
+        "chain" => "otro orden de efectos"
+        "wide" => if on { "estéreo" } else { "mono" }
+        "take" => "quitar la toma ${c.before}"
+        "cross" => "cruce entre regiones de ${c.before} a ${c.after} ms"
+        "tint" => "otro color"
+        "ride" => "automatización en modo ${c.after}"
+        "order" => "cambiar de lugar"
+        "bpm" => "tempo de ${c.before} a ${c.after}"
+        "beats" => "compás de ${c.before} a ${c.after} tiempos"
+        "click" => if on { "encender el metrónomo" } else { "apagar el metrónomo" }
+        "region" => if c.before == "" { "región nueva ${c.after}" } else { "quitar la región ${c.before}" }
+        "start" => "mover de la muestra ${c.before} a la ${c.after}"
+        "frames" => "duración de ${c.before} a ${c.after} muestras"
+        "track" => "pasar de ${c.before} a ${c.after}"
+        "canal" => if c.before == "" { "crear el canal ${c.after}" } else { "quitar el canal ${c.before}" }
+        _ => if c.field.starts_with("auto:") {
+            let what = c.field[5..c.field.len()].clone()
+            if c.after == "" { "quitar la curva de $what" } else { "curva de $what: ${c.after}" }
+        } else if c.field.starts_with("fx:") {
+            let fx = fx_name(c.field[3..(c.field.find("#") ?? c.field.len())].clone())
+            if c.after == "" { "quitar $fx" } else { "$fx: ${c.after}" }
+        } else if c.field.starts_with("send:") {
+            let bus = c.field[5..c.field.len()].clone()
+            if c.before == "" { "envío nuevo a $bus, ${c.after}" } else if c.after == "" { "quitar el envío a $bus (${c.before})" } else { "envío a $bus de ${c.before} a ${c.after}" }
+        } else { "${c.field}: de ${c.before} a ${c.after}" }
+    }
+}
+
+/// Changes as short lines, one for each different change however many strips it touches.
+pub fn brief(changes: Vec<Change>) -> Vec<str> {
+    let keys: Vec<str> = []
+    let who: Vec<Vec<str>> = []
+    for c in changes {
+        let k = change_words(c)
+        if keys.find_index({ x => x == k }) is .Some(i) { who[i].push(c.target.clone()) } else { keys.push(move k); who.push([c.target.clone()]) }
+    }
+    let out: Vec<str> = []
+    for i in 0..keys.len() {
+        let n = who[i].len()
+        let names = if n == 0 { "" } else if n <= 3 { std.text.join(who[i], ", ") } else { "$n canales, de ${who[i][0]} a ${who[i][n - 1]}" }
+        out.push("$names: ${keys[i]}")
+    }
+    out
+}
+
+/// Puts regions that were taken away back in `m`, from what Undo remembers, and says which ones.
+priv fn Studio.recall(st: Studio, mut m: Mix, a: Args) -> Vec<str> {
+    let back: Vec<str> = []
+    for id in a.clips {
+        if m.clips.find_index({ c => c.id == id }).is_some() { continue }
+        for k in 0..st.undo.len() {
+            let old = st.undo[st.undo.len() - 1 - k]
+            let .Some(i) = old.clips.find_index({ c => c.id == id }) else { continue }
+            // Its channel has to be there, unless it goes to another.
+            if a.track != "" || m.find(old.clips[i].strip).is_some() { m.clips.push(old.clips[i].clone()); back.push(id.clone()) }
+            break
+        }
+    }
+    back
+}
+
+/// Applies every operation or none.
+priv fn Studio.execute(mut st: Studio, who: Actor, req: Request, move ops: Vec<Op>) -> Reply fails { Refused } {
+    if ops.len() == 0 { fail no("empty", "No hay operaciones") }
+    let mix = st.session.mix.clone()
+    let t = st.transport
+    let next_id = st.session.next_id
+    let next_take = st.session.next_take
+    let cues = st.session.cues
+    let edits = false
+    let history = ""
+    for op in ops {
+        let spec = spec_of(op.name)?
+        allow(who, op)?
+        if t.rec != 0 && (op.name == "arm_set" || op.name == "input_set" || op.name == "strip_remove" || op.name == "tempo_set" || op.name == "wide_set" || op.name == "cycle_set" || op.name == "punch_set" || op.name == "undo" || op.name == "redo") {
+            fail no("recording", "${op.name} no se puede usar mientras se graba la toma ${t.rec}")
+        }
+        if spec.undo {
+            let was = mix.clone()
+            // What was copied can be pasted after its original is gone.
+            let back: Vec<str> = if op.name == "clip_copy" { st.recall(mut mix, op.arguments) } else { [] }
+            edit(mut mix, mut next_id, op, st.session.rate)?
+            if back.len() > 0 { mix.clips.retain { c => !back.contains(c.id) } }
+            st.steer(mut mix, was, who.id, req.gesture != "" && who.may(.Mix), op)
+            edits = true
+            continue
+        }
+        if op.name == "record_stop" || op.name == "locate" || (op.name == "play_set" && !(op.arguments.on ?? true)) { st.let_go(mut mix, "", true) }
+        match op.name {
+            "record_start" => {
+                if t.rec != 0 { fail no("already_recording", "Ya se está grabando la toma ${t.rec}") }
+                if mix.strips.find_index({ s => s.arm && s.input > 0 }).is_none() {
+                    fail no("nothing_armed", "No hay ninguna pista armada con entrada")
+                }
+                if !t.play {
+                    let from = st.at
+                    let bar = (60.0 / mix.bpm * mix.beats.to_f64() * st.session.rate.to_f64()).to_u64()
+                    if cues.cycle.on { from = cues.cycle.from } else if cues.punch.on && from >= cues.punch.from {
+                        // Two bars before the part to replace, to come in with the music.
+                        from = cues.punch.from - std.num.min(2 * bar, cues.punch.from)
+                    }
+                    if from != st.at { t.locate_seq += 1; t.locate_pos = from }
+                    // Music that plays before the part to replace already counts it in.
+                    t.count = if cues.punch.on && from + bar / 2 < cues.punch.from { 0 } else { cues.count * mix.beats }
+                }
+                t.rec = next_take
+                t.play = true
+                next_take += 1
+            }
+            "record_stop" => {
+                if op.arguments.take == 0 { fail no("needs_take", "Di qué toma detener") }
+                if t.rec != op.arguments.take { fail no("stale_take", "La toma ${op.arguments.take} no es la que se graba") }
+                t.rec = 0
+                t.play = false
+            }
+            "play_set" => {
+                let on = need_on(op)?
+                if !on && t.rec != 0 { fail no("recording", "Se está grabando: usa record_stop con la toma ${t.rec}") }
+                if on && !t.play && cues.cycle.on && (st.at < cues.cycle.from || st.at >= cues.cycle.to) { t.locate_seq += 1; t.locate_pos = cues.cycle.from }
+                t.play = on
+            }
+            "auto_let" => st.let_go(mut mix, who.id, false)
+            "count_set" => {
+                if op.arguments.beats > 4 { fail no("out_of_range", "La cuenta va de 0 a 4 compases") }
+                cues.count = op.arguments.beats
+            }
+            "cycle_set" => cues.cycle = stretch_of(op, cues.cycle, "ciclo")?
+            "punch_set" => cues.punch = stretch_of(op, cues.punch, "tramo")?
+            "locate" => {
+                if t.rec != 0 { fail no("recording", "No se puede mover el cursor mientras se graba") }
+                t.locate_seq += 1
+                t.locate_pos = op.arguments.pos
+            }
+            _ => {
+                if ops.len() != 1 { fail no("alone", "${op.name} va solo") }
+                history = op.name.clone()
+            }
+        }
+    }
+    if history == "undo" {
+        if st.undo.len() == 0 { fail no("nothing_to_undo", "No hay nada que deshacer") }
+        mix = st.undo[st.undo.len() - 1].clone()
+    }
+    if history == "redo" {
+        if st.redo.len() == 0 { fail no("nothing_to_redo", "No hay nada que rehacer") }
+        mix = st.redo[st.redo.len() - 1].clone()
+    }
+    if history != "" { st.rides = [] }
+    check_order(mix)?
+    let changes = diff(st.session.mix, mix)
+    let before = st.session.mix.clone()
+    match history {
+        "undo" => { st.undo.truncate(st.undo.len() - 1); st.redo.push(move before) }
+        "redo" => { st.redo.truncate(st.redo.len() - 1); st.undo.push(move before) }
+        _ => if edits && changes.len() > 0 && (req.gesture == "" || st.gesture != "${who.id}/${req.gesture}") {
+            if st.undo.len() >= KEEP_UNDO { drop_at(mut st.undo, 0) }
+            st.undo.push(move before)
+            st.redo.clear()
+        }
+    }
+    // A first step that changed nothing kept nothing to go back to, so the next one must.
+    let mine = "${who.id}/${req.gesture}"
+    st.gesture = if req.gesture == "" || (changes.len() == 0 && st.gesture != mine) { "" } else { mine }
+    let changed = changes.len() > 0 || t != st.transport || cues != st.session.cues
+    st.session.cues = cues
+    st.session.mix = move mix
+    st.session.next_id = next_id
+    st.session.next_take = next_take
+    st.transport = t
+    if changed { st.session.revision += 1 }
+    Reply {
+        ok: true, request_id: req.request_id.clone(), revision: st.session.revision
+        take: t.rec, changes, message: if changed { "Listo" } else { "Ya estaba así" }
+    }
+}
+
+/// Adds the clips of a finished take. It is part of the session, not an edit to undo by accident.
+pub fn Studio.add_take(mut st: Studio, move clips: Vec<Clip>) {
+    if clips.len() == 0 { return }
+    for i in 0..st.undo.len() { for c in clips { st.undo[i].clips.push(c.clone()) } }
+    for i in 0..st.redo.len() { for c in clips { st.redo[i].clips.push(c.clone()) } }
+    for c in move clips { if !st.session.files.contains(c.file) { st.session.files.push(c.file.clone()) }; st.session.mix.clips.push(move c) }
+    st.session.revision += 1
+}
+
+/// Adds what a take recorded: every pass to choose from, and the ones that are heard.
+pub fn Studio.add_passes(mut st: Studio, move passes: Vec<Clip>, move heard: Vec<Clip>) {
+    for i in 0..st.undo.len() { for c in passes { st.undo[i].takes.push(c.clone()) } }
+    for i in 0..st.redo.len() { for c in passes { st.redo[i].takes.push(c.clone()) } }
+    for c in move passes { if !st.session.files.contains(c.file) { st.session.files.push(c.file.clone()) }; st.session.mix.takes.push(move c) }
+    st.add_take(move heard)
+}
+
+/// The stretch an operation asks for, or the one there was.
+priv fn stretch_of(op: Op, was: Stretch, what: str) -> Stretch fails { Refused } {
+    let a = op.arguments
+    let s = was
+    if a.frames > 0 {
+        if a.frames < CYCLE_MIN { fail no("too_short", "El $what es demasiado corto") }
+        if a.pos > FAR || a.frames > FAR { fail no("out_of_range", "Quedaría fuera de la sesión") }
+        s.from = a.pos
+        s.to = a.pos + a.frames
+        s.on = true
+    }
+    if a.on is .Some(on) { s.on = on }
+    if s.on && s.to <= s.from { fail no("needs_value", "Falta el tramo: pos y frames") }
+    s
+}
+
+/// A region of a file just brought in, on a strip of the last change: undoing it takes both away.
+pub fn Studio.put_clip(mut st: Studio, move c: Clip) {
+    st.session.files.push(c.file.clone())
+    st.session.mix.clips.push(move c)
+    st.session.revision += 1
+}
+
+priv fn drop_at<T>(mut v: Vec<T>, i: u64) { let _ = (try v.remove(i)).ok() }
+
+priv fn spec_of(name: str) -> OpSpec fails { Refused } {
+    for s in move registry() { if s.name == name { return s } }
+    fail no("unknown_op", "No existe la operación $name")
+}
+
+priv fn allow(who: Actor, op: Op) fails { Refused } {
+    if who.cue != "" {
+        let a = op.arguments
+        // Only what is sent to their mix, or the volume of that mix.
+        if op.name == "send_set" && a.bus == who.cue { return }
+        if op.name == "fader_set" && a.targets.len() == 1 && a.targets[0] == who.cue { return }
+        fail no("forbidden", "Solo puedes mover tu mezcla de audífonos")
+    }
+    if !who.may((spec_of(op.name)?).need) { fail no("forbidden", "Este dispositivo no tiene permiso para ${op.name}") }
+}
+
+priv fn need_on(op: Op) -> bool fails { Refused } {
+    if op.arguments.on is .Some(b) { b } else { fail no("needs_on", "${op.name} necesita on: true o false") }
+}
+
+priv fn in_range(v: Option<f64>, lo: f64, hi: f64, what: str) -> f64 fails { Refused } {
+    let .Some(x) = v else { fail no("needs_value", "Falta $what") }
+    // Written so that a NaN is refused too.
+    if x >= lo && x <= hi { x } else { fail no("out_of_range", "$what va de $lo a $hi") }
+}
+
+priv fn check_order(m: Mix) fails { Refused } {
+    let _ = try { m.order()? } catch {
+        PlanError.Feedback { strip } => fail no("feedback", "Ese cambio crea un ciclo de audio en $strip")
+        PlanError.TooBig => fail no("too_big", "La sesión excede la capacidad del motor")
+    }
+}
+
+/// Applies one undoable operation to `m`.
+priv fn edit(mut m: Mix, mut next_id: u64, op: Op, rate: u64) fails { Refused } {
+    let a = op.arguments
+    if op.name == "strip_add" {
+        if a.label == "" { fail no("needs_label", "Falta el nombre") }
+        if a.kind != "track" && a.kind != "bus" && a.kind != "cue" { fail no("bad_kind", "kind debe ser track, bus o cue") }
+        let slot = m.free_slot()
+        if slot >= MAX_SLOTS { fail no("too_big", "Se llenaron los $MAX_SLOTS canales del motor") }
+        let id = "${a.kind}${next_id}"
+        while m.find(id).is_some() { next_id += 1; id = "${a.kind}${next_id}" }
+        next_id += 1
+        m.strips.push(Strip {
+            id, name: a.label.clone(), kind: a.kind.clone(), slot, input: a.input, wide: a.kind == "track" && (a.on ?? false)
+            out: if a.kind == "cue" { "" } else { "master" }
+        })
+        return
+    }
+    if op.name == "tempo_set" {
+        if a.bpm.is_none() && a.beats == 0 { fail no("needs_value", "Falta bpm o beats") }
+        if a.bpm.is_some() { m.bpm = in_range(a.bpm, 20.0, 400.0, "bpm")? }
+        if a.beats > 16 { fail no("out_of_range", "beats va de 1 a 16") }
+        if a.beats > 0 { m.beats = a.beats }
+        return
+    }
+    if op.name == "click_set" { m.click = need_on(op)?; return }
+    if op.name == "cross_set" { m.cross_ms = in_range(a.value, 0.0, 200.0, "value")?; return }
+    if op.name.starts_with("take_") { edit_takes(mut m, mut next_id, op)?; return }
+    if op.name.starts_with("clip_") { edit_clips(mut m, mut next_id, op)?; return }
+    if a.targets.len() == 0 { fail no("needs_targets", "Di a qué canales aplica") }
+    let seen: Vec<str> = []
+    for id in a.targets {
+        if seen.contains(id) { fail no("duplicate_target", "$id está repetido") }
+        seen.push(id.clone())
+        let .Some(i) = m.find(id) else { fail no("unknown_target", "No existe el canal $id") }
+        if m.strips[i].locked && op.name != "lock_set" { fail no("locked", "${m.strips[i].name} está protegida") }
+        match op.name {
+            "fader_set" => m.strips[i].db = in_range(a.db, DB_OFF, DB_MAX, "db")?
+            "pan_set" => m.strips[i].pan = in_range(a.pan, -1.0, 1.0, "pan")?
+            "mute_set" => m.strips[i].mute = need_on(op)?
+            "solo_set" => m.strips[i].solo = need_on(op)?
+            "monitor_set" => m.strips[i].monitor = need_on(op)?
+            "wide_set" => {
+                if !m.strips[i].is_track() { fail no("not_a_track", "Solo las pistas pueden ser mono o estéreo") }
+                m.strips[i].wide = need_on(op)?
+            }
+            "lock_set" => m.strips[i].locked = need_on(op)?
+            "strip_rename" => {
+                if a.label == "" { fail no("needs_label", "Falta el nombre") }
+                if a.targets.len() != 1 { fail no("one_target", "Cambia el nombre de un canal a la vez") }
+                m.strips[i].name = a.label.clone()
+            }
+            "tint_set" => {
+                if a.input > 12 { fail no("out_of_range", "El color va de 0 a 12") }
+                m.strips[i].tint = a.input
+            }
+            "strip_move" => {
+                if a.targets.len() != 1 { fail no("one_target", "Mueve un canal a la vez") }
+                let s = m.strips[i].clone()
+                drop_at(mut m.strips, i)
+                let _ = (try m.strips.insert(std.num.min(a.pos, m.strips.len()), move s)).ok()
+            }
+            "strip_remove" => {
+                if m.strips[i].kind == "master" { fail no("needs_master", "El máster no se puede quitar") }
+                drop_at(mut m.strips, i)
+                m.clips.retain { c => c.strip != id }
+                m.takes.retain { c => c.strip != id }
+                for k in 0..m.strips.len() {
+                    m.strips[k].sends.retain { x => x.bus != id }
+                    // What went through a bus keeps sounding.
+                    if m.strips[k].out == id { m.strips[k].out = "master" }
+                    for e in 0..m.strips[k].fx.len() { if m.strips[k].fx[e].side == id { m.strips[k].fx[e].side = "" } }
+                }
+            }
+            "fx_set" => set_fx(mut m, mut next_id, i, a, rate)?
+            "fx_add" => {
+                let k = add_fx(mut m, mut next_id, i, a.fx, if a.pos == 0 && a.on.is_none() { 9999 } else { a.pos }, rate)?
+                if m.strips[i].fx[k].kind == "au" { m.strips[i].fx[k].title = a.label.clone() }
+            }
+            "fx_load" => {
+                if a.chain.len() != 1 { fail no("bad_chain", "Falta el texto del efecto en chain") }
+                let .Some(f) = Fx.read(a.chain[0]) else { fail no("bad_chain", "No se entiende ${a.chain[0]}") }
+                let k = m.fx_find(i, a.fx) ?? add_fx(mut m, mut next_id, i, a.fx, 9999, rate)?
+                let was = m.strips[i].fx[k].clone()
+                if was.kind != f.kind { fail no("bad_chain", "Ese ajuste es de ${f.label()}") }
+                keep_fx(mut m, i, k, Fx { id: was.id, state: was.state, side: was.side.clone(), ..f }, rate)?
+            }
+            "chain_set" => {
+                let old = m.strips[i].fx.clone()
+                m.strips[i].fx = []
+                for t in a.chain {
+                    let .Some(f) = Fx.read(t) else { fail no("bad_chain", "No se entiende $t. ${fx_help(t.split(" ")[0])}") }
+                    let _ = put_fx(mut m, mut next_id, i, move f, 9999, rate)?
+                }
+                // What was there and stays the same keeps its number, so windows on it stay open.
+                for f in old { for e in 0..m.strips[i].fx.len() { if m.strips[i].fx[e].kind == f.kind && m.strips[i].fx.find_index({ x => x.id == f.id }).is_none() && e < old.len() && old[e].id == f.id { m.strips[i].fx[e].id = f.id; m.strips[i].fx[e].side = f.side.clone() } } }
+            }
+            "fx_move" => {
+                let .Some(k) = m.fx_find(i, a.fx) else { fail no("no_fx", "$id no tiene ese efecto") }
+                let f = m.strips[i].fx[k].clone()
+                drop_at(mut m.strips[i].fx, k)
+                let _ = (try m.strips[i].fx.insert(std.num.min(a.pos, m.strips[i].fx.len()), move f)).ok()
+            }
+            "fx_remove" => {
+                let .Some(k) = m.fx_find(i, a.fx) else { fail no("no_fx", "$id no tiene ese efecto") }
+                drop_at(mut m.strips[i].fx, k)
+            }
+            "auto_set" | "auto_clear" | "auto_mode" => edit_lanes(mut m, i, op, rate)?
+            "arm_set" => {
+                if !m.strips[i].is_track() { fail no("not_a_track", "Solo se arman pistas") }
+                m.strips[i].arm = need_on(op)?
+            }
+            "input_set" => {
+                if !m.strips[i].is_track() { fail no("not_a_track", "Solo las pistas tienen entrada") }
+                m.strips[i].input = a.input
+            }
+            "output_set" => {
+                if a.bus != "" && m.find(a.bus).is_none() { fail no("unknown_bus", "No existe el destino ${a.bus}") }
+                m.strips[i].out = a.bus.clone()
+            }
+            "send_set" => {
+                let .Some(d) = m.find(a.bus) else { fail no("unknown_bus", "No existe el bus ${a.bus}") }
+                if m.strips[d].is_track() { fail no("not_a_bus", "${a.bus} no es un bus") }
+                if a.tap != "pre" && a.tap != "post" { fail no("bad_tap", "tap debe ser pre o post") }
+                let db = in_range(a.db, DB_OFF, DB_MAX, "db")?
+                if m.strips[i].sends.find_index({ s => s.bus == a.bus }) is .Some(k) {
+                    m.strips[i].sends[k].db = db
+                    m.strips[i].sends[k].post = a.tap == "post"
+                    m.strips[i].sends[k].on = true
+                } else {
+                    let state = m.free_send_state()
+                    m.strips[i].sends.push(Send { bus: a.bus.clone(), db, post: a.tap == "post", state })
+                }
+            }
+            "send_remove" => {
+                let .Some(k) = m.strips[i].sends.find_index({ s => s.bus == a.bus }) else {
+                    fail no("no_send", "$id no tiene envío a ${a.bus}")
+                }
+                drop_at(mut m.strips[i].sends, k)
+            }
+            _ => fail no("unknown_op", "No existe la operación ${op.name}")
+        }
+    }
+    m.prune()
+}
+
+priv fn note(mut out: Vec<Change>, target: str, field: str, move before: str, move after: str) {
+    if before != after { out.push(Change { target: target.clone(), field: field.clone(), before, after }) }
+}
+
+/// What changes between two mixes, field by field.
+pub fn diff(a: Mix, b: Mix) -> Vec<Change> {
+    let out: Vec<Change> = []
+    for y in b.strips {
+        let .Some(i) = a.find(y.id) else {
+            note(mut out, y.id, "canal", "", y.name.clone())
+            continue
+        }
+        let x = a.strips[i]
+        note(mut out, y.id, "db", "${x.db}", "${y.db}")
+        note(mut out, y.id, "pan", "${x.pan}", "${y.pan}")
+        note(mut out, y.id, "mute", "${x.mute}", "${y.mute}")
+        note(mut out, y.id, "solo", "${x.solo}", "${y.solo}")
+        note(mut out, y.id, "arm", "${x.arm}", "${y.arm}")
+        note(mut out, y.id, "wide", "${x.wide}", "${y.wide}")
+        note(mut out, y.id, "monitor", "${x.monitor}", "${y.monitor}")
+        note(mut out, y.id, "locked", "${x.locked}", "${y.locked}")
+        note(mut out, y.id, "input", "${x.input}", "${y.input}")
+        note(mut out, y.id, "out", x.out.clone(), y.out.clone())
+        note(mut out, y.id, "name", x.name.clone(), y.name.clone())
+        note(mut out, y.id, "tint", "${x.tint}", "${y.tint}")
+        note(mut out, y.id, "ride", x.ride.clone(), y.ride.clone())
+        for l in y.lanes {
+            let k = x.lane(l.key) ?? x.lanes.len()
+            if k == x.lanes.len() { out.push(Change { target: y.id.clone(), field: "auto:${l.key}", before: "", after: lane_text(l) }) }
+            else if x.lanes[k] != l { out.push(Change { target: y.id.clone(), field: "auto:${l.key}", before: lane_text(x.lanes[k]), after: lane_text(l) }) }
+        }
+        for l in x.lanes { if y.lane(l.key).is_none() { out.push(Change { target: y.id.clone(), field: "auto:${l.key}", before: lane_text(l), after: "" }) } }
+        for f in y.fx {
+            let at = "fx:${f.kind}#${f.id}"
+            let .Some(k) = x.fx.find_index { o => o.id == f.id } else { note(mut out, y.id, at, "", fx_text(f)); continue }
+            if x.fx[k] != f { let (was, is) = fx_steps(x.fx[k], f); out.push(Change { target: y.id.clone(), field: at, before: was, after: is }) }
+        }
+        for f in x.fx { if y.fx.find_index({ o => o.id == f.id }).is_none() { note(mut out, y.id, "fx:${f.kind}#${f.id}", fx_text(f), "") } }
+        if x.fx.len() == y.fx.len() && y.fx.find_index({ f => x.fx.find_index({ o => o.id == f.id }).is_none() }).is_none() { note(mut out, y.id, "chain", chain_text(x), chain_text(y)) }
+        for s in y.sends {
+            let before = if x.sends.find_index({ o => o.bus == s.bus }) is .Some(k) { send_text(x.sends[k]) } else { "" }
+            note(mut out, y.id, "send:${s.bus}", before, send_text(s))
+        }
+        for s in x.sends {
+            if y.sends.find_index({ o => o.bus == s.bus }).is_none() { note(mut out, y.id, "send:${s.bus}", send_text(s), "") }
+        }
+    }
+    if a.strips.len() == b.strips.len() {
+        for i in 0..a.strips.len() { if a.strips[i].id != b.strips[i].id && b.find(a.strips[i].id) is .Some(k) { note(mut out, a.strips[i].id, "order", "$i", "$k") } }
+    }
+    for x in a.strips { if b.find(x.id).is_none() { note(mut out, x.id, "canal", x.name.clone(), "") } }
+    note(mut out, "", "bpm", "${a.bpm}", "${b.bpm}")
+    note(mut out, "", "beats", "${a.beats}", "${b.beats}")
+    note(mut out, "", "cross", "${a.cross_ms}", "${b.cross_ms}")
+    for x in a.takes { if b.takes.find_index({ c => c.id == x.id }).is_none() { note(mut out, x.strip, "take", x.id.clone(), "") } }
+    note(mut out, "", "click", "${a.click}", "${b.click}")
+    for i in 0..b.clips.len() {
+        let y = b.clips[i]
+        // Most clips keep their place in the list.
+        let at = if i < a.clips.len() && a.clips[i].id == y.id { Option.Some(i) } else { a.clips.find_index { c => c.id == y.id } }
+        let .Some(k) = at else { note(mut out, y.strip, "region", "", y.id.clone()); continue }
+        let x = a.clips[k]
+        if x == y { continue }
+        note(mut out, y.id, "track", x.strip.clone(), y.strip.clone())
+        note(mut out, y.id, "start", "${x.start}", "${y.start}")
+        note(mut out, y.id, "frames", "${x.frames}", "${y.frames}")
+        note(mut out, y.id, "offset", "${x.offset}", "${y.offset}")
+        note(mut out, y.id, "db", "${x.db}", "${y.db}")
+        note(mut out, y.id, "fade_in", "${x.fade_in}", "${y.fade_in}")
+        note(mut out, y.id, "fade_out", "${x.fade_out}", "${y.fade_out}")
+        note(mut out, y.id, "name", x.name.clone(), y.name.clone())
+    }
+    for x in a.clips { if b.clips.find_index({ c => c.id == x.id }).is_none() { note(mut out, x.strip, "region", x.id.clone(), "") } }
+    out
+}
+
+priv fn lane_text(l: Lane) -> str { "${l.dots.len()} puntos${if l.on { "" } else { ", apagada" }}" }
+
+priv fn chain_text(s: Strip) -> str { std.text.join(["${f.label()} #${f.id}" for f in s.fx], ", ") }
+
+priv fn send_text(s: Send) -> str {
+    let tap = if s.post { "post" } else { "pre" }
+    let off = if s.on { "" } else { " apagado" }
+    "${s.db} dB $tap$off"
+}

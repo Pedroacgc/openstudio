@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenStudio, estudio de grabación de código abierto</title>
+<meta name="description" content="Un estudio de grabación de código abierto para grabar, mezclar y masterizar, hecho para que cada quien lo modifique a su gusto. Escrito en Blood.">
+<link rel="canonical" href="https://openstudio.fronios.dev/">
+<meta property="og:title" content="OpenStudio">
+<meta property="og:description" content="El estudio de grabación de código abierto que modificas a tu gusto.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://openstudio.fronios.dev/">
+<meta property="og:image" content="https://openstudio.fronios.dev/img/compartir.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#ff6b57">
+<link rel="icon" href="img/icono.png">
+<style>
+@font-face{font-family:Archivo;font-weight:400;font-display:swap;src:url(fonts/archivo-400.woff2) format("woff2")}
+@font-face{font-family:Archivo;font-weight:700;font-display:swap;src:url(fonts/archivo-700.woff2) format("woff2")}
+@font-face{font-family:Archivo;font-weight:800;font-display:swap;src:url(fonts/archivo-800.woff2) format("woff2")}
+:root{color-scheme:dark;--coral:#ff6b57;--ink:#140a09;--bg:#121315;--panel:#1b1d20;--line:#33363b;--text:#f3f1ee;--soft:#b9b7b3;--green:#48c78a}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.55 Archivo,"Helvetica Neue",Arial,sans-serif;overflow-x:clip}
+img{display:block;max-width:100%;height:auto}
+a{color:inherit;text-underline-offset:.2em}
+:focus-visible{outline:3px solid currentColor;outline-offset:3px;border-radius:4px}
+h1,h2,h3,p,ul,ol,dl,dd,figure{margin:0;padding:0}
+h1,h2{font-weight:800;line-height:1.04;letter-spacing:-.02em;text-wrap:balance}
+h1{font-size:clamp(38px,6vw,72px)}
+h2{font-size:clamp(30px,4vw,48px)}
+h3{font-size:20px;font-weight:700;line-height:1.25}
+.in{width:min(1200px,100% - 40px);margin-inline:auto}
+.band{padding-block:clamp(56px,8vw,112px)}
+.lead{font-size:clamp(18px,1.7vw,21px);max-width:62ch}
+.soft{color:var(--soft)}
+
+.top{background:var(--coral);color:var(--ink);overflow:clip}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:4px 26px;padding-block:18px}
+nav a{text-decoration:none;padding-block:10px}
+nav a:hover{text-decoration:underline}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:21px;margin-right:auto}
+.brand svg{width:30px;height:30px}
+.hero{padding-top:clamp(32px,5vw,68px);display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px 56px;align-items:end}
+.hero h1{max-width:12ch}
+.go{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}
+.btn{display:inline-flex;align-items:center;min-height:50px;padding:0 22px;border-radius:10px;font-weight:700;text-decoration:none;background:var(--ink);color:#fff}
+.btn:hover{background:#3a1512}
+.btn.alt{background:none;color:inherit;box-shadow:inset 0 0 0 2px currentColor}
+.btn.alt:hover{background:#140a0918}
+.shot{margin-top:clamp(32px,4vw,56px);margin-bottom:-1px}
+.shot img{width:100%;border-radius:14px 14px 0 0;aspect-ratio:16/9;object-fit:cover;object-position:top}
+.note{background:#1b1d20;border-block:1px solid var(--line);padding-block:18px}
+
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:32px 72px}
+.stack>*+*{margin-top:18px}
+.feat{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px 48px;margin-top:48px;list-style:none}
+.feat p{color:var(--soft);margin-top:8px}
+.reel{background:#0a0b0c}
+.reel figure{position:relative}
+.reel img{width:100%;border-radius:14px}
+.reel .two{margin-top:36px;align-items:start}
+
+.code{background:var(--coral);color:var(--ink)}
+.bar{display:flex;height:76px;margin-top:44px;border-radius:10px;overflow:hidden;gap:3px}
+.bar i{background:var(--ink)}
+.bar i:nth-child(2){background:#8c1f22}.bar i:nth-child(3){background:#fff}.bar i:nth-child(4){background:#ffd2c8}
+.langs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px 32px;margin-top:22px}
+.langs dt{font-weight:700;font-size:19px;display:flex;align-items:center;gap:9px}
+.langs dt::before{content:"";width:14px;height:14px;border-radius:4px;background:var(--c);flex:none}
+.langs dd{margin-top:4px}
+.langs b{font-size:30px;font-weight:800;display:block;line-height:1.1;margin-block:6px 4px;font-variant-numeric:tabular-nums}
+
+.repo{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);background:var(--panel);border-radius:16px;margin-top:44px;overflow:hidden}
+.repo>div{padding:clamp(22px,3vw,40px)}
+.repo>div+div{border-left:1px solid var(--line)}
+.nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px;margin-top:26px}
+.nums dt{color:var(--soft);font-size:15px}
+.nums dd{font-size:28px;font-weight:800;line-height:1.15;overflow-wrap:anywhere}
+.commits{list-style:none;margin-top:14px}
+.commits li{padding-block:12px;border-top:1px solid var(--line)}
+.commits li:first-child{border-top:0}
+.commits a{text-decoration:none;font-weight:700;overflow-wrap:anywhere}
+.commits a:hover{text-decoration:underline}
+.commits span{display:block;color:var(--soft);font-size:15px}
+pre{margin:14px 0 0;padding:18px;border-radius:10px;background:#0a0b0c;overflow-x:auto;font:15px/1.7 ui-monospace,Menlo,Consolas,monospace}
+.term{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:44px}
+button{font:700 16px Archivo,Arial,sans-serif;color:var(--text);background:#2b2e33;border:0;border-radius:8px;min-height:44px;padding:0 18px;cursor:pointer}
+button:hover{background:#3a3e44}
+
+.steps{counter-reset:s;list-style:none;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:32px;margin-top:44px}
+.steps li{border-top:3px solid var(--coral);padding-top:16px}
+.steps p{color:var(--soft);margin-top:8px}
+.need{list-style:none;margin-top:8px}
+.need li{padding-block:14px;border-bottom:1px solid var(--line)}
+footer{border-top:1px solid var(--line);padding-block:36px;color:var(--soft);font-size:15px}
+footer .in{display:flex;flex-wrap:wrap;gap:12px 28px}
+footer p{flex:1 1 420px}
+@media(max-width:860px){
+ .hero,.two,.repo{grid-template-columns:minmax(0,1fr)}
+ .repo>div+div{border-left:0;border-top:1px solid var(--line)}
+ .feat,.steps,.langs{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:560px){
+ nav a:not(.brand):not(.gh){display:none}
+ .feat,.steps{grid-template-columns:minmax(0,1fr)}
+ .shot{width:100%}
+ .shot img{border-radius:0;aspect-ratio:4/3;object-position:left top}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header class="top">
+  <nav class="in" aria-label="Principal">
+    <a class="brand" href="#inicio"><svg viewBox="0 0 30 30" aria-hidden="true"><rect width="30" height="30" rx="8" fill="#140a09"/><path d="M7 13v4M11 10v10M15 6v18M19 10v10M23 13v4" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>OpenStudio</a>
+    <a href="#mision">Misión</a>
+    <a href="#hace">Qué hace</a>
+    <a href="#escrito">En qué está escrito</a>
+    <a href="#colabora">Colabora</a>
+    <a class="gh" href="https://github.com/Pedroacgc/openstudio"><strong>GitHub</strong></a>
+  </nav>
+  <div class="in hero" id="inicio">
+    <h1>El estudio de grabación que modificas a tu gusto</h1>
+    <div>
+      <p class="lead">OpenStudio graba, edita, mezcla y masteriza música. Su código es abierto: puedes leerlo, cambiarlo y compartir tu versión.</p>
+      <div class="go">
+        <a class="btn" href="https://github.com/Pedroacgc/openstudio">Ver el código</a>
+        <a class="btn alt" href="#colabora">Quiero colaborar</a>
+      </div>
+    </div>
+  </div>
+  <div class="in shot"><img src="img/ventana.webp" width="2000" height="1250" alt="Ventana de OpenStudio con ocho pistas de colores, sus ondas y el mezclador abajo"></div>
+</header>
+
+<div class="note"><p class="in"><strong>Es un prototipo.</strong> Hoy funciona en Mac con Apple Silicon y se ha probado con dispositivos de audio virtuales, no con una interfaz real. Windows y Linux están pendientes. Todavía no hay instalador: se compila desde el código.</p></div>
+
+<main>
+<section class="band" id="mision"><div class="in two">
+  <h2>Que tus herramientas de música también sean tuyas</h2>
+  <div class="stack lead">
+    <p>Un estudio profesional suele ser una caja cerrada: usas lo que trae y esperas a que alguien más decida qué sigue. Queremos uno que cualquiera pueda abrir, entender y cambiar.</p>
+    <p>Si te estorba un botón, lo quitas. Si te falta un efecto, lo escribes. Si tu cambio le sirve a más gente, lo propones y entra para todos.</p>
+    <p>La meta es un estudio completo, ligero y nativo para Mac, Windows y Linux, con una sola base de código. Vamos por etapas y decimos qué está probado de verdad y qué no.</p>
+  </div>
+</div></section>
+
+<section class="reel band" id="hace"><div class="in">
+  <figure><img src="img/carrete.webp" width="1626" height="866" loading="lazy" alt="Carrete, una máquina de cinta en 3D con dos carretes de metal, agujas de nivel, perillas y un botón rojo para frenar"></figure>
+  <div class="two">
+    <h2>Carrete, una máquina de cinta en 3D</h2>
+    <p class="lead soft">Da el color y la compresión de la cinta magnética. Las perillas se mueven en la propia máquina, las agujas siguen la señal y el botón rojo frena la cinta junto con el sonido. Es uno de los 24 efectos incluidos.</p>
+  </div>
+  <ul class="feat">
+    <li><h3>Grabar por vueltas</h3><p>Cuenta de entrada, ciclo y punch. Cada vuelta queda como una toma y armas la mejor deslizando sobre ella.</p></li>
+    <li><h3>Tomas a salvo</h3><p>Si el programa se cierra de golpe mientras grabas, la toma se recupera casi completa.</p></li>
+    <li><h3>Mezclar y automatizar</h3><p>Buses, envíos, efectos en cualquier orden y curvas que dibujas o grabas con la mano.</p></li>
+    <li><h3>Masterizar con medida</h3><p>Un asistente mide en LUFS, propone la cadena final y te explica qué hizo antes de aplicar nada.</p></li>
+    <li><h3>El celular como control</h3><p>Desde el navegador, cada músico ajusta su propia mezcla de audífonos. Por ahora, solo para redes de confianza.</p></li>
+    <li><h3>Asistentes con permiso</h3><p>Un asistente de IA puede consultar la sesión y proponer cambios por MCP. Tú los apruebas en la ventana.</p></li>
+  </ul>
+</div></section>
+
+<section class="code band" id="escrito"><div class="in">
+  <div class="two">
+    <h2>Escrito en Blood, del motor a la ventana</h2>
+    <div class="stack lead">
+      <p><a href="https://github.com/anomalyco/blood">Blood</a> es un lenguaje de propósito general que compila a código nativo y a WebAssembly. Con él están hechos la mezcla, los efectos, la interfaz y el servidor para el celular.</p>
+      <p>Solo lo que macOS pide en su propio idioma va en C y Objective-C: el audio, los plugins Audio Unit y el dibujo en 3D.</p>
+    </div>
+  </div>
+  <div class="bar" aria-hidden="true"><i style="flex:17696"></i><i style="flex:2012"></i><i style="flex:695"></i><i style="flex:159"></i></div>
+  <dl class="langs">
+    <div style="--c:#140a09"><dt>Blood</dt><dd><b>17,696</b>líneas: motor, efectos, ventana y pruebas</dd></div>
+    <div style="--c:#8c1f22"><dt>C y Objective-C</dt><dd><b>2,012</b>líneas: Core Audio, Audio Units y Metal</dd></div>
+    <div style="--c:#fff"><dt>Python</dt><dd><b>695</b>líneas: herramientas y prueba completa</dd></div>
+    <div style="--c:#ffd2c8"><dt>HTML</dt><dd><b>159</b>líneas: la página del celular</dd></div>
+  </dl>
+  <p style="margin-top:28px">Conteo del 30 de diciembre de 2026. Blood está en una etapa muy temprana, así que el proyecto fija su versión, la 0.0.27.</p>
+</div></section>
+
+<section class="band" id="repo"><div class="in">
+  <h2>El repositorio</h2>
+  <div class="repo">
+    <div>
+      <h3><a href="https://github.com/Pedroacgc/openstudio">Pedroacgc/openstudio</a></h3>
+      <p class="soft" style="margin-top:8px">Público, con licencia MIT: puedes usarlo, cambiarlo y distribuirlo, también en proyectos comerciales, si conservas el aviso de licencia.</p>
+      <dl class="nums">
+        <div><dt>Estrellas</dt><dd id="stars">–</dd></div>
+        <div><dt>Copias (forks)</dt><dd id="forks">–</dd></div>
+        <div><dt>Issues y PR abiertos</dt><dd id="issues">–</dd></div>
+        <div><dt>Licencia</dt><dd>MIT</dd></div>
+        <div><dt>Lenguaje</dt><dd>Blood</dd></div>
+        <div><dt>Rama</dt><dd>main</dd></div>
+      </dl>
+    </div>
+    <div>
+      <h3>Últimos cambios</h3>
+      <ul class="commits" id="commits"><li><a href="https://github.com/Pedroacgc/openstudio/commits/main">Ver el historial en GitHub</a></li></ul>
+    </div>
+  </div>
+  <div class="term"><h3>Compilarlo en tu Mac</h3><button id="copy" type="button">Copiar</button></div>
+  <pre id="cmd" tabindex="0">curl -fsSL https://blood-lang.org/install.sh | sh
+export PATH="$HOME/.blood/bin:$PATH"
+git clone https://github.com/Pedroacgc/openstudio.git
+cd openstudio
+blood build bdaw_app.main -o build/openstudio
+python3 tools/make_app.py
+open build/OpenStudio.app</pre>
+  <p class="soft" style="margin-top:14px">Necesitas macOS 15 o posterior, Apple Silicon y las Xcode Command Line Tools.</p>
+</div></section>
+
+<section class="band" id="colabora" style="background:var(--panel)"><div class="in">
+  <h2>Cualquiera puede colaborar</h2>
+  <p class="lead soft" style="margin-top:18px">En español o en inglés, con código, pruebas, diseño o buen oído. Todo se revisa antes de entrar.</p>
+  <ol class="steps">
+    <li><h3>Cuenta tu idea</h3><p>Abre un issue si es algo grande. Si es chico, pasa directo al cambio.</p></li>
+    <li><h3>Haz tu copia</h3><p>Crea un fork, trabaja en una rama y corre <code>blood test</code>.</p></li>
+    <li><h3>Abre un pull request</h3><p>GitHub compila el programa y corre las pruebas.</p></li>
+    <li><h3>Se revisa y se fusiona</h3><p>Leemos el cambio completo. Entra con la revisión aprobada y las pruebas en verde.</p></li>
+  </ol>
+  <div class="two" style="margin-top:64px">
+    <div><h3 style="font-size:26px">Donde más ayuda hace falta</h3>
+      <div class="go"><a class="btn" style="background:var(--coral);color:var(--ink)" href="https://github.com/Pedroacgc/openstudio/blob/main/CONTRIBUTING.md">Leer la guía</a><a class="btn alt" href="https://github.com/Pedroacgc/openstudio/issues">Ver los issues</a></div></div>
+    <ul class="need">
+      <li>Probarlo con una interfaz, un micrófono y bocinas reales</li>
+      <li>El audio en Windows: WASAPI y ASIO</li>
+      <li>El audio en Linux: PipeWire, JACK y ALSA</li>
+      <li>Comparar los efectos de oído</li>
+      <li>MIDI, afinación de voz, grupos y marcadores</li>
+      <li>La interfaz en otros idiomas y con lector de pantalla</li>
+    </ul>
+  </div>
+</div></section>
+</main>
+
+<footer><div class="in">
+  <p>OpenStudio es un proyecto de Fronios y de quienes colaboran en él. Es independiente de las marcas de audio que menciona su documentación.</p>
+  <a href="https://github.com/Pedroacgc/openstudio">GitHub</a>
+  <a href="https://github.com/Pedroacgc/openstudio/blob/main/LICENSE">Licencia</a>
+  <a href="https://github.com/Pedroacgc/openstudio/security/policy">Seguridad</a>
+</div></footer>
+
+<script>
+{
+  const api = "https://api.github.com/repos/Pedroacgc/openstudio";
+  const el = id => document.getElementById(id);
+  // Kept for ten minutes in this tab: GitHub allows 60 questions an hour without signing in.
+  const ask = async path => {
+    const key = "gh" + path;
+    try { const old = JSON.parse(sessionStorage.getItem(key)); if (old && Date.now() - old.at < 6e5) return old.data; } catch {}
+    const r = await fetch(api + path);
+    if (!r.ok) throw new Error(r.status);
+    const data = await r.json();
+    try { sessionStorage.setItem(key, JSON.stringify({ at: Date.now(), data })); } catch {}
+    return data;
+  };
+  const n = x => Number(x).toLocaleString("es-MX");
+  ask("").then(d => { el("stars").textContent = n(d.stargazers_count); el("forks").textContent = n(d.forks_count); el("issues").textContent = n(d.open_issues_count); }).catch(() => {});
+  ask("/commits?per_page=4").then(list => {
+    const rows = list.map(c => {
+      const li = document.createElement("li"), a = document.createElement("a"), s = document.createElement("span");
+      a.href = "https://github.com/Pedroacgc/openstudio/commit/" + encodeURIComponent(c.sha);
+      a.textContent = c.commit.message.split("\n")[0];
+      s.textContent = (c.author?.login || c.commit.author.name) + ", " + new Date(c.commit.author.date).toLocaleDateString("es-MX", { day: "numeric", month: "long", year: "numeric" });
+      li.append(a, s); return li;
+    });
+    if (rows.length) el("commits").replaceChildren(...rows);
+  }).catch(() => {});
+  el("copy").onclick = async () => {
+    try { await navigator.clipboard.writeText(el("cmd").textContent); el("copy").textContent = "Copiado"; }
+    catch { getSelection().selectAllChildren(el("cmd")); el("copy").textContent = "Seleccionado"; }
+    setTimeout(() => el("copy").textContent = "Copiar", 1800);
+  };
+}
+</script>
+</body>
+</html>

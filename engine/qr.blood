@@ -1,0 +1,164 @@
+/// QR codes (ISO/IEC 18004) for the pairing link: bytes, error correction M, versions 1 to 6, which
+/// hold up to 106 bytes. Nothing here touches the network or the clock.
+namespace bdaw
+
+pub struct Qr { pub size: u64, pub dark: Vec<bool>, pub mask: u64 }
+
+/// Data bytes per block, blocks and correction bytes per block, for versions 1 to 6 at level M.
+const QR_SHAPE: [(u64, u64, u64); 6] = [(16, 1, 10), (28, 1, 16), (44, 1, 26), (32, 2, 18), (43, 2, 24), (27, 4, 16)]
+
+struct Grid { size: u64, dark: Vec<bool>, fixed: Vec<bool> }
+
+priv fn Grid.put(mut g: Grid, x: u64, y: u64, on: bool) { g.dark[y * g.size + x] = on; g.fixed[y * g.size + x] = true }
+priv fn Grid.at(g: Grid, x: u64, y: u64) -> bool { g.dark[y * g.size + x] }
+
+/// Multiplication in the field the code uses.
+priv fn gf(a: u64, b: u64) -> u64 {
+    let r: u64 = 0
+    for k in 0..8u64 {
+        r = (r << 1) ^ (if r >= 128 { 0x11D } else { 0 })
+        if (b >> (7 - k)) & 1 == 1 { r = r ^ a }
+    }
+    r
+}
+
+priv fn correction(data: [u64], n: u64) -> Vec<u64> {
+    let g: Vec<u64> = Vec.filled(n, 0)
+    g[n - 1] = 1
+    let root: u64 = 1
+    for _ in 0..n {
+        for j in 0..n { g[j] = gf(g[j], root) ^ (if j + 1 < n { g[j + 1] } else { 0 }) }
+        root = gf(root, 2)
+    }
+    let r: Vec<u64> = Vec.filled(n, 0)
+    for d in data {
+        let f = d ^ r[0]
+        for j in 0..n { r[j] = (if j + 1 < n { r[j + 1] } else { 0 }) ^ gf(g[j], f) }
+    }
+    r
+}
+
+/// The code for `text`, or none if it is too long. `mask` above 7 picks the most readable one.
+pub fn qr(text: str, mask: u64) -> Option<Qr> {
+    let v: u64 = 1
+    while v <= 6 && text.len() + 2 > QR_SHAPE[v - 1].0 * QR_SHAPE[v - 1].1 { v += 1 }
+    if v > 6 { return .None }
+    let (per, blocks, fix) = QR_SHAPE[v - 1]
+
+    // Mode 4 (bytes), an 8-bit length, the text, four zero bits, then the standard filling.
+    let data: Vec<u64> = []
+    let hold: u64 = 4
+    for b in 0..text.len() + 1 {
+        let x = if b == 0 { text.len() } else { text.byte(b - 1).to_u64() }
+        data.push((hold << 4) | (x >> 4))
+        hold = x & 15
+    }
+    data.push(hold << 4)
+    let pad = true
+    while data.len() < per * blocks { data.push(if pad { 0xEC } else { 0x11 }); pad = !pad }
+    let ecc: Vec<Vec<u64>> = []
+    for b in 0..blocks { ecc.push(correction(data[b * per..(b + 1) * per], fix)) }
+    let all: Vec<u64> = []
+    for i in 0..per { for b in 0..blocks { all.push(data[b * per + i]) } }
+    for i in 0..fix { for b in 0..blocks { all.push(ecc[b][i]) } }
+
+    let size = 17 + 4 * v
+    let g = Grid { size, dark: Vec.filled(size * size, false), fixed: Vec.filled(size * size, false) }
+    for i in 0..size { g.put(6, i, i % 2 == 0); g.put(i, 6, i % 2 == 0) }
+    for c in [(0u64, 0u64), (size - 7, 0), (0, size - 7)] {
+        // The finder squares with their light border.
+        for y in 0..9u64 { for x in 0..9u64 {
+            let px = c.0 + x
+            let py = c.1 + y
+            if px < 1 || py < 1 || px > size || py > size { continue }
+            let far = std.num.max(gap(x, 4), gap(y, 4))
+            g.put(px - 1, py - 1, far != 2 && far != 4)
+        } }
+    }
+    if v > 1 { for y in 0..5u64 { for x in 0..5u64 { g.put(size - 9 + x, size - 9 + y, std.num.max(gap(x, 2), gap(y, 2)) != 1) } } }
+    format(mut g, 0)
+
+    let k: u64 = 0
+    let right = size - 1
+    let up = true
+    while true {
+        for step in 0..size {
+            let y = if up { size - 1 - step } else { step }
+            for x in [right, right - 1] {
+                if g.fixed[y * size + x] { continue }
+                // The few bits left over stay light.
+                g.dark[y * size + x] = k < all.len() * 8 && (all[k / 8] >> (7 - k % 8)) & 1 == 1
+                k += 1
+            }
+        }
+        up = !up
+        if right <= 2 { break }
+        right -= 2
+        if right == 6 { right = 5 }
+    }
+
+    let best: Option<Qr> = .None
+    let least = std.u64.MAX
+    for m in 0..8u64 {
+        if mask < 8 && m != mask { continue }
+        let t = Grid { size, dark: g.dark.clone(), fixed: g.fixed.clone() }
+        for y in 0..size { for x in 0..size { if !t.fixed[y * size + x] && flips(m, x, y) { t.dark[y * size + x] = !t.dark[y * size + x] } } }
+        format(mut t, m)
+        let p = penalty(t)
+        if p < least { least = p; best = .Some(Qr { size, dark: t.dark.clone(), mask: m }) }
+    }
+    best
+}
+
+priv fn gap(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+priv fn flips(m: u64, x: u64, y: u64) -> bool {
+    match m {
+        0 => (x + y) % 2 == 0
+        1 => y % 2 == 0
+        2 => x % 3 == 0
+        3 => (x + y) % 3 == 0
+        4 => (x / 3 + y / 2) % 2 == 0
+        5 => x * y % 2 + x * y % 3 == 0
+        6 => (x * y % 2 + x * y % 3) % 2 == 0
+        _ => ((x + y) % 2 + x * y % 3) % 2 == 0
+    }
+}
+
+/// Writes the level and mask twice, and the one module that is always dark.
+priv fn format(mut g: Grid, mask: u64) {
+    let rem = mask
+    for _ in 0..10u64 { rem = (rem << 1) ^ ((rem >> 9) * 0x537) }
+    let bits = ((mask << 10) | rem) ^ 0x5412
+    let n = g.size
+    for i in 0..15u64 {
+        let on = (bits >> i) & 1 == 1
+        if i < 6 { g.put(8, i, on) } else if i < 8 { g.put(8, i + 1, on) } else if i == 8 { g.put(7, 8, on) } else { g.put(14 - i, 8, on) }
+        if i < 8 { g.put(n - 1 - i, 8, on) } else { g.put(8, n - 15 + i, on) }
+    }
+    g.put(8, n - 8, true)
+}
+
+/// How hard the pattern is to read, by the four rules of the standard.
+priv fn penalty(g: Grid) -> u64 {
+    let n = g.size
+    let p: u64 = 0
+    let dark: u64 = 0
+    for way in 0..2u64 { for a in 0..n {
+        let run: u64 = 0
+        let last = false
+        let seen: u64 = 0
+        for b in 0..n {
+            let on = if way == 0 { g.at(b, a) } else { g.at(a, b) }
+            if way == 0 && on { dark += 1 }
+            if b > 0 && on == last { run += 1; if run == 5 { p += 3 } else if run > 5 { p += 1 } } else { run = 1; last = on }
+            seen = ((seen << 1) | (if on { 1 } else { 0 })) & 0x7FF
+            if b >= 10 && (seen == 0x5D0 || seen == 0x05D) { p += 40 }
+        }
+    } }
+    for y in 0..n - 1 { for x in 0..n - 1 {
+        let c = g.at(x, y)
+        if c == g.at(x + 1, y) && c == g.at(x, y + 1) && c == g.at(x + 1, y + 1) { p += 3 }
+    } }
+    p + gap(dark * 20, n * n * 10) / (n * n) * 10
+}

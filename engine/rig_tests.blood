@@ -1,0 +1,51 @@
+/// Offline host for tests: the same buffers the audio adapter owns, driven block by block.
+namespace bdaw
+
+struct Rig {
+    transport: Vec<u64>, state: Vec<f32>, scratch: Vec<f32>, work: Vec<f32>, meters: Vec<f32>
+    hw: Vec<f32>, taps: Vec<f32>, n: u64
+}
+
+fn Rig.new(n: u64) -> Rig {
+    Rig {
+        transport: Vec.filled(T_LEN, 0), state: Vec.filled(POOL_AT + (1 << 22), 0.0)
+        scratch: Vec.filled(scratch_len(n), 0.0), work: Vec.filled(work_len(n), 0.0)
+        meters: Vec.filled(meter_len(), 0.0), hw: Vec.filled(2 * n, 0.0)
+        taps: Vec.filled(TAPS * 2 * n, 0.0), n
+    }
+}
+
+fn Rig.block(mut r: Rig, p: Plan, media: [f32], input: [f32]) -> u32 {
+    render_block(p.ints, p.floats, media, input, r.n, mut r.transport, mut r.state, mut r.scratch,
+        mut r.work, mut r.meters, mut r.hw, mut r.taps)
+}
+
+/// `chans` sines, planar. Channel k plays (k + 1) * 750 Hz at half scale.
+fn tone(chans: u64, n: u64, at: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for c in 0..chans {
+        for i in 0..n {
+            let ph = (((at + i) * 750 * (c + 1)) % 48000).to_f64() / 48000.0
+            out.push((std.f64.sin(ph * std.f64.TAU) * 0.5).to_f32())
+        }
+    }
+    out
+}
+
+fn plan_of(st: Studio, taps: Vec<str>) -> Plan fails { PlanError } { build_plan(st.session, st.transport, taps, [], 1)? }
+
+fn op(name: str, move a: Args) -> Op { Op { name: name.clone(), arguments: a } }
+
+fn ask(mut st: Studio, id: str, move o: Op) -> Reply {
+    st.handle(Actor.owner("prueba"), Request { request_id: id.clone(), operations: [move o] }, 1)
+}
+
+/// Runs `count` blocks and returns the loudest value of `slot` before and after its fader in the last.
+fn settle(mut r: Rig, p: Plan, count: u64) -> u32 {
+    let bad: u32 = 0
+    for b in 0..count { bad = std.num.max(bad, r.block(p, [], tone(2, r.n, b * r.n))) }
+    bad
+}
+
+fn db(x: f32) -> f64 { gain_to_db(x.to_f64()) }
+fn near(a: f64, b: f64, tol: f64) -> bool { (a - b).abs() <= tol }

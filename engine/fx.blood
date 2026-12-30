@@ -1,0 +1,514 @@
+/// The effects people can put on a strip: what each one is called, what can be set and how much
+/// memory it needs. `chain.blood` runs them on the audio thread.
+///
+/// Names, numbers and algorithms are ours, written from published theory. Public manuals of other
+/// makers only told us which jobs a professional expects to get done.
+namespace bdaw
+
+/// One effect of a strip. The signal goes through them in the order of the list. `values` follow the
+/// order of `fx_params(kind)`; new parameters only go at the end.
+@derive(std.Json, Eq, Show)
+pub struct Fx {
+    pub kind: str
+    pub on: bool = true
+    pub values: Vec<f64>
+    /// Where its memory is in the pool, in pages of `PAGE`.
+    pub state: u64 = 0
+    /// Tells apart two effects of the same kind on a strip. It never changes.
+    pub id: u64 = 0
+    /// Strip that drives it instead of its own signal, or empty.
+    pub side: str = ""
+    /// Zero for sessions from before the chain could be arranged. See `Session.upgrade`.
+    pub v: u64 = 0
+    /// Only for kind `au`: which plugin, its name, and the samples it says it holds the sound back.
+    pub plug: str = ""
+    pub title: str = ""
+    pub wait: u64 = 0
+    /// Set for a plan and never kept: its door plus one, and the samples of the trip there and back.
+    pub door: u64 = 0
+    pub trip: u64 = 0
+}
+
+pub struct Param {
+    pub key: str, pub label: str, pub lo: f64, pub hi: f64, pub start: f64, pub unit: str, pub log: bool = false
+    /// The choices, when it is one of a list. Its value is the place in it.
+    pub names: Vec<str> = []
+    /// Heading it goes under in the window.
+    pub group: str = ""
+}
+
+pub const FX_KINDS: [str; 24] = [
+    "eq", "comp", "limit", "multi", "deess", "gate", "sat", "delay", "reverb", "filter", "excite", "image"
+    "impact", "lowend", "shaper", "stable", "match", "rebal", "tape", "vinteq", "mod", "util", "denoise", "reel"
+]
+
+// The same order, for the audio thread.
+const K_EQ: u64 = 0
+const K_COMP: u64 = 1
+const K_LIMIT: u64 = 2
+const K_MULTI: u64 = 3
+const K_DEESS: u64 = 4
+const K_GATE: u64 = 5
+const K_SAT: u64 = 6
+const K_DELAY: u64 = 7
+const K_REVERB: u64 = 8
+const K_FILTER: u64 = 9
+const K_EXCITE: u64 = 10
+const K_IMAGE: u64 = 11
+const K_IMPACT: u64 = 12
+const K_LOWEND: u64 = 13
+const K_SHAPER: u64 = 14
+const K_STABLE: u64 = 15
+const K_MATCH: u64 = 16
+const K_REBAL: u64 = 17
+const K_TAPE: u64 = 18
+const K_VINTEQ: u64 = 19
+const K_MOD: u64 = 20
+const K_UTIL: u64 = 21
+const K_DENOISE: u64 = 22
+const K_REEL: u64 = 23
+const K_PLUG: u64 = 24
+
+pub fn fx_name(kind: str) -> str {
+    match kind {
+        "eq" => "Ecualizador", "comp" => "Compresor", "limit" => "Maximizador", "multi" => "Multibanda", "deess" => "De-esser", "gate" => "Compuerta"
+        "sat" => "Saturación", "delay" => "Delay", "reverb" => "Reverb", "filter" => "Filtro", "excite" => "Excitador", "image" => "Imagen estéreo"
+        "impact" => "Impacto", "lowend" => "Graves", "shaper" => "Suavizador", "stable" => "Balance", "match" => "Igualar tono", "rebal" => "Rebalance"
+        "tape" => "Cinta", "reel" => "Carrete", "vinteq" => "EQ de bulbos", "mod" => "Modulación", "util" => "Utilería", "denoise" => "Quitar ruido", "au" => "Plugin"
+        _ => kind.clone()
+    }
+}
+
+/// What it is for, in one line.
+pub fn fx_about(kind: str) -> str {
+    match kind {
+        "au" => "Plugin de otro fabricante, en su propio proceso"
+        "eq" => "24 bandas, fijas, dinámicas o espectrales, con fase lineal", "comp" => "Empareja lo fuerte con lo quedito, con 14 caracteres"
+        "limit" => "Sube el volumen final sin pasar del techo", "multi" => "Dinámica distinta en hasta 6 bandas", "deess" => "Baja las eses sin apagar la voz"
+        "gate" => "Calla lo que está debajo del umbral", "sat" => "Color y distorsión en hasta 4 bandas", "delay" => "Ecos con tempo, ping-pong y vaivén"
+        "reverb" => "Le da espacio, como si sonara en un cuarto", "filter" => "Dos filtros que se mueven solos", "excite" => "Agrega armónicos que dan brillo"
+        "image" => "Abre o cierra el estéreo por bandas", "impact" => "Más o menos golpe por bandas", "lowend" => "Separa el golpe del cuerpo en los graves"
+        "shaper" => "Calma resonancias molestas", "stable" => "Corrige el tono solo, conforme cambia la música", "match" => "Copia el tono de una referencia"
+        "rebal" => "Sube o baja voz, bajo y batería ya mezclados (aproximado)", "tape" => "Color de cinta magnética", "reel" => "Máquina de cinta vintage en 3D", "vinteq" => "Curvas anchas de ecualizador pasivo"
+        "mod" => "Chorus, flanger, phaser, trémolo y vibrato", "util" => "Ganancia, polaridad, mono y ancho", "denoise" => "Baja el ruido de fondo parejo"
+        _ => ""
+    }
+}
+
+/// Family it is listed under.
+pub fn fx_family(kind: str) -> str {
+    match kind {
+        "eq" | "vinteq" | "filter" | "match" | "shaper" | "stable" => "Tono"
+        "comp" | "limit" | "multi" | "deess" | "gate" | "impact" => "Dinámica"
+        "reel" | "sat" | "excite" | "tape" => "Color"
+        "delay" | "reverb" | "mod" | "image" => "Espacio"
+        "au" => "Plugins"
+        _ => "Reparar y ajustar"
+    }
+}
+
+priv fn n(key: str, label: str, lo: f64, hi: f64, start: f64, unit: str) -> Param { Param { key: key.clone(), label: label.clone(), lo, hi, start, unit: unit.clone() } }
+priv fn l(key: str, label: str, lo: f64, hi: f64, start: f64, unit: str) -> Param { Param { log: true, ..n(key, label, lo, hi, start, unit) } }
+priv fn pct(key: str, label: str, start: f64) -> Param { n(key, label, 0.0, 1.0, start, "%") }
+priv fn sw(key: str, label: str, start: f64) -> Param { n(key, label, 0.0, 1.0, start, "on") }
+priv fn pick(key: str, label: str, start: f64, names: str) -> Param {
+    let all = [x.clone() for x in names.split(",")]
+    let hi = (all.len() - 1).to_f64()
+    Param { key: key.clone(), label: label.clone(), lo: 0.0, hi, start, unit: "pick", names: all }
+}
+priv fn under(mut out: Vec<Param>, group: str, move ps: Vec<Param>) { for p in move ps { out.push(Param { group: group.clone(), ..p }) } }
+
+/// Every effect has these first: which part of the stereo it works on, how much of it is heard, its
+/// level, and two ways of judging it fairly.
+pub const V0: u64 = 5
+const V_PLACE: u64 = 0
+const V_BLEND: u64 = 1
+const V_OUT: u64 = 2
+const V_MATCH: u64 = 3
+const V_DELTA: u64 = 4
+
+pub const PLACES: str = "Estéreo,Centro,Lados,Izquierda,Derecha"
+
+// Equaliser: four of its own, then `EQ_BANDS` bands of `EQ_F` numbers.
+pub const EQ_BANDS: u64 = 24
+pub const EQ_AT: u64 = V0 + 4
+pub const EQ_F: u64 = 13
+pub const E_ON: u64 = 0
+pub const E_SHAPE: u64 = 1
+pub const E_HZ: u64 = 2
+pub const E_GAIN: u64 = 3
+pub const E_Q: u64 = 4
+pub const E_SLOPE: u64 = 5
+pub const E_PLACE: u64 = 6
+pub const E_RANGE: u64 = 7
+pub const E_THR: u64 = 8
+pub const E_ATT: u64 = 9
+pub const E_REL: u64 = 10
+pub const E_SPEC: u64 = 11
+pub const E_DENS: u64 = 12
+pub const EQ_SHAPES: str = "Campana,Repisa grave,Corte grave,Repisa aguda,Corte agudo,Muesca,Pasa banda,Inclinación,Inclinación plana,Fase"
+/// Order of the filter for each choice of slope.
+pub const SLOPES: [u64; 9] = [1, 2, 3, 4, 5, 6, 8, 12, 16]
+
+pub const COMP_STYLES: str = "Limpio,Versátil,Suave,Golpe,Hacia arriba,Extremo multibanda,Óptico de bulbos,Mu variable,Clásico,Óptico,Voz,Máster,Bus,Bombeo"
+pub const LIMIT_STYLES: str = "Moderno,Transparente,Con golpe,Dinámico,Equilibrado,Agresivo,Bus,Seguro,Bulbos"
+pub const COLOURS: str = "Bulbo sutil,Bulbo limpio,Bulbo cálido,Bulbo roto,Cinta sutil,Cinta cálida,Cinta vieja,Transformador,Triodo,Doble triodo,Ampli limpio,Ampli crunch,Ampli lead,Doblez,Rectificador,Bits"
+
+pub fn fx_params(kind: str) -> Vec<Param> {
+    let out: Vec<Param> = []
+    under(mut out, "Salida", [pick("place", "Canal", 0.0, PLACES), pct("blend", "Mezcla", 1.0), n("out", "Salida", -24.0, 24.0, 0.0, "dB"), sw("match", "Igualar volumen", 0.0), sw("delta", "Solo la diferencia", 0.0)])
+    match kind {
+        "eq" => {
+            under(mut out, "Ecualizador", [pick("phase", "Fase", 0.0, "Sin retraso,Lineal"), pick("detail", "Detalle", 1.0, "Bajo,Medio,Alto"), pick("tone", "Carácter", 0.0, "Limpio,Sutil,Cálido"), n("scale", "Escala", 0.0, 2.0, 1.0, "%")])
+            for b in 1..EQ_BANDS + 1 {
+                under(mut out, "Banda $b", [
+                    sw("b$b.on", "Encendida", 0.0), pick("b$b.shape", "Forma", 0.0, EQ_SHAPES), l("b$b.hz", "Frecuencia", 10.0, 24000.0, 1000.0, "Hz"), n("b$b.gain", "Ganancia", -30.0, 30.0, 0.0, "dB")
+                    l("b$b.q", "Ancho", 0.025, 40.0, 1.0, "Q"), pick("b$b.slope", "Pendiente", 1.0, "6,12,18,24,30,36,48,72,96"), pick("b$b.place", "Canal", 0.0, PLACES)
+                    n("b$b.range", "Rango dinámico", -30.0, 30.0, 0.0, "dB"), n("b$b.threshold", "Umbral", -80.0, 0.0, 0.0, "auto"), pct("b$b.attack", "Ataque", 0.5), pct("b$b.release", "Soltar", 0.5)
+                    sw("b$b.spectral", "Espectral", 0.0), pct("b$b.density", "Detalle", 0.5)
+                ])
+            }
+        }
+        "comp" => {
+            under(mut out, "Compresión", [n("threshold", "Umbral", -60.0, 0.0, -18.0, "dB"), l("ratio", "Razón", 1.0, 100.0, 3.0, ":1"), l("attack", "Ataque", 0.01, 250.0, 10.0, "ms"), l("release", "Soltar", 10.0, 2500.0, 150.0, "ms"), n("gain", "Nivel", -12.0, 36.0, 0.0, "dB")
+                pick("style", "Estilo", 0.0, COMP_STYLES), n("knee", "Codo", 0.0, 72.0, 6.0, "dB"), n("range", "Rango", 0.0, 60.0, 60.0, "dB"), n("look", "Anticipar", 0.0, 20.0, 0.0, "ms"), n("hold", "Sostener", 0.0, 500.0, 0.0, "ms")])
+            under(mut out, "Automático", [sw("auto_threshold", "Umbral automático", 0.0), sw("auto_release", "Soltar automático", 0.0), sw("auto_gain", "Nivel automático", 0.0)])
+            under(mut out, "Carácter", [pick("colour", "Carácter", 0.0, "Limpio,Bulbos,Diodo,Brillante"), n("drive", "Empuje", 0.0, 24.0, 0.0, "dB")])
+            under(mut out, "Qué lo dispara", [pct("link", "Unir canales", 1.0), pick("listen_to", "Escucha", 0.0, "Todo,Centro,Lados"), l("sc_low", "Quitar graves", 20.0, 2000.0, 20.0, "Hz"), l("sc_high", "Quitar agudos", 1000.0, 20000.0, 20000.0, "Hz"), l("sc_hz", "Énfasis", 20.0, 20000.0, 3000.0, "Hz")
+                n("sc_db", "Ganancia", -18.0, 18.0, 0.0, "dB"), n("sc_gain", "Nivel", -24.0, 24.0, 0.0, "dB"), pick("pulse", "Pulso", 0.0, "No,1/4,1/8,1/16"), sw("listen", "Oír el disparo", 0.0)])
+        }
+        "limit" => {
+            under(mut out, "Volumen", [n("gain", "Ganancia", 0.0, 30.0, 0.0, "dB"), n("ceiling", "Techo", -20.0, 0.0, -1.0, "dB"), pick("style", "Estilo", 0.0, LIMIT_STYLES), sw("true_peak", "Pico real", 1.0), sw("unity", "Oír al mismo volumen", 0.0)])
+            under(mut out, "Tiempos", [n("look", "Anticipar", 0.1, 5.0, 2.0, "ms"), l("attack", "Ataque", 1.0, 1000.0, 100.0, "ms"), l("release", "Soltar", 1.0, 2000.0, 200.0, "ms"), pct("link_fast", "Unir golpes", 0.75), pct("link_slow", "Unir cuerpo", 1.0)])
+            under(mut out, "Acabado", [pct("punch", "Cuidar golpes", 0.0), pct("clip", "Recorte suave", 0.0), sw("dc", "Quitar DC", 0.0), pick("dither", "Dither", 0.0, "No,24 bits,20 bits,16 bits"), pick("noise", "Forma del ruido", 0.0, "Plana,Menos audible")])
+        }
+        "multi" => {
+            under(mut out, "Bandas", [n("bands", "Cuántas", 1.0, 6.0, 4.0, "n"), l("x1", "Corte 1", 20.0, 20000.0, 120.0, "Hz"), l("x2", "Corte 2", 20.0, 20000.0, 700.0, "Hz"), l("x3", "Corte 3", 20.0, 20000.0, 4500.0, "Hz"), l("x4", "Corte 4", 20.0, 20000.0, 9000.0, "Hz"), l("x5", "Corte 5", 20.0, 20000.0, 14000.0, "Hz")])
+            for b in 1..7u64 {
+                under(mut out, "Banda $b", [pick("b$b.state", "Banda", 0.0, "Normal,Sola,Callada,Sin efecto"), pick("b$b.mode", "Modo", 0.0, "Comprimir,Expandir"), n("b$b.threshold", "Umbral", -80.0, 0.0, -24.0, "dB"), l("b$b.ratio", "Razón", 1.0, 100.0, 2.0, ":1"), n("b$b.range", "Rango", -30.0, 30.0, -12.0, "dB")
+                    l("b$b.attack", "Ataque", 0.1, 500.0, 15.0, "ms"), l("b$b.release", "Soltar", 5.0, 2500.0, 120.0, "ms"), n("b$b.knee", "Codo", 0.0, 24.0, 6.0, "dB"), n("b$b.gain", "Nivel", -24.0, 24.0, 0.0, "dB"), pct("b$b.link", "Unir canales", 1.0)])
+            }
+        }
+        "deess" => {
+            under(mut out, "Eses", [n("threshold", "Umbral", -60.0, 0.0, -28.0, "dB"), n("range", "Rango", 0.0, 24.0, 8.0, "dB"), l("low", "Desde", 1000.0, 16000.0, 5000.0, "Hz"), l("high", "Hasta", 2000.0, 20000.0, 12000.0, "Hz"), pick("mode", "Detecta", 0.0, "Voz sola,Cualquier sonido"), pick("cut", "Baja", 0.0, "Solo agudos,Todo"), n("look", "Anticipar", 0.0, 15.0, 2.0, "ms"), pct("link", "Unir canales", 1.0), sw("listen", "Oír lo que quita", 0.0)])
+        }
+        "gate" => {
+            under(mut out, "Compuerta", [n("threshold", "Umbral", -80.0, 0.0, -40.0, "dB"), l("ratio", "Razón", 1.0, 100.0, 10.0, ":1"), n("range", "Rango", 0.0, 100.0, 60.0, "dB"), l("attack", "Ataque", 0.01, 250.0, 1.0, "ms"), n("hold", "Sostener", 0.0, 500.0, 20.0, "ms"), l("release", "Soltar", 5.0, 2500.0, 120.0, "ms"), n("knee", "Codo", 0.0, 24.0, 3.0, "dB"), n("gap", "Histéresis", 0.0, 24.0, 3.0, "dB"), n("look", "Anticipar", 0.0, 10.0, 0.0, "ms")
+                pick("style", "Estilo", 0.0, "Clásico,Limpio,Voz,Guitarra,Expansor,Al revés")])
+            under(mut out, "Qué la abre", [pct("link", "Unir canales", 1.0), l("sc_low", "Quitar graves", 20.0, 5000.0, 20.0, "Hz"), l("sc_high", "Quitar agudos", 200.0, 20000.0, 20000.0, "Hz"), sw("listen", "Oír el disparo", 0.0)])
+        }
+        "sat" => {
+            under(mut out, "Bandas", [n("bands", "Cuántas", 1.0, 4.0, 1.0, "n"), l("x1", "Corte 1", 20.0, 20000.0, 150.0, "Hz"), l("x2", "Corte 2", 20.0, 20000.0, 1200.0, "Hz"), l("x3", "Corte 3", 20.0, 20000.0, 6000.0, "Hz"), sw("fine", "Alta calidad", 1.0)])
+            for b in 1..5u64 {
+                under(mut out, "Banda $b", [pick("b$b.style", "Estilo", 2.0, COLOURS), n("b$b.drive", "Empuje", 0.0, 48.0, 6.0, "dB"), pct("b$b.mix", "Mezcla", 1.0), n("b$b.level", "Nivel", -24.0, 24.0, 0.0, "dB"), n("b$b.dyn", "Dinámica", -1.0, 1.0, 0.0, "%"), pct("b$b.feed", "Realimentar", 0.0), l("b$b.feed_hz", "Tono", 40.0, 5000.0, 400.0, "Hz")
+                    n("b$b.low", "Graves", -12.0, 12.0, 0.0, "dB"), n("b$b.mid", "Medios", -12.0, 12.0, 0.0, "dB"), n("b$b.high", "Agudos", -12.0, 12.0, 0.0, "dB")])
+            }
+        }
+        "delay" => {
+            under(mut out, "Eco", [pick("sync", "Tempo", 3.0, "Libre,1/1,1/2,1/4,1/8,1/16,1/4 punto,1/8 punto,1/4 tresillo,1/8 tresillo"), l("time", "Tiempo", 1.0, 5000.0, 350.0, "ms"), n("skew", "Izq y der", -1.0, 1.0, 0.0, "%"), n("feed", "Repetir", 0.0, 1.2, 0.35, "%"), pct("cross", "Cruzar", 0.0), pick("bounce", "Ping-pong", 0.0, "No,Izquierda,Derecha"), sw("freeze", "Congelar", 0.0), n("mix", "Nivel del eco", 0.0, 1.0, 0.3, "%")])
+            under(mut out, "Color", [l("low", "Quitar graves", 20.0, 5000.0, 120.0, "Hz"), l("high", "Quitar agudos", 200.0, 20000.0, 7000.0, "Hz"), n("res", "Resonancia", 0.5, 8.0, 0.7, "Q"), n("drive", "Empuje", 0.0, 24.0, 0.0, "dB"), pct("smear", "Difuminar", 0.0), n("width", "Ancho", 0.0, 2.0, 1.0, "%")])
+            under(mut out, "Movimiento", [l("rate", "Velocidad", 0.02, 10.0, 0.6, "Hz"), pct("wow", "Vaivén", 0.0), pct("duck", "Agacharse", 0.0), sw("tape", "Cambia como cinta", 1.0)])
+        }
+        "reverb" => {
+            under(mut out, "Espacio", [l("time", "Duración", 0.1, 20.0, 1.8, "s"), pct("damp", "Suavidad", 0.4), pct("mix", "Mezcla", 0.3), n("pre", "Antes", 0.0, 300.0, 10.0, "ms"), pick("style", "Estilo", 0.0, "Sala,Placa,Ambiente"), n("size", "Tamaño", 0.3, 1.5, 1.0, "%"), n("bright", "Brillo", -1.0, 1.0, 0.0, "%"), pct("moving", "Movimiento", 0.2), pct("far", "Distancia", 0.6), pct("thick", "Densidad", 0.3), n("width", "Ancho", 0.0, 2.0, 1.0, "%")])
+            under(mut out, "Duración por tono", [n("low_time", "Graves", 0.25, 4.0, 1.0, "x"), l("low_hz", "Bajo", 40.0, 1000.0, 250.0, "Hz"), n("high_time", "Agudos", 0.1, 2.0, 1.0, "x"), l("high_hz", "Sobre", 1000.0, 16000.0, 5000.0, "Hz")])
+            under(mut out, "Acabado", [n("low", "Graves", -18.0, 12.0, 0.0, "dB"), n("high", "Agudos", -18.0, 12.0, 0.0, "dB"), pct("duck", "Agacharse", 0.0), n("gate", "Cortar cola", 0.0, 1000.0, 0.0, "ms"), sw("freeze", "Congelar", 0.0)])
+        }
+        "filter" => {
+            for f in 1..3u64 {
+                under(mut out, "Filtro $f", [pick("f$f.type", "Tipo", if f == 1 { 1.0 } else { 0.0 }, "Apagado,Pasa graves,Pasa agudos,Pasa banda,Muesca,Campana"), pick("f$f.slope", "Pendiente", 1.0, "12,24,48"), l("f$f.hz", "Frecuencia", 20.0, 20000.0, 2000.0, "Hz"), n("f$f.res", "Resonancia", 0.5, 20.0, 1.0, "Q"), n("f$f.gain", "Ganancia", -24.0, 24.0, 6.0, "dB"), n("f$f.lfo", "Vaivén", -4.0, 4.0, 0.0, "oct"), n("f$f.env", "Sigue al sonido", -4.0, 4.0, 0.0, "oct")])
+            }
+            under(mut out, "Movimiento", [pick("route", "Ruta", 0.0, "En serie,En paralelo"), n("drive", "Empuje", 0.0, 36.0, 0.0, "dB"), pick("sync", "Tempo", 0.0, "Libre,1/1,1/2,1/4,1/8,1/16"), l("rate", "Velocidad", 0.01, 20.0, 1.0, "Hz"), pick("wave", "Onda", 0.0, "Seno,Triángulo,Sierra,Cuadrada,Al azar"), n("spread", "Entre lados", 0.0, 180.0, 0.0, "°"), l("attack", "Ataque", 0.5, 500.0, 5.0, "ms"), l("release", "Soltar", 5.0, 2500.0, 120.0, "ms")])
+        }
+        "excite" => {
+            under(mut out, "Bandas", [n("bands", "Cuántas", 1.0, 4.0, 4.0, "n"), l("x1", "Corte 1", 20.0, 20000.0, 200.0, "Hz"), l("x2", "Corte 2", 20.0, 20000.0, 2000.0, "Hz"), l("x3", "Corte 3", 20.0, 20000.0, 7000.0, "Hz"), l("shelf_hz", "Repisa", 1000.0, 20000.0, 8000.0, "Hz"), n("shelf_db", "Suavizar", -12.0, 0.0, 0.0, "dB")])
+            for b in 1..5u64 { under(mut out, "Banda $b", [pick("b$b.style", "Carácter", 2.0, "Cálido,Retro,Cinta,Bulbo,Triodo,Doble triodo"), n("b$b.amount", "Cantidad", 0.0, 15.0, if b >= 3 { 3.0 } else { 0.0 }, "n"), pct("b$b.mix", "Mezcla", 1.0)]) }
+        }
+        "image" => under(mut out, "Ancho", [n("bands", "Cuántas", 1.0, 4.0, 4.0, "n"), l("x1", "Corte 1", 20.0, 20000.0, 150.0, "Hz"), l("x2", "Corte 2", 20.0, 20000.0, 1500.0, "Hz"), l("x3", "Corte 3", 20.0, 20000.0, 6000.0, "Hz")
+            n("w1", "Banda 1", -1.0, 1.0, 0.0, "%"), n("w2", "Banda 2", -1.0, 1.0, 0.0, "%"), n("w3", "Banda 3", -1.0, 1.0, 0.0, "%"), n("w4", "Banda 4", -1.0, 1.0, 0.0, "%"), pct("spread", "Abrir mono", 0.0), n("delay", "Retraso", 1.0, 20.0, 6.0, "ms"), l("mono", "Mono abajo de", 20.0, 500.0, 20.0, "Hz")])
+        "impact" => under(mut out, "Golpe", [l("x1", "Corte 1", 20.0, 20000.0, 150.0, "Hz"), l("x2", "Corte 2", 20.0, 20000.0, 1500.0, "Hz"), l("x3", "Corte 3", 20.0, 20000.0, 6000.0, "Hz"), n("b1", "Graves", -1.0, 1.0, 0.0, "%"), n("b2", "Medios graves", -1.0, 1.0, 0.0, "%"), n("b3", "Medios agudos", -1.0, 1.0, 0.0, "%"), n("b4", "Agudos", -1.0, 1.0, 0.0, "%"), pct("amount", "Cantidad", 1.0), l("env", "Duración", 10.0, 500.0, 80.0, "ms"), pick("sync", "Tempo", 0.0, "Libre,1/4,1/8,1/16,1/32"), sw("keep", "Mismo volumen", 1.0)])
+        "lowend" => under(mut out, "Graves", [n("contrast", "Contraste", -1.0, 1.0, 0.4, "%"), n("gain", "Ganancia", -6.0, 6.0, 0.0, "dB"), l("low", "Desde", 20.0, 300.0, 20.0, "Hz"), l("high", "Hasta", 40.0, 500.0, 250.0, "Hz"), pick("mode", "Modo", 0.0, "Con golpe,Suave")])
+        "shaper" => under(mut out, "Resonancias", [n("threshold", "Umbral", -24.0, 12.0, 3.0, "dB"), pick("mode", "Fuerza", 1.0, "Ligera,Media,Fuerte"), l("attack", "Ataque", 1.0, 200.0, 10.0, "ms"), l("release", "Soltar", 5.0, 1000.0, 80.0, "ms"), n("tone", "Tono", -1.0, 1.0, 0.0, "%"), l("low", "Desde", 20.0, 20000.0, 2000.0, "Hz"), l("high", "Hasta", 20.0, 20000.0, 10000.0, "Hz"), pct("density", "Detalle", 0.6)])
+        "stable" => under(mut out, "Balance", [pct("amount", "Cantidad", 0.4), pct("speed", "Rapidez", 0.4), pct("smooth", "Suavidad", 0.6), pct("sense", "Sensibilidad", 0.4), sw("tame", "Cuidar golpes", 0.0), pct("low", "Graves", 1.0), pct("mid", "Medios", 1.0), pct("high", "Agudos", 1.0), pick("target", "Meta", 0.0, "Equilibrada,Pop,Hip hop,Rock,Electrónica,Acústica,Voz"), pct("clear", "Claridad", 0.0), sw("only_cut", "Solo bajar", 0.0)])
+        "match" => {
+            under(mut out, "Tono", [pct("amount", "Cantidad", 0.7), pct("smooth", "Suavidad", 0.4), l("low", "Desde", 20.0, 2000.0, 30.0, "Hz"), l("high", "Hasta", 1000.0, 20000.0, 16000.0, "Hz"), pick("learn", "Aprender", 0.0, "Listo,Esta mezcla,La referencia")])
+            // Loudness of 32 bands of the mix and of the reference. The studio fills them after listening.
+            for i in 1..33u64 { under(mut out, "Mezcla", [n("a$i", "Mezcla $i", -120.0, 24.0, 0.0, "dB")]) }
+            for i in 1..33u64 { under(mut out, "Referencia", [n("r$i", "Referencia $i", -120.0, 24.0, 0.0, "dB")]) }
+        }
+        "rebal" => under(mut out, "Partes", [n("voice", "Voz", -9.0, 9.0, 0.0, "dB"), n("bass", "Bajo", -9.0, 9.0, 0.0, "dB"), n("drums", "Batería", -9.0, 9.0, 0.0, "dB"), n("rest", "Lo demás", -9.0, 9.0, 0.0, "dB")])
+        "tape" => under(mut out, "Cinta", [n("drive", "Empuje", -12.0, 24.0, 3.0, "dB"), n("bias", "Polarización", -1.0, 1.0, 0.0, "%"), pick("speed", "Velocidad", 1.0, "7.5,15,30"), pct("harm", "Armónicos", 0.3), n("low", "Énfasis grave", 0.0, 6.0, 1.5, "dB"), n("high", "Énfasis agudo", -6.0, 6.0, 0.0, "dB"), pct("wow", "Vaivén", 0.0)])
+        "reel" => {
+            under(mut out, "Máquina", [n("drive", "Empuje", -12.0, 24.0, 0.0, "dB"), pick("tape", "Cinta", 1.0, "Sesenta,Estudio,Alta salida,Casete"), pick("speed", "Velocidad", 2.0, "3.75,7.5,15,30"), pick("width", "Ancho", 1.0, "1/4,1/2,1"), pick("cal", "Calibración", 1.0, "+3,+6,+9"), pick("norm", "Norma", 0.0, "NAB,IEC"), n("bias", "Polarización", -1.0, 1.0, 0.0, "%")])
+            under(mut out, "Sonido", [n("low", "Graves", -6.0, 6.0, 0.0, "dB"), n("high", "Agudos", -6.0, 6.0, 0.0, "dB"), n("bump", "Golpe grave", 0.0, 2.0, 1.0, "%"), pct("cross", "Cruce", 0.2), pct("hiss", "Soplido", 0.0)])
+            under(mut out, "Movimiento", [pct("wow", "Vaivén", 0.15), pct("flutter", "Temblor", 0.15), pct("age", "Desgaste", 0.0), sw("keep", "Mismo nivel", 1.0), sw("stop", "Frenar", 0.0), l("time", "Freno", 0.1, BRAKE, 0.8, "s")])
+        }
+        "vinteq" => under(mut out, "Pasivo", [pick("low_hz", "Graves en", 2.0, "20,30,60,100,150"), n("low_up", "Subir graves", 0.0, 10.0, 0.0, "n"), n("low_down", "Atenuar graves", 0.0, 10.0, 0.0, "n"), pick("high_hz", "Agudos en", 3.0, "3000,4000,5000,8000,10000,12000,16000"), n("high_up", "Subir agudos", 0.0, 10.0, 0.0, "n"), pct("high_wide", "Ancho", 0.5), pick("cut_hz", "Atenuar en", 1.0, "5000,10000,20000"), n("high_down", "Atenuar agudos", 0.0, 10.0, 0.0, "n")
+            pick("lm_hz", "Medio grave en", 2.0, "200,300,500,700,1000"), n("lm_up", "Subir", 0.0, 10.0, 0.0, "n"), pick("mid_hz", "Medio en", 5.0, "200,300,500,700,1000,1500,2000,3000,4000,5000,7000"), n("mid_down", "Bajar", 0.0, 10.0, 0.0, "n"), pick("hm_hz", "Medio agudo en", 2.0, "1500,2000,3000,4000,5000"), n("hm_up", "Subir", 0.0, 10.0, 0.0, "n"), pct("warm", "Bulbos", 0.2)])
+        "mod" => under(mut out, "Movimiento", [pick("type", "Tipo", 0.0, "Chorus,Flanger,Phaser,Trémolo,Paneo,Vibrato"), pick("sync", "Tempo", 0.0, "Libre,1/1,1/2,1/4,1/8,1/16"), l("rate", "Velocidad", 0.02, 20.0, 0.8, "Hz"), pct("depth", "Profundidad", 0.5), n("feed", "Realimentar", -0.95, 0.95, 0.0, "%"), n("spread", "Entre lados", 0.0, 180.0, 90.0, "°"), pct("mix", "Nivel", 0.5)])
+        "util" => under(mut out, "Ajustes", [n("gain", "Ganancia", -60.0, 24.0, 0.0, "dB"), sw("flip_l", "Invertir izquierda", 0.0), sw("flip_r", "Invertir derecha", 0.0), sw("swap", "Cambiar lados", 0.0), sw("mono", "Mono", 0.0), n("width", "Ancho", 0.0, 2.0, 1.0, "%"), n("balance", "Balance", -1.0, 1.0, 0.0, "%"), sw("dc", "Quitar DC", 0.0)])
+        "denoise" => under(mut out, "Ruido", [n("amount", "Bajar", 0.0, 30.0, 10.0, "dB"), n("offset", "Sensibilidad", -12.0, 12.0, 3.0, "dB"), pct("smooth", "Suavidad", 0.5), pct("speed", "Adaptarse", 0.3)])
+        "au" => {}
+        _ => return []
+    }
+    out
+}
+
+/// What can be set in one effect, for people who type.
+pub fn fx_help(kind: str) -> str {
+    let out: Vec<str> = []
+    let bands: u64 = 0
+    for p in fx_params(kind) {
+        // One band stands for all of them.
+        if p.key.starts_with("b") && p.key.contains(".") { if !p.key.starts_with("b1.") { if p.key.ends_with(".threshold") { bands += 1 }; continue } }
+        out.push(if p.unit == "pick" { let w: Vec<str> = []; for i in 0..p.names.len() { w.push("$i ${p.names[i]}") }; "${p.key} (${std.text.join(w, ", ")})" } else if p.unit == "on" { "${p.key} 0 o 1" } else { "${p.key} ${p.lo} a ${p.hi} ${p.unit}" })
+    }
+    "${fx_name(kind)}: ${std.text.join(out, "; ")}${if bands > 0 { ". Igual b2 a b${bands + 1}" } else { "" }}"
+}
+
+/// The kinds in one line, for the public registry.
+priv fn fx_words() -> str { std.text.join([k.clone() for k in FX_KINDS], ", ") }
+
+/// What is set away from its normal value.
+pub fn fx_text(f: Fx) -> str {
+    let p = fx_params(f.kind)
+    let out: Vec<str> = []
+    for i in 0..std.num.min(p.len(), f.values.len()) {
+        if f.values[i] == p[i].start || out.len() >= 24 { continue }
+        out.push("${p[i].key} ${value_words(p[i], f.values[i])}")
+    }
+    "#${f.id}${if out.len() > 0 { " " } else { "" }}${std.text.join(out, ", ")}${if f.side != "" { ", disparado por ${f.side}" } else { "" }}${if f.on { "" } else { " (apagado)" }}"
+}
+
+/// Only what differs between two states of one effect, before and after.
+priv fn fx_steps(a: Fx, b: Fx) -> (str, str) {
+    let p = fx_params(b.kind)
+    let was: Vec<str> = []
+    let new: Vec<str> = []
+    if a.on != b.on { was.push(if a.on { "encendido" } else { "apagado" }); new.push(if b.on { "encendido" } else { "apagado" }) }
+    if a.side != b.side { was.push("disparo ${a.side}"); new.push("disparo ${b.side}") }
+    for i in 0..std.num.min(a.values.len(), b.values.len()) {
+        if a.values[i] == b.values[i] || was.len() >= 24 { continue }
+        was.push("${p[i].key} ${value_words(p[i], a.values[i])}")
+        new.push("${p[i].key} ${value_words(p[i], b.values[i])}")
+    }
+    (std.text.join(was, ", "), std.text.join(new, ", "))
+}
+priv fn value_words(p: Param, x: f64) -> str { if p.unit == "pick" { p.names[x.to_u64()].clone() } else { "${std.f64.round(x * 100.0) / 100.0}" } }
+
+pub fn Fx.fresh(kind: str) -> Fx {
+    if is_plug(kind) { return Fx { plug: kind.clone(), ..Fx.fresh("au") } }
+    Fx { kind: kind.clone(), values: [p.start for p in fx_params(kind)], v: 1 }
+}
+/// The value called `key`, or zero.
+pub fn Fx.at(f: Fx, key: str) -> f64 { if fx_params(f.kind).find_index({ p => p.key == key }) is .Some(i) { f.values[i] } else { 0.0 } }
+pub fn Fx.with(f: Fx, key: str, x: f64) -> Fx {
+    let y = f.clone()
+    if fx_params(f.kind).find_index({ p => p.key == key }) is .Some(i) { y.values[i] = x }
+    y
+}
+
+/// An effect as text: its kind and what is set away from normal, such as `eq b1.on=1 b1.gain=-3`.
+pub fn fx_code(f: Fx) -> str {
+    let p = fx_params(f.kind)
+    let out: Vec<str> = [if f.kind == "au" { f.plug.clone() } else { f.kind.clone() }]
+    if !f.on { out.push("off") }
+    for i in 0..std.num.min(p.len(), f.values.len()) { if f.values[i] != p[i].start { out.push("${p[i].key}=${f.values[i]}") } }
+    std.text.join(out, " ")
+}
+/// The effect that a text says, or none when it says something that does not exist.
+pub fn Fx.read(text: str) -> Option<Fx> {
+    let w: Vec<str> = [x.clone() for x in text.split(" ")]
+    if FX_KINDS.find_index({ k => k == w[0] }).is_none() && !is_plug(w[0]) { return .None }
+    let f = Fx.fresh(w[0])
+    let p = fx_params(f.kind)
+    for i in 1..w.len() {
+        if w[i] == "" { continue }
+        if w[i] == "off" { f.on = false; continue }
+        let at = w[i].find("=") ?? return .None
+        let key = w[i][0..at].clone()
+        let .Some(k) = p.find_index({ q => q.key == key }) else { return .None }
+        let .Ok(x) = (try std.num.parse_f64(w[i][at + 1..w[i].len()])) else { return .None }
+        if !(x >= p[k].lo && x <= p[k].hi) { return .None }
+        f.values[k] = if p[k].unit == "pick" || p[k].unit == "on" { std.f64.round(x) } else { x }
+    }
+    .Some(f)
+}
+
+pub fn fx_pages(f: Fx, rate: u64) -> u64 { pages(f, rate) }
+/// Pages of `PAGE` numbers that effects take from the pool.
+pub const PAGE: u64 = 256
+/// All of it: 64 MB of addresses. Only what is used becomes memory.
+pub const POOL: u64 = 1 << 24
+
+priv fn pow2(n: u64) -> u64 { let k: u64 = 1; while k < n { k *= 2 }; k }
+
+/// Size of the transform of a spectral effect.
+pub fn fx_bins(f: Fx) -> u64 {
+    match f.kind {
+        "eq" => if f.values[V0] > 0.5 || eq_spectral(f) { [2048u64, 4096, 8192][f.values[V0 + 1].to_u64()] } else { 0 }
+        "shaper" | "stable" | "match" | "rebal" | "denoise" => 2048
+        "lowend" => 4096
+        _ => 0
+    }
+}
+priv fn eq_spectral(f: Fx) -> bool {
+    for b in 0..EQ_BANDS { let k = EQ_AT + b * EQ_F; if f.values[k + E_ON] > 0.5 && f.values[k + E_SPEC] > 0.5 && f.values[k + E_RANGE] != 0.0 && (f.values[k + E_SHAPE] == 0.0 || f.values[k + E_SHAPE] == 1.0 || f.values[k + E_SHAPE] == 3.0) { return true } }
+    false
+}
+
+priv fn in_samples(ms: f64, rate: f64) -> u64 { std.f64.round(ms * rate / 1000.0).to_u64() }
+
+/// Samples it holds the sound back. Turning it off keeps the delay, so nothing else moves.
+pub fn fx_latency(f: Fx, rate: u64) -> u64 {
+    let r = rate.to_f64()
+    match f.kind {
+        "limit" => in_samples(5.0, r) + PEAK_DELAY
+        "comp" => in_samples(f.at("look"), r), "deess" => in_samples(f.at("look"), r), "gate" => in_samples(f.at("look"), r)
+        "sat" => if f.at("fine") > 0.5 { OVER_DELAY } else { 0 }
+        "excite" | "tape" | "reel" => OVER_DELAY
+        "au" => std.num.min(PLUG_LATE, f.wait + f.trip)
+        _ => fx_bins(f)
+    }
+}
+
+/// Numbers it needs in the pool.
+pub fn fx_size(f: Fx, rate: u64) -> u64 {
+    if f.kind == "au" { return HEAD + 2 * PLUG_DRY + PLUG_LEN }
+    let r = rate.to_f64()
+    let own = match f.kind {
+        "eq" => EQ_LEN + stft_len(fx_bins(f))
+        "comp" => COMP_LEN, "limit" => LIMIT_LEN, "multi" => 512, "deess" | "gate" => GATE_LEN
+        "sat" | "excite" => SAT_LEN
+        "delay" => 2 * pow2((5.1 * r).to_u64()) + DELAY_LEN
+        "reverb" => REVERB_LEN
+        "image" => 4096 + 512, "tape" => TAPE_LEN, "reel" => reel_len(rate), "mod" => 2 * 8192 + 256
+        "vinteq" => 24 * EQ_BAND_LEN
+        "shaper" | "stable" | "match" | "rebal" | "denoise" | "lowend" => stft_len(fx_bins(f))
+        _ => 512
+    }
+    HEAD + 2 * pow2(fx_latency(f, rate) + 1) + own
+}
+priv fn pages(f: Fx, rate: u64) -> u64 { (fx_size(f, rate) + PAGE - 1) / PAGE }
+
+/// First place in the pool with room for `need` pages.
+priv fn free_place(m: Mix, need: u64, rate: u64) -> Option<u64> {
+    let used: Vec<(u64, u64)> = []
+    for s in m.strips { for f in s.fx { used.push((f.state, f.state + pages(f, rate))) } }
+    used.sort()
+    let at: u64 = 0
+    for u in used { if u.0 >= at + need { break }; at = std.num.max(at, u.1) }
+    if (at + need) * PAGE <= POOL { .Some(at) } else { .None }
+}
+
+/// Brings a session from before the chain could be arranged up to date. Everything sounds the same.
+pub fn Session.upgrade(mut s: Session) {
+    let old = false
+    for x in s.mix.strips { for f in x.fx { if f.v == 0 { old = true } } }
+    if !old { return }
+    for i in 0..s.mix.strips.len() {
+        let fx = s.mix.strips[i].fx.clone()
+        s.mix.strips[i].fx = []
+        for f in fx {
+            let y = f.clone()
+            if f.v == 0 {
+                y = Fx { on: f.on, side: f.side.clone(), id: f.id, ..Fx.fresh(f.kind) }
+                if f.kind == "eq" && f.values.len() == 5 {
+                    // Its four fixed bands.
+                    let set = [(LOW_CUT, f.values[0], 0.0f64, 1.0f64), (LOW_SHELF, 110.0f64, f.values[1], 1.0f64), (BELL, f.values[3], f.values[2], 1.2728f64), (HIGH_SHELF, 7000.0f64, f.values[4], 1.0f64)]
+                    for b in 0..4u64 {
+                        let k = EQ_AT + b * EQ_F
+                        y.values[k + E_ON] = if b == 0 && f.values[0] <= 20.0 { 0.0 } else { 1.0 }
+                        y.values[k + E_SHAPE] = set[b].0.to_f64()
+                        y.values[k + E_HZ] = set[b].1
+                        y.values[k + E_GAIN] = set[b].2
+                        y.values[k + E_Q] = set[b].3
+                    }
+                } else { for k in 0..std.num.min(f.values.len(), y.values.len() - V0) { y.values[V0 + k] = f.values[k] } }
+                if f.kind == "comp" { y.values[V0 + 6] = 0.0 }
+            }
+            if y.id == 0 { y.id = s.next_id; s.next_id += 1 }
+            if free_place(s.mix, pages(y, s.rate), s.rate) is .Some(at) { y.state = at; s.mix.strips[i].fx.push(move y) }
+        }
+    }
+}
+
+/// Finds the effect that `name` means on strip `i`: `comp` is the first compressor, `comp#7` or `#7` exactly that one.
+pub fn Mix.fx_find(m: Mix, i: u64, name: str) -> Option<u64> {
+    let parts = name.split("#")
+    if parts.len() == 2 { let id = std.num.parse_u64(parts[1]) ?? 0; return m.strips[i].fx.find_index { x => x.id == id } }
+    m.strips[i].fx.find_index { x => x.kind == name }
+}
+
+priv fn add_fx(mut m: Mix, mut next_id: u64, i: u64, kind: str, at: u64, rate: u64) -> u64 fails { Refused } {
+    if FX_KINDS.find_index({ k => k == kind }).is_none() && !is_plug(kind) { fail no("unknown_fx", "No existe ese efecto. Hay: ${fx_words()}") }
+    let f = Fx.fresh(kind)
+    // On a bus of its own a reverb is only reverb.
+    if (kind == "reverb" || kind == "delay") && m.strips[i].kind == "bus" { f = f.with("mix", 1.0) }
+    put_fx(mut m, mut next_id, i, move f, at, rate)?
+}
+/// Puts a finished effect at place `at` of a chain.
+priv fn put_fx(mut m: Mix, mut next_id: u64, i: u64, move f: Fx, at: u64, rate: u64) -> u64 fails { Refused } {
+    if m.strips[i].fx.len() >= MAX_CHAIN { fail no("too_big", "Caben $MAX_CHAIN efectos en un canal") }
+    let .Some(state) = free_place(m, pages(f, rate), rate) else { fail no("too_big", "Se llenó la memoria de efectos. Usa un bus para compartir uno") }
+    f.state = state
+    f.id = next_id
+    next_id += 1
+    let k = std.num.min(at, m.strips[i].fx.len())
+    let _ = (try m.strips[i].fx.insert(k, move f)).ok()
+    k
+}
+
+priv fn set_fx(mut m: Mix, mut next_id: u64, i: u64, a: Args, rate: u64) fails { Refused } {
+    let k = m.fx_find(i, a.fx) ?? 9999
+    if k == 9999 {
+        if a.fx.contains("#") { fail no("no_fx", "Ese efecto ya no está") }
+        k = add_fx(mut m, mut next_id, i, a.fx, 9999, rate)?
+    }
+    let f = m.strips[i].fx[k].clone()
+    if a.on is .Some(b) { f.on = b }
+    if a.param == "side" {
+        if a.bus != "" && m.find(a.bus).is_none() { fail no("unknown_bus", "No existe el canal ${a.bus}") }
+        if a.bus == m.strips[i].id { fail no("feedback", "Un canal ya se dispara solo: deja el canal vacío") }
+        f.side = a.bus.clone()
+    } else if a.param != "" {
+        let ps = fx_params(f.kind)
+        let .Some(n) = ps.find_index({ p => p.key == a.param }) else { fail no("unknown_param", "${f.label()} no tiene ${a.param}. ${fx_help(f.kind)}") }
+        let x = in_range(a.value, ps[n].lo, ps[n].hi, a.param)?
+        f.values[n] = if ps[n].unit == "pick" || ps[n].unit == "on" || (ps[n].unit == "n" && a.param == "bands") { std.f64.round(x) } else { x }
+    }
+    keep_fx(mut m, i, k, move f, rate)?
+}
+/// Replaces effect `k` of a strip and moves its memory when it needs another amount.
+priv fn keep_fx(mut m: Mix, i: u64, k: u64, move f: Fx, rate: u64) fails { Refused } {
+    if pages(f, rate) != pages(m.strips[i].fx[k], rate) {
+        // It needs another amount of memory, so it moves.
+        let rest = m.strips[i].fx[k].clone()
+        drop_at(mut m.strips[i].fx, k)
+        let place = free_place(m, pages(f, rate), rate)
+        let _ = (try m.strips[i].fx.insert(k, move rest)).ok()
+        let .Some(at) = place else { fail no("too_big", "Se llenó la memoria de efectos") }
+        f.state = at
+    }
+    m.strips[i].fx[k] = move f
+}
+
+/// Gain in dB of a strip's equaliser at `hz` for sound in the middle, for drawing its curve.
+pub fn eq_db(rate: u64, f: Fx, hz: f64) -> f64 {
+    let sum = 0.0
+    for b in 0..EQ_BANDS { if f.values[EQ_AT + b * EQ_F + E_PLACE] != 2.0 { sum += eq_band_db(rate, f, b, hz, 0.0) } }
+    sum
+}
+
+/// Gain of band `b` with `more` dB on top of its own, as its dynamics add.
+pub fn eq_band_db(rate: u64, f: Fx, b: u64, hz: f64, more: f64) -> f64 {
+    let c: [f64; 40] = [0.0; 40]
+    let v = f.values
+    let k = EQ_AT + b * EQ_F
+    if !f.on || v[k + E_ON] < 0.5 { return 0.0 }
+    let r = rate.to_f64()
+    let n = design(v[k + E_SHAPE].to_u64(), r, v[k + E_HZ], v[k + E_GAIN] * v[V0 + 3] + more, v[k + E_Q], SLOPES[v[k + E_SLOPE].to_u64()], mut c)
+    let sum = 0.0
+    for i in 0..n { sum += section_db(c, i * 5, std.f64.TAU * hz / r) }
+    sum
+}

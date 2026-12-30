@@ -1,0 +1,35 @@
+name: Pruebas
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pruebas:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Instalar Blood 0.0.27
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+          gh release download v0.0.27 -R anomalyco/blood -p 'blood-0.0.27-macos-arm64.tar.gz' -p SHA256SUMS.txt
+          grep 'blood-0.0.27-macos-arm64.tar.gz' SHA256SUMS.txt | shasum -a 256 -c -
+          tar xzf blood-0.0.27-macos-arm64.tar.gz
+          dirname "$(find "$PWD" -name blood -type f -perm -u+x | head -1)" >> "$GITHUB_PATH"
+      - run: blood test
+      - run: blood build bdaw_app.main -o build/openstudio
+      - run: blood build bdaw_app.ctl.main -o build/openstudioctl
+      - run: python3 tools/make_app.py

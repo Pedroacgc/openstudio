@@ -1,0 +1,100 @@
+/// The audio adapter in `native/host.c`, as Blood sees it.
+namespace bdaw_app
+
+pub shareable extern service Audio {
+    fn init(trace_mallocs: u32) -> i32 = "bdawn_init"
+    fn devices(mut out: [u8]) -> u64 = "bdawn_devices"
+    fn start_sim(inputs: u32, block: u32, rate: u32, silent: u64) -> i32 = "bdawn_start_sim"
+    fn sim_silence(mask: u64) = "bdawn_sim_silence"
+    fn sim_hole(frames: u64) = "bdawn_sim_hole"
+    fn start_device(input: std.ffi.CStr, output: std.ffi.CStr, block: u32, rate: u32) -> i32 = "bdawn_start_device"
+    fn match_rate(output: std.ffi.CStr, rate: u32) -> i32 = "bdawn_match_rate"
+    fn stop() = "bdawn_stop"
+    fn publish(ints: [u64], floats: [f32]) -> i32 = "bdawn_publish"
+    fn media_add(xs: [f32]) -> i64 = "bdawn_media_add"
+    fn status(mut out: [u64]) = "bdawn_status"
+    fn meters(mut out: [f32]) = "bdawn_meters"
+    fn inputs(mut out: [f32]) = "bdawn_inputs"
+    fn capture(mut out: [f32], mut info: [u64]) -> i64 = "bdawn_capture"
+    fn tap(tap: u32, mut cursor: u64, mut out: [f32]) -> u64 = "bdawn_tap"
+    fn wire(from: u64, n: u64) = "bdawn_wire"
+    fn peek(at: u64, mut out: [f32]) = "bdawn_peek"
+    fn unlocked() -> u64 = "bdawn_unlocked"
+    fn prefetch(at: u64, n: u64) = "bdawn_prefetch"
+    fn bounce_open(pos: u64) -> i32 = "bdawn_bounce_open"
+    fn bounce(ints: [u64], floats: [f32], media: [f32], mut taps: [f32]) -> u32 = "bdawn_bounce"
+    fn bounce_close() = "bdawn_bounce_close"
+    fn encode(path: std.ffi.CStr, kind: u32, rate: u32, xs: [f32]) -> i32 = "bdawn_encode"
+    fn decode(path: std.ffi.CStr, rate: u32, mut out: [f32], mut info: [u64]) -> i64 = "bdawn_decode"
+    fn choose(mut out: [u8]) -> u64 = "bdawn_choose"
+    fn incident(i: u32, mut out: [u64]) -> u32 = "bdawn_incident"
+    fn now() -> u64 = "bdawn_now"
+    fn plug_open(id: std.ffi.CStr, state: std.ffi.CStr, title: std.ffi.CStr, rate: u32, offline: u32) -> i32 = "bdawn_plug_open"
+    fn plug_close(k: u32) = "bdawn_plug_close"
+    fn plug_tend() = "bdawn_plug_tend"
+    fn plug_info(k: u32, mut out: [u64]) -> u32 = "bdawn_plug_info"
+    fn plug_ask(k: u32, what: u32) = "bdawn_plug_ask"
+    fn plug_error(k: u32, mut out: [u8]) -> u64 = "bdawn_plug_error"
+    fn plug_list(mut out: [u8]) -> u64 = "bdawn_plug_list"
+    fn disk_free(path: std.ffi.CStr) -> u64 = "bdawn_disk_free"
+}
+
+pub const ST_POS: u64 = 0
+pub const ST_PLAYING: u64 = 1
+pub const ST_REC: u64 = 2
+pub const ST_REC_START: u64 = 3
+pub const ST_BLOCKS: u64 = 4
+pub const ST_LATE: u64 = 5
+pub const ST_OVERLOADS: u64 = 6
+pub const ST_GAPS: u64 = 7
+pub const ST_CAPTURE_LOST: u64 = 8
+pub const ST_LOST_AT: u64 = 9
+pub const ST_MAX_NS: u64 = 10
+pub const ST_BLOCK: u64 = 11
+pub const ST_RATE: u64 = 12
+pub const ST_INPUTS: u64 = 13
+pub const ST_OUTPUTS: u64 = 14
+pub const ST_BLOOD_ALLOCS: u64 = 15
+pub const ST_MALLOCS: u64 = 16
+pub const ST_RENDER_ERR: u64 = 17
+pub const ST_P50: u64 = 18
+pub const ST_P99: u64 = 19
+pub const ST_P999: u64 = 20
+pub const ST_KIND: u64 = 21
+pub const ST_LAT_IN: u64 = 22
+pub const ST_LAT_OUT: u64 = 23
+pub const ST_FIRST_NS: u64 = 24
+/// Samples of count left before the take, and samples from what a person hears to what comes back in.
+pub const ST_WAIT: u64 = 25
+pub const ST_ROUND: u64 = 26
+pub const ST_LEN: u64 = 27
+/// Position of what is recorded while the count sounds.
+pub const COUNTING: u64 = std.u64.MAX
+
+@derive(std.Json, Eq, Show)
+pub struct Device {
+    pub uid: str, pub name: str, pub inputs: u64, pub outputs: u64, pub rate: u64
+    pub min_block: u64, pub max_block: u64, pub latency_in: u64, pub latency_out: u64
+    /// 1 when the system uses it for input, 2 for output, 3 for both.
+    pub chosen: u64
+}
+
+pub fn device_list() -> Vec<Device> needs { Audio } {
+    let buf: Vec<u8> = Vec.filled(65536, 0)
+    let n = Audio.devices(mut buf)
+    buf.truncate(n)
+    let text = std.text.from_utf8(buf) ?? ""
+    let out: Vec<Device> = []
+    for line in text.lines() {
+        let f = line.split("\t")
+        if f.len() != 10 { continue }
+        out.push(Device {
+            uid: f[0].clone(), name: f[1].clone(), inputs: number(f[2]), outputs: number(f[3])
+            rate: number(f[4]), min_block: number(f[5]), max_block: number(f[6])
+            latency_in: number(f[7]), latency_out: number(f[8]), chosen: number(f[9])
+        })
+    }
+    out
+}
+
+priv fn number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }

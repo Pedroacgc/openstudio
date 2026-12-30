@@ -1,0 +1,305 @@
+/// The channel for programs on this computer: `openstudioctl` and its MCP server. It has its own port on
+/// 127.0.0.1, so sharing the phone page on the network never shares this. A caller proves it is the
+/// same user by knowing a secret that only this user can read and that changes on every start.
+namespace bdaw_app
+
+/// Written for this user only while the studio runs.
+@derive(std.Json)
+pub struct Beacon { pub port: u64, pub secret: str, pub dir: str, pub name: str }
+
+/// One line in, one line out. `who` is `terminal` or `asistente`: an assistant may look and propose,
+/// and only a person applies.
+@derive(std.Json)
+pub struct Ask {
+    pub secret: str
+    pub who: str
+    pub kind: str
+    pub text: str = ""
+    pub limit: u64 = 40
+    pub req: Option<bdaw.Request> = .None
+}
+
+@derive(std.Json)
+pub struct Told { pub ok: bool, pub text: str, pub reply: Option<bdaw.Reply> = .None }
+
+/// What an assistant wants to change, waiting for a person.
+pub struct Proposal {
+    pub plan: str
+    pub revision: u64
+    pub lines: Vec<str>
+    pub note: str
+}
+
+pub fn assistant() -> bdaw.Actor { bdaw.Actor { id: "asistente", needs: ["see", "mix", "edit"] } }
+
+pub fn beacon_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    std.sys.Env.var("BDAW_HOME") ?? home_dir(".openstudio", ".blooddaw")
+}
+
+/// Publishes where the studio listens. Returns the file, to remove when it closes.
+pub fn light(dir: str, b: Beacon) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Another studio may be creating it at the same moment.
+    if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 0o700) ?? () }
+    let path = "$dir/${b.port}.json"
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+    let wrote = try std.sys.Fs.write_all(fd, std.json.encode(b))
+    std.sys.Fs.close(move fd)?
+    let _ = (move wrote)?
+    path
+}
+
+/// The mix as short lines. Names come from people, so they are quoted and are only data.
+pub fn describe(c: Core, pick: str, limit: u64) -> str {
+    let s = c.studio.session
+    let t = c.studio.transport
+    let run = if t.rec > 0 { "grabando la toma ${t.rec}" } else if t.play { "reproduciendo" } else { "detenido" }
+    let out: Vec<str> = ["\"${s.name}\" sesión ${s.id}, revisión ${s.revision}, ${s.rate} Hz, $run, ${s.mix.strips.len()} canales, ${s.mix.bpm} bpm, ${s.mix.beats} tiempos por compás${if s.mix.click { ", metrónomo" } else { "" }}"]
+    if c.loud.whole > -70.0 { out.push("salida principal: ${loud_words(c.loud)}") }
+    let u = s.cues
+    if u.cycle.on { out.push("ciclo: de la muestra ${u.cycle.from} a la ${u.cycle.to}") }
+    if u.punch.on { out.push("punch: de la muestra ${u.punch.from} a la ${u.punch.to}") }
+    if c.doing != "" { out.push("trabajando: ${c.doing}, ${std.f64.round(c.done * 100.0).to_u64()} %") }
+    if c.proposal is .Some(p) { out.push("propuesta ${p.plan}: ${c.verdict}") }
+    let ids: Vec<str> = if pick == "" { [x.id.clone() for x in s.mix.strips] } else {
+        match (try s.mix.pick(pick)) { .Ok(v) => v, .Err(e) => { out.push(e.message.clone()); [] } }
+    }
+    for k in 0..std.num.min(ids.len(), limit) {
+        let .Some(i) = s.mix.find(ids[k]) else { continue }
+        let x = s.mix.strips[i]
+        let w: Vec<str> = ["${x.id} \"${x.name}\" ${x.kind} ${x.db} dB"]
+        if x.pan != 0.0 { w.push("pan ${x.pan}") }
+        if x.input > 0 { w.push("entrada ${x.input}") }
+        if x.wide { w.push("estéreo") }
+        if x.arm { w.push("armada") }
+        if x.monitor { w.push("monitoreo") }
+        if x.mute { w.push("MUTE") }
+        if x.solo { w.push("SOLO") }
+        if x.locked { w.push("protegida") }
+        if x.out != "" { w.push("sale a ${x.out}") }
+        for y in x.sends { w.push("envío ${y.bus} ${y.db} dB ${if y.post { "post" } else { "pre" }}") }
+        for f in x.fx { w.push("${f.label()}: ${bdaw.fx_text(f)}") }
+        if x.lanes.len() > 0 || x.ride != "read" { w.push("automatización ${x.ride}") }
+        for l in x.lanes {
+            let label = if s.mix.control(i, l.key, s.rate) is .Some(q) { q.label.clone() } else { "" }
+            let dots = l.dots.slice(0, std.num.min(l.dots.len(), 6))
+            w.push("curva ${l.key} ($label) ${std.text.join(["${q.at}:${q.v}" for q in dots], ";")}${if l.dots.len() > 6 { " y ${l.dots.len() - 6} puntos más" } else { "" }}")
+        }
+        out.push(std.text.join(w, ", "))
+        let shown: u64 = 0
+        for c in s.mix.clips {
+            if c.strip != x.id { continue }
+            shown += 1
+            if shown <= 12 { out.push("  región ${c.id}${if c.name == "" { "" } else { " \"${c.name}\"" }}: toma ${c.take}, inicio ${c.start}, ${c.frames} muestras") }
+        }
+        if shown > 12 { out.push("  … y ${shown - 12} regiones más") }
+        let kept = takes_in(s.mix, x.id)
+        for c in kept.slice(0, std.num.min(kept.len(), 12)) { out.push("  para elegir ${c.id}: ${take_words(c)}, inicio ${c.start}, ${c.frames} muestras") }
+        if kept.len() > 12 { out.push("  … y ${kept.len() - 12} tomas más") }
+    }
+    if ids.len() > limit { out.push("… y ${ids.len() - limit} canales más. Usa una selección, por ejemplo: tracks name:voz") }
+    std.text.join(out, "\n")
+}
+
+pub fn ops_text(text: str, most: u64) -> str {
+    let found = bdaw.find_ops(text, most)
+    if found.len() == 0 { return "Nada coincide. Prueba con otra palabra: envío, volumen, silenciar, grabar, pista" }
+    std.text.join(["${o.name}(${o.args}): ${o.about}" for o in found], "\n")
+}
+
+/// What a reply means, in few words.
+priv fn reply_text(r: bdaw.Reply) -> str {
+    if !r.ok { return "No se hizo (${r.code}): ${r.message}" }
+    let out: Vec<str> = [r.message.clone()]
+    if r.take > 0 { out[0] = "Grabando la toma ${r.take}" }
+    if r.plan != "" { out[0] = "Vista previa ${r.plan}. No cambió nada" }
+    for l in bdaw.brief(r.changes) { out.push(l.clone()) }
+    std.text.join(out, "\n")
+}
+
+pub fn Core.propose(mut c: Core, move req: bdaw.Request, note: str) -> Told needs { Audio } {
+    if req.revision == 0 { req.revision = c.studio.session.revision }
+    req.mode = "preview"
+    c.asked += 1
+    if req.request_id == "" { req.request_id = "propuesta-${c.asked}" }
+    let r = c.handle(assistant(), req)
+    if !r.ok { return Told { ok: false, text: reply_text(r), reply: .Some(r) } }
+    if r.changes.len() == 0 { return Told { ok: true, text: "Ya está así. No hay nada que proponer", reply: .Some(r) } }
+    let lines = bdaw.brief(r.changes)
+    // The window shows names; the assistant gets the ids it works with.
+    let named: Vec<bdaw.Change> = []
+    for x in r.changes {
+        let who = if c.studio.session.mix.find(x.target) is .Some(i) { c.studio.session.mix.strips[i].name.clone() } else { x.after.clone() }
+        named.push(bdaw.Change { target: who, ..x.clone() })
+    }
+    c.proposal = .Some(Proposal { plan: r.plan.clone(), revision: r.revision, lines: bdaw.brief(named), note: note.clone() })
+    c.verdict = "esperando"
+    Told { ok: true, text: "Propuesta ${r.plan} enviada. La persona la aprueba en la ventana; no se ha aplicado.\n${std.text.join(lines, "\n")}", reply: .Some(r) }
+}
+
+/// The waiting proposal in the words of the window: its changes with strip names, and its reason.
+pub fn Core.offer(c: Core) -> (Vec<str>, str) {
+    if c.proposal is .Some(p) { if c.verdict == "esperando" { return (p.lines.clone(), p.note.clone()) } }
+    ([], "")
+}
+
+/// A person's answer to the waiting proposal. Every check runs again before anything changes.
+pub fn Core.answer(mut c: Core, yes: bool) -> bdaw.Reply needs { Audio } {
+    let waiting: Option<(str, u64)> = if c.proposal is .Some(p) { if c.verdict == "esperando" { Option.Some((p.plan.clone(), p.revision)) } else { .None } } else { .None }
+    let .Some(w) = waiting else { return bdaw.Reply { ok: false, code: "no_proposal", message: "No hay ninguna propuesta esperando" } }
+    let r = if yes {
+        c.handle(assistant(), bdaw.Request { request_id: "aprobar-${w.0}", mode: "commit", plan: w.0.clone(), revision: w.1 })
+    } else { bdaw.Reply { ok: true, message: "Propuesta descartada" } }
+    c.verdict = if !yes { "descartada" } else if r.ok { "aplicada" } else { "no se aplicó: ${r.message}" }
+    r
+}
+
+/// Devices: inviting, listing and cutting off. For a person only.
+priv fn devices(mut d: Door, url: str, a: Ask, m: bdaw.Mix) -> Told needs { Audio, std.sys.Random } {
+    if a.who != "terminal" { return Told { ok: false, text: "Solo una persona invita o desconecta" } }
+    match a.kind {
+        "invite" => {
+            let w = a.text.split(" ")
+            let role = w[0].clone()
+            let cue = if w.len() > 1 { w[1].clone() } else { "" }
+            if role != "ingeniero" && role != "operador" && role != "musico" && role != "oyente" { return Told { ok: false, text: "El papel es ingeniero, operador, musico MEZCLA u oyente" } }
+            if role == "musico" {
+                let ok = if m.find(cue) is .Some(i) { m.strips[i].kind == "cue" } else { false }
+                if !ok { return Told { ok: false, text: "Di qué mezcla de audífonos usa, por ejemplo: musico cue1" } }
+            }
+            let code = d.open_code(role, cue, Audio.now())
+            Told { ok: true, text: "$url#$code" }
+        }
+        "kick" => if d.revoke(a.text) { Told { ok: true, text: "Desconectado" } } else { Told { ok: false, text: "No existe ${a.text}" } }
+        _ => {
+            let out: Vec<str> = []
+            for g in d.guests { out.push("${g.id} \"${g.name}\" ${role_words(g.role)}${if g.cue == "" { "" } else { " de ${g.cue}" }}, ${if g.online > 0 { "conectado" } else { "sin conexión" }}${if g.source == "" { "" } else { ", escucha ${g.source}" }}") }
+            Told { ok: true, text: if out.len() == 0 { "No hay dispositivos vinculados" } else { std.text.join(out, "\n") } }
+        }
+    }
+}
+
+pub fn Core.tell(mut c: Core, move a: Ask) -> Told needs { Audio } {
+    let person = a.who == "terminal"
+    if !person && a.who != "asistente" { return Told { ok: false, text: "No sé quién pide" } }
+    match a.kind {
+        "state" => Told { ok: true, text: describe(c, a.text, std.num.min(a.limit, 512)) }
+        "revision" => Told { ok: true, text: "${c.studio.session.revision}" }
+        "ops" => Told { ok: true, text: ops_text(a.text, std.num.min(a.limit, 40)) }
+        "import" | "export" | "master" | "reference" => {
+            if !person { return Told { ok: false, text: "Solo una persona lee y escribe archivos" } }
+            let w = a.text.split(" ")
+            let first = w[0].clone()
+            let j = match a.kind {
+                "master" => {
+                    let lufs = if first == "" { -14.0 } else { std.num.parse_f64(first) ?? 1.0 }
+                    let tone = if w.len() > 1 { std.num.parse_u64(w[1]) ?? 9 } else { 0 }
+                    if lufs < -30.0 || lufs > -5.0 || tone > 6 { return Told { ok: false, text: "Uso: master LUFS [TONO], por ejemplo master -14 1. Tonos: 0 equilibrada, 1 pop, 2 hip hop, 3 rock, 4 electrónica, 5 acústica, 6 voz" } }
+                    Job { kind: "master", goal: lufs, tone }
+                }
+                "export" => {
+                    let e = Job { kind: "export", goal: 24.0 }
+                    for word in w {
+                        match word {
+                            "" | "mezcla" | "wav" => {}
+                            "16" | "24" | "32" => e.goal = std.num.parse_f64(word) ?? 24.0
+                            "flac" | "aac" => e.format = word.clone()
+                            "pistas" => e.apart = true
+                            "ciclo" => e.part = true
+                            _ => return Told { ok: false, text: "Uso: export [pistas] [16, 24, 32, flac o aac] [ciclo]" }
+                        }
+                    }
+                    e
+                }
+                "reference" => {
+                    if w.len() < 2 || c.studio.session.mix.find(first).is_none() { return Told { ok: false, text: "Uso: reference CANAL ARCHIVO" } }
+                    Job { kind: "reference", strip: first.clone(), text: a.text[first.len() + 1..a.text.len()].clone() }
+                }
+                _ => { if first == "" { return Told { ok: false, text: "Falta el archivo" } }; Job { kind: "import", text: a.text.clone() } }
+            }
+            if c.jobs.len() >= 8 { return Told { ok: false, text: "Ya hay muchos trabajos en espera" } }
+            c.jobs.push(j)
+            Told { ok: true, text: "Empezó. Con state ves cómo va" }
+        }
+        "plugins" => {
+            let out: Vec<str> = []
+            for r in c.racks { out.push("en uso #${r.fx} ${c.plug_name(r.fx)}: ${r.words()}, atrasa ${r.wait} muestras, ${r.late} bloques tarde, ${r.broken} inválidos${if r.open { ", ventana abierta" } else { "" }}, proceso ${r.pid}") }
+            for p in c.catalog { if a.text == "" || "${p.id} ${p.name} ${p.maker}".lower().contains(a.text.lower()) { out.push("${p.id}  ${p.name}, ${p.maker} ${p.version}") } }
+            Told { ok: true, text: if out.len() == 0 { "No hay plugins" } else { std.text.join(out, "\n") } }
+        }
+        "plugin" => {
+            if !person { return Told { ok: false, text: "Solo una persona abre plugins" } }
+            let w = a.text.split(" ")
+            let id = if w.len() == 2 { std.num.parse_u64(w[1].replace("#", "")) ?? 0 } else { 0 }
+            let did = match w[0] { "abrir" => c.show_plug(id), "reintentar" => c.retry_plug(id), _ => false }
+            Told { ok: did, text: if did { "Listo" } else { "Uso: plugin abrir NÚMERO, o plugin reintentar NÚMERO. Con plugins ves los números" } }
+        }
+        "notes" => Told { ok: true, text: std.text.join(c.notes, "\n") }
+        "why" => {
+            if c.studio.session.mix.find(a.text).is_none() { return Told { ok: false, text: "No existe el canal ${a.text}" } }
+            let d = c.diagnose(a.text)
+            let out: Vec<str> = [d.summary.clone()]
+            for x in d.steps { out.push("${if x.ok { "bien" } else { "AQUÍ" }} ${x.strip}: ${x.detail}") }
+            if d.fix.len() > 0 { out.push("arreglo: ${std.json.encode(d.fix)}") }
+            Told { ok: true, text: std.text.join(out, "\n") }
+        }
+        "propose" => {
+            let .Some(r) = a.req else { return Told { ok: false, text: "Faltan operaciones" } }
+            c.propose(r.clone(), a.text)
+        }
+        "do" => {
+            if !person { return Told { ok: false, text: "Un asistente solo propone. La persona aplica en la ventana" } }
+            let .Some(r) = a.req else { return Told { ok: false, text: "Faltan operaciones" } }
+            let x = c.handle(bdaw.Actor.owner("terminal"), r)
+            Told { ok: x.ok, text: reply_text(x), reply: .Some(x) }
+        }
+        "approve" | "reject" => {
+            if !person { return Told { ok: false, text: "Solo una persona aprueba" } }
+            let x = c.answer(a.kind == "approve")
+            Told { ok: x.ok, text: reply_text(x), reply: .Some(x) }
+        }
+        _ => Told { ok: false, text: "No entiendo ${a.kind}" }
+    }
+}
+
+/// Reads up to the first line break, for at most `ms`.
+pub fn read_line(fd: std.os.Fd, ms: u64, most: u64) -> Option<str> needs { Audio, std.sys.Net, std.sys.Clock } {
+    let rx = std.bytes.Bytes.new()
+    let until = Audio.now() + ms * 1_000_000
+    while Audio.now() < until {
+        let e = std.bytes.find(rx.view_of(), 0, rx.len(), "\n")
+        if e < rx.len() { return (try std.text.from_utf8_slice(rx.view_of()[0..e])).ok() }
+        if rx.len() > most { return .None }
+        match (try std.sys.Net.recv_upto(fd, mut rx, 16384)) {
+            .Ok(n) => if n == 0 { return .None }
+            .Err(x) => if x.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(1)) } else { return .None }
+        }
+    }
+    .None
+}
+
+pub fn serve_local(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, url: str, listener: std.os.Fd, secret: str)
+    needs { Audio, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    std.sys.Net.set_nonblocking(listener, true) ?? ()
+    while std.sync.Shared.with_mutex(live, { c => c.running }) {
+        match (try std.sys.Net.accept_nonblocking(listener)) {
+            .Ok(fd) => {
+                if read_line(fd, 1000, MAX_MSG) is .Some(line) {
+                    let told = match (try std.json.decode<Ask>(line)) {
+                        .Ok(a) => if secret != "" && std.crypto.ct_eq(a.secret, secret) {
+                            if a.kind == "invite" || a.kind == "kick" || a.kind == "devices" {
+                                let m = std.sync.Shared.with_mutex(live, { c => c.studio.session.mix.clone() })
+                                std.sync.Shared.with_mutex(door, { mut d => devices(mut d, url, a, m) })
+                            } else { std.sync.Shared.with_mutex(live, { mut c => c.tell(a.clone()) }) }
+                        } else { Told { ok: false, text: "Clave incorrecta" } }
+                        .Err(_) => Told { ok: false, text: "No entendí la orden" }
+                    }
+                    std.sys.Net.set_nonblocking(fd, false) ?? ()
+                    std.sys.Net.send(fd, "${std.json.encode(told)}\n") ?? ()
+                }
+                std.sys.Net.close_quiet(move fd)
+            }
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(5))
+        }
+    }
+}

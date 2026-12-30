@@ -1,0 +1,346 @@
+/// Carrete: a tape machine, worked out from what each part of a real one does. The magnet of the
+/// tape remembers (Jiles and Atherton, 1984), short waves are lost between the tape and the head
+/// (Wallace, 1951), the motor is never quite even and the tape hisses. Runs on the audio thread.
+///
+/// Levels: 0 VU is a sine of -18 dBFS, as in most studios. All numbers were chosen here and are
+/// checked by `reel_tests.blood`; it does not imitate the machine of any maker.
+namespace bdaw
+
+// Its controls, after the ones every effect has.
+const T_DRIVE: u64 = V0
+const T_TAPE: u64 = V0 + 1
+const T_SPEED: u64 = V0 + 2
+const T_WIDTH: u64 = V0 + 3
+const T_CAL: u64 = V0 + 4
+const T_NORM: u64 = V0 + 5
+const T_BIAS: u64 = V0 + 6
+const T_LOW: u64 = V0 + 7
+const T_HIGH: u64 = V0 + 8
+const T_BUMP: u64 = V0 + 9
+const T_CROSS: u64 = V0 + 10
+const T_HISS: u64 = V0 + 11
+const T_WOW: u64 = V0 + 12
+const T_FLUT: u64 = V0 + 13
+const T_AGE: u64 = V0 + 14
+const T_KEEP: u64 = V0 + 15
+const T_STOP: u64 = V0 + 16
+const T_TIME: u64 = V0 + 17
+
+/// What the window reads: needles in VU, how rounded the sound is, speed of the tape, how far off
+/// the pitch is in percent, flux at the head of each channel, top of its response in Hz, dropout.
+pub const REEL_VU: u64 = 0
+pub const REEL_SAT: u64 = 2
+pub const REEL_TURN: u64 = 3
+pub const REEL_PITCH: u64 = 4
+pub const REEL_FLUX: u64 = 5
+pub const REEL_TOP: u64 = 7
+pub const REEL_DROP: u64 = 8
+
+// Its memory: numbers that move, filters, oversampling, the line that sways and the line that brakes.
+priv const M_LEN: u64 = 128
+priv const SWAY: u64 = 8192
+const REEL_FILTERS: u64 = 8
+priv const REEL_FIXED: u64 = M_LEN + OVER_TABLE + REEL_FILTERS * EQ_BAND_LEN + 2 * OVER_LEN + 2 * SWAY
+/// Longest brake in seconds, and the sound it needs to keep.
+pub const BRAKE: f64 = 2.0
+fn brake_len(rate: f64) -> u64 { let k: u64 = 1; while k.to_f64() < rate * 1.6 { k *= 2 }; k }
+fn reel_len(rate: u64) -> u64 { REEL_FIXED + 2 * brake_len(rate.to_f64()) }
+
+/// Magnet without memory: coth(x) - 1/x as a continued fraction, exact near zero where the usual
+/// formula loses its digits.
+@inline
+fn langevin(x: simd<f32, 4>) -> simd<f32, 4> {
+    // Past here nothing is left to round off.
+    let x = std.simd.f32x4.max(std.simd.f32x4.splat(-16.0), std.simd.f32x4.min(std.simd.f32x4.splat(16.0), x))
+    let q = x * x
+    let k = std.simd.f32x4.splat(23.0)
+    for d in [21.0f32, 19.0, 17.0, 15.0, 13.0, 11.0, 9.0, 7.0, 5.0, 3.0] { k = std.simd.f32x4.splat(d) + q / k }
+    x / k
+}
+
+/// Decibels a wave loses between the tape and the head: distance, depth of the layer and gap, in
+/// micrometres, at `v` metres a second.
+fn head_loss(hz: f32, v: f32, far: f32, thick: f32, gap: f32) -> f32 {
+    let k = 6.2831853 * hz / v * 0.000001
+    let (t, g) = (std.f32.max(0.0001, k * thick), std.f32.min(3.0, std.f32.max(0.0001, k * gap * 0.5)))
+    8.685889638 * k * far - to_db((1.0 - std.f32.exp(-t)) / t) - to_db(std.f32.sin(g) / g)
+}
+
+priv const SPEEDS: [f32; 4] = [3.75, 7.5, 15.0, 30.0]
+/// What the electronics can give back at each speed, in dB. The top of the response is 3 dB past it.
+priv const GIVEN: [f32; 4] = [17.5, 14.5, 10.5, 10.0]
+// Per tape: how soon it rounds off, layer and distance in micrometres, how uneven its magnet is, noise in dB.
+priv const HOT: [f32; 4] = [1.38, 1.0, 0.68, 1.75]
+priv const THICK: [f32; 4] = [11.0, 10.0, 12.0, 5.0]
+priv const LEAN: [f32; 4] = [0.05, 0.016, 0.012, 0.03]
+priv const HISS: [f32; 4] = [4.0, 0.0, -1.5, 7.0]
+/// Peak of the magnet for a sine of 0 VU with the studio tape, over the peak of that sine.
+priv const TO_TAPE: f32 = 0.79
+/// Mean of the rectified sine that reads 0 VU.
+priv const VU_ZERO: f32 = 0.11333
+
+/// Highest frequency it gives back, 3 dB down.
+fn reel_top(speed: u64, tape: u64, age: f32) -> f32 {
+    let v = SPEEDS[speed] * 0.0254
+    let (far, gap) = (0.45 + age * age * 5.0, if speed == 0 { 1.5f32 } else { 3.0 })
+    let (lo, hi): (f32, f32) = (400.0, 60000.0)
+    for _k in 0..14u64 {
+        let mid = std.f32.sqrt(lo * hi)
+        if head_loss(mid, v, far, THICK[tape], gap) > GIVEN[speed] + 3.0 { hi = mid } else { lo = mid }
+    }
+    lo
+}
+
+@inline
+priv fn rough(mut z: [f32], at: u64) -> f32 {
+    // Sixteen million steps fit in a float without losing one.
+    let s = (z[at].to_u64() * 1140671485 + 12820163) & 16777215
+    z[at] = s.to_f32()
+    s.to_f32() / 8388608.0 - 1.0
+}
+
+/// One pole and one zero that lift the highs by `g`; `back` undoes it exactly.
+@inline
+priv fn lift(q: f32, r: f32, back: bool, from: u64, to: u64, mut z: [f32], m: u64, mut w: [f32]) {
+    let (b0, b1, a0, a1) = if back { (1.0 + r, 1.0 - r, 1.0 + q, 1.0 - q) } else { (1.0 + q, 1.0 - q, 1.0 + r, 1.0 - r) }
+    let (n0, n1, d1) = (b0 / a0, b1 / a0, a1 / a0)
+    let s = z[m]
+    for i in from..to { let x = w[i]; let y = n0 * x + s; s = n1 * x - d1 * y; w[i] = y }
+    z[m] = s
+}
+
+fn run_reel(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let tab = o + M_LEN
+    let filters = tab + OVER_TABLE
+    let over = filters + REEL_FILTERS * EQ_BAND_LEN
+    let sway = over + 2 * OVER_LEN
+    let long = sway + 2 * SWAY
+    let len = brake_len(c.rate.to_f64())
+    let (tape, speed, wide) = (v[T_TAPE].to_u64(), v[T_SPEED].to_u64(), v[T_WIDTH].to_u64())
+    let (bias, age) = (v[T_BIAS], v[T_AGE])
+    let ips = SPEEDS[speed]
+    let slow = pace(12.0, c.rate, n.to_f32())
+
+    // How hard the sound hits the tape, and the way back.
+    let into = from_db(v[T_DRIVE]) * HOT[tape] * TO_TAPE * [0.7079f32, 1.0, 1.4125][v[T_CAL].to_u64()]
+    let from = 1.0 / (if v[T_KEEP] > 0.5 { into } else { into / from_db(v[T_DRIVE]) }) * (if bias < 0.0 { 1.06 - bias * 0.7 } else { 1.05 - bias * 0.02 })
+    // The highs are recorded louder and played back softer, more so at low speeds.
+    let iec = v[T_NORM] > 0.5
+    let bright = from_db(if iec { [12.0f32, 9.0, 7.5, 4.0][speed] } else { [12.0f32, 9.5, 6.0, 3.0][speed] })
+    let turn = std.f32.min(c.rate * 0.4, if iec { [2274.0f32, 2274.0, 4547.0, 9095.0][speed] } else { [1768.0f32, 3183.0, 3183.0, 9095.0][speed] })
+    let q1 = 1.0 / std.f32.tan(3.1415927 * turn / c.rate)
+    let r1 = q1 / bright
+    // Little bias leaves a wide loop and a grainy sound; plenty makes it round and dark.
+    let c1: f32 = if bias < 0.0 { 0.94 + bias * 0.46 } else { 0.94 + bias * 0.03 }
+    let k1: f32 = if bias < 0.0 { 0.06 - bias * 0.22 } else { 0.06 - bias * 0.02 }
+    if first_time(mut z, h) {
+        over_table(mut z, tab)
+        z[o + 1] = into; z[o + 2] = from; z[o + 3] = q1; z[o + 4] = r1; z[o + 5] = c1; z[o + 6] = k1
+        z[o + 7] = 1.0; z[o + 9] = 1.0; z[o + 10] = 1.0; z[o + 20] = 7411.0; z[o + 21] = 91237.0
+        z[o + 32] = 1.0; z[o + 34] = 1.0
+        z[o + 40] = -1.0
+    }
+    for t in [(3u64, q1), (4, r1), (5, c1), (6, k1)] { z[o + t.0] += (t.1 - z[o + t.0]) * slow }
+    let (q, r, rev, hold) = (z[o + 3], z[o + 4], z[o + 5], 1.0 / z[o + 6])
+    let lean = LEAN[tape]
+    let pos = z[o].to_u64()
+
+    // The needles show what reaches the tape.
+    let need = pace(130.0, c.rate, 1.0)
+    let g0 = from_db(v[T_DRIVE])
+    for ch in 0..2u64 {
+        let (a, b) = (z[o + 24 + ch * 2], z[o + 25 + ch * 2])
+        for i in ch * n..(ch + 1) * n { a += (w[i].abs() * g0 - a) * need; b += (a - b) * need }
+        z[o + 24 + ch * 2] = a
+        z[o + 25 + ch * 2] = b
+        z[h + Z_SHOW + REEL_VU + ch] = std.f32.max(-60.0, to_db(b / VU_ZERO))
+        lift(q, r, false, ch * n, (ch + 1) * n, mut z, o + 12 + ch, mut w)
+    }
+
+    // The way of the tape: slow wow, flutter of the capstan and chance, as distance at four times the rate.
+    let quick = c.rate * 4.0
+    let (wow, flut) = (v[T_WOW] * v[T_WOW], v[T_FLUT] * v[T_FLUT])
+    z[o + 14] += (wow - z[o + 14]) * slow
+    z[o + 15] += (flut - z[o + 15]) * slow
+    let far = z[o + 14] * 0.012 / (6.2831853 * 0.55) * quick
+    let near = z[o + 15] * 0.007 / (6.2831853 * ips * 0.62) * quick
+    let moves = far > 0.02 || near > 0.005
+    let (s1, s2, s3, s4) = (0.55 / c.rate, 1.27 / c.rate, ips * 0.62 / c.rate, ips * 2.17 / c.rate)
+    let drift = pace(220.0, c.rate, 1.0)
+    let rough_k = pace(5.0, c.rate, 1.0)
+    let glide = pace(8.0, c.rate, 1.0)
+    let (hot, sat): (f32, f32) = (0.0, 0.0)
+    let was = z[o + 22]
+    for ch in 0..2u64 {
+        let m = over + ch * OVER_LEN
+        let line = sway + ch * SWAY
+        let (mag, at) = (z[o + 16 + ch], z[o + 18 + ch])
+        let (g, u) = (z[o + 1], z[o + 2])
+        let (p1, p2, p3, p4) = (z[o + 44], z[o + 45], z[o + 46], z[o + 47])
+        let (d1, d2, f1) = (z[o + 48], z[o + 49], z[o + 50])
+        let chance = z[o + 20]
+        let back = z[o + 22]
+        let flux = z[o + 51 + ch]
+        for i in 0..n {
+            g += (into - g) * glide
+            u += (from - u) * glide
+            z[m + ((pos + i) & 15)] = w[ch * n + i] * g
+            let x = over_up(tab, z, m, (pos + i) & 15)
+            // Where the magnet would rest, for the four samples at once.
+            let rest = std.simd.f32x4.to_array(langevin((std.simd.f32x4.load_slice(x, 0) + std.simd.f32x4.splat(lean)) * std.simd.f32x4.splat(3.0)))
+            let e: [f32; 4] = [0.0; 4]
+            for t in 0..4u64 {
+                // It only follows when pushed further the way it goes, and that is what makes it lag.
+                let step = x[t] - at
+                at = x[t]
+                let gap = rest[t] - mag
+                if gap * step > 0.0 { mag += gap * (1.0 - std.f32.exp(-step.abs() * hold)) }
+                e[t] = mag + rev * (rest[t] - mag)
+            }
+            let out = e[0].abs()
+            if out > flux { flux = out } else { flux += (out - flux) * rough_k * 0.1 }
+            if x[0].abs() > hot { hot = x[0].abs(); sat = 1.0 - unit((e[0] - lean * rev).abs() / hot) }
+            if moves {
+                p1 = std.f32.fract(p1 + s1); p2 = std.f32.fract(p2 + s2); p3 = std.f32.fract(p3 + s3); p4 = std.f32.fract(p4 + s4)
+                chance = ((chance.to_u64() * 1140671485 + 12820163) & 16777215).to_f32()
+                let luck = chance / 8388608.0 - 1.0
+                d1 += (luck - d1) * drift
+                d2 += (d1 - d2) * drift
+                f1 += (luck - f1) * rough_k
+                let tau: f32 = 6.2831855
+                // The first two never pass one together, so the distance never goes below zero.
+                let a = far * (1.0 + unit1(0.62 * std.f32.sin(p1 * tau) + 0.2 * std.f32.sin(p2 * tau) + d2 * 24.0))
+                let b = near * (1.0 + unit1(0.5 * std.f32.sin(p3 * tau) + 0.12 * std.f32.sin(p4 * tau) + f1 * 2.4))
+                let want = a + b
+                for t in 0..4u64 {
+                    let k = (pos + i) * 4 + t
+                    z[line + (k & (SWAY - 1))] = e[t]
+                    e[t] = tap_at(z, line, SWAY, k, back + (want - back) * (t + 1).to_f32() * 0.25)
+                }
+                back = want
+            } else { for t in 0..4u64 { z[line + (((pos + i) * 4 + t) & (SWAY - 1))] = e[t] }; back = 0.0 }
+            w[ch * n + i] = over_down(tab, mut z, m + 16, pos + i, e) * u
+        }
+        z[o + 16 + ch] = mag
+        z[o + 18 + ch] = at
+        z[o + 51 + ch] = flux
+        z[h + Z_SHOW + REEL_FLUX + ch] = flux
+        if ch == 1 {
+            z[o + 1] = g; z[o + 2] = u; z[o + 20] = chance; z[o + 22] = back
+            z[o + 44] = p1; z[o + 45] = p2; z[o + 46] = p3; z[o + 47] = p4; z[o + 48] = d1; z[o + 49] = d2; z[o + 50] = f1
+        }
+    }
+    let bent = (was - z[o + 22]) / (4 * n).to_f32() * 100.0
+    z[o + 53] += (bent - z[o + 53]) * pace(30.0, c.rate, n.to_f32())
+    z[h + Z_SHOW + REEL_PITCH] = z[o + 53]
+    z[o + 54] += (sat * unit(hot * 8.0) - z[o + 54]) * pace(if sat > z[o + 54] { 10.0 } else { 220.0 }, c.rate, n.to_f32())
+    z[h + Z_SHOW + REEL_SAT] = z[o + 54]
+    dc_out(o + 56, c, mut z, mut w)
+
+    // Hiss, and the grain that comes with the sound. A tape that is not moving makes none.
+    let hiss = v[T_HISS]
+    let loud = if hiss > 0.0 && c.play { from_db(-92.0 + 42.0 * hiss + HISS[tape] + [6.0f32, 3.0, 0.0, -3.0][speed] + [3.0f32, 0.0, -3.0][wide]) * 1.7 } else { 0.0 }
+    if loud > 0.0 || z[o + 60] > 0.0000001 {
+        for ch in 0..2u64 {
+            let a = z[o + 60]
+            for i in ch * n..(ch + 1) * n {
+                a += (loud - a) * c.coef
+                w[i] += rough(mut z, o + 21) * (a + w[i].abs() * hiss * 0.012 * unit(a * 1000000.0))
+            }
+            if ch == 1 { z[o + 60] = a }
+        }
+    } else { z[o + 60] = 0.0 }
+
+    // Playback: undo the lift, then everything the head and its amplifier do to the tone.
+    for ch in 0..2u64 { lift(q, r, true, ch * n, (ch + 1) * n, mut z, o + 62 + ch, mut w) }
+    let key = tape.to_f32() + speed.to_f32() * 8.0 + std.f32.round(age * 200.0) * 64.0
+    if z[o + 40] != key { z[o + 40] = key; z[o + 41] = reel_top(speed, tape, age) }
+    let top = z[o + 41]
+    z[h + Z_SHOW + REEL_TOP] = top
+    let hum = [24.0f32, 38.0, 62.0, 112.0][speed]
+    let bump = v[T_BUMP]
+    let much = [2.0f32, 2.6, 2.4, 1.8][speed] * [0.8f32, 1.0, 1.2][wide] * bump
+    // shape, hz, dB, width
+    let set: [[f32; 4]; 8] = [
+        [0.0, hum, much, 1.1], [0.0, hum * 2.1, much * -0.3, 1.2], [2.0, std.f32.max(10.0, hum * 0.36 * std.f32.min(1.0, bump)), 0.0, 1.0]
+        [4.0, std.f32.min(c.rate * 0.47, top), 0.0, 1.0], [3.0, 9000.0, if bias > 0.0 { bias * -5.0 } else { bias * -2.5 }, 0.8]
+        [1.0, 110.0, v[T_LOW], 0.9], [3.0, 6500.0, v[T_HIGH], 0.8]
+        // What the filters of the oversampling take from the last tones, given back.
+        [0.0, 20000.0, if c.rate < 50000.0 { 3.5 } else { 0.0 }, 5.0]
+    ]
+    for b in 0..8u64 {
+        let m = filters + b * EQ_BAND_LEN
+        // Above what this rate can carry there is nothing to take away.
+        if b == 3 && top > c.rate * 0.47 { z[m] = 0.0; continue }
+        band_design(set[b][0], 2, set[b][1], set[b][2], set[b][3], slow, c.rate, m, mut z)
+        for ch in 0..2u64 { band_run(m, ch, ch * n, (ch + 1) * n, mut z, mut w) }
+    }
+
+    // Each track hears a little of the other, above all the lows.
+    let cross = v[T_CROSS] * v[T_CROSS] * [1.0f32, 0.7, 0.5][wide]
+    if cross > 0.0 || z[o + 64] > 0.00001 {
+        let _ = std.slice.copy_within(mut w, 6 * n, 0, 2 * n)
+        let f = svf_low(260.0, c.rate, 0.6)
+        for ch in 0..2u64 { svf(f, mut w, (6 + ch) * n, (7 + ch) * n, mut z, o + 66 + ch * 2) }
+        let a = z[o + 64]
+        for i in 0..n {
+            a += (cross - a) * c.coef
+            let (l, r) = (w[i], w[n + i])
+            w[i] = l + a * (0.14 * w[7 * n + i] + 0.05 * r)
+            w[n + i] = r + a * (0.14 * w[6 * n + i] + 0.05 * l)
+        }
+        z[o + 64] = a
+    }
+
+    // Worn tape: now and then a spot that lost its coating goes by.
+    let low: f32 = 1.0
+    if age > 0.0 || z[o + 32] < 0.9999 || z[o + 34] < 0.9999 {
+        let odds = age * age * 5.0 / c.rate
+        let (fall, rise) = (pace(4.0, c.rate, 1.0), pace(35.0, c.rate, 1.0))
+        for ch in 0..2u64 {
+            let (g, to) = (z[o + 32 + ch * 2], z[o + 33 + ch * 2])
+            for i in ch * n..(ch + 1) * n {
+                let dice = rough(mut z, o + 21) * 0.5 + 0.5
+                if dice < odds { to = 0.25 + 0.75 * unit(dice / odds) * (0.4 + 0.6 * age) }
+                // `to` is how deep it still goes.
+                g += (1.0 - to * age - g) * (if 1.0 - to * age < g { fall } else { rise })
+                to += (0.0 - to) * rise
+                w[i] = w[i] * g
+                low = std.f32.min(low, g)
+            }
+            z[o + 32 + ch * 2] = g
+            z[o + 33 + ch * 2] = to
+        }
+    }
+    z[h + Z_SHOW + REEL_DROP] = low
+
+    // The brake: the sound slows down with the reels, and after starting again it catches up.
+    let stop = v[T_STOP] > 0.5
+    let (sp, late, join) = (z[o + 10], z[o + 11], z[o + 36])
+    let moving = stop || sp < 1.0 || late > 0.0
+    let secs = std.f32.max(0.05, v[T_TIME]) * c.rate
+    for i in 0..n {
+        z[long + ((pos + i) & (len - 1))] = w[i]
+        z[long + len + ((pos + i) & (len - 1))] = w[n + i]
+        if !moving { continue }
+        if stop { sp = std.f32.max(0.0, sp - 1.0 / secs); join = 0.0 } else { sp = std.f32.min(1.0, sp + 2.0 / secs) }
+        if sp > 0.0 { late = std.f32.min((len - 8).to_f32(), late + 1.0 - sp) }
+        if !stop && sp >= 1.0 { join = std.f32.min(1.0, join + 25.0 / c.rate) }
+        let g = unit(sp * 6.0)
+        for ch in 0..2u64 {
+            let y = tap_at(z, long + ch * len, len, pos + i, late) * g
+            w[ch * n + i] = y + (w[ch * n + i] - y) * join
+        }
+        if join >= 1.0 { late = 0.0; join = 0.0 }
+    }
+    z[o + 10] = sp
+    z[o + 11] = late
+    z[o + 36] = join
+    z[h + Z_SHOW + REEL_TURN] = sp
+    z[o] = ((pos + n) & 1048575).to_f32()
+    0.0
+}
+/// Between -1 and 1.
+@inline
+priv fn unit1(x: f32) -> f32 { std.f32.max(-1.0, std.f32.min(1.0, x)) }

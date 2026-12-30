@@ -1,0 +1,268 @@
+/// Curves of automation: a lane under each track, where the mouse puts, moves and draws dots.
+namespace bdaw_app
+
+const CURVE_H: f32 = 62.0
+/// Free points above and below the travel of the control.
+const CURVE_IN: f32 = 9.0
+
+/// A dot, or a line drawn by hand, before it is let go.
+pub struct Pull {
+    strip: str, key: str, dots: Vec<bdaw.Dot>
+    /// The dot in the hand, or all of them when drawing.
+    at: u64, free: bool, moved: bool = false
+}
+
+pub const RIDE_WORDS: [(str, str, str); 4] = [
+    ("read", "Leer", "Leer: el control sigue su curva. Si lo mueves, sube o baja la curva completa")
+    ("touch", "Tocar", "Tocar: mueve el control mientras suena y queda escrito hasta que lo sueltes")
+    ("latch", "Sostener", "Sostener: lo que muevas mientras suena queda escrito hasta detener")
+    ("off", "Apagada", "Apagada: las curvas se guardan, pero nada las sigue")
+]
+pub fn ride_word(mode: str) -> (str, str, str) { for w in RIDE_WORDS { if w.0 == mode { return (w.0.clone(), w.1.clone(), w.2.clone()) } }; (mode.clone(), mode.clone(), "") }
+
+/// The control whose curve shows under strip `i`: the chosen one, or the first that has a curve.
+pub fn Desk.curve_of(d: Desk, i: u64) -> str {
+    let s = d.s.mix.strips[i]
+    for c in d.shown { if c.0 == s.id && d.s.mix.control(i, c.1, d.s.rate).is_some() { return c.1.clone() } }
+    for l in s.lanes { return l.key.clone() }
+    "db"
+}
+
+/// Buses and the master only take room when they have curves or are chosen.
+pub fn Desk.curve_row(d: Desk, i: u64) -> bool { d.curves && (d.s.mix.strips[i].kind == "track" || d.s.mix.strips[i].lanes.len() > 0 || d.pick == d.s.mix.strips[i].id) }
+
+pub fn control_words(c: bdaw.Control, v: f64) -> str {
+    match c.unit {
+        "pan" => pan_words(v)
+        "on" => if v > 0.5 { "sí" } else { "no" }
+        "dB" => if v <= -119.9 { "apagado" } else { "${db_words(v)} dB" }
+        _ => param_words(bdaw.Param { key: "", label: "", lo: c.lo, hi: c.hi, start: 0.0, unit: c.unit.clone() }, v)
+    }
+}
+
+/// The controls of a strip a person may want a curve for: every one, but only the bands in use of an equaliser.
+pub fn Desk.curve_choices(d: Desk, i: u64) -> Vec<bdaw.Control> {
+    let s = d.s.mix.strips[i]
+    let out: Vec<bdaw.Control> = []
+    for c in move d.s.mix.controls(i, d.s.rate) {
+        let p = c.key.split(":")
+        if p[0] == "fx" && p[2].starts_with("b") && p[2].contains(".") {
+            let band = p[2].split(".")[0].clone()
+            let used = true
+            for f in s.fx { if "${f.id}" == p[1] && f.kind == "eq" { used = f.at("$band.on") > 0.5 } }
+            if !used { continue }
+        }
+        out.push(move c)
+    }
+    out
+}
+
+priv fn curve_y(t: f64) -> f32 { CURVE_IN + (1.0 - t.to_f32()) * (CURVE_H - 1.0 - 2.0 * CURVE_IN) }
+
+pub fn draw_curve(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32, f32), lane_w: f32, mut v: ui.View<Msg>) {
+    let t = d.s.mix.strips[i]
+    let key = d.curve_of(i)
+    let .Some(c) = d.s.mix.control(i, key, d.s.rate) else { return }
+    let tint = tint_of(d.s.mix, i)
+    let lane = t.lane(key)
+    let alive = t.rides(key) && t.ride != "off"
+    let mode = ride_word(t.ride)
+    let wide = f.head > 200.0
+    // What a hand is writing now, while the music plays.
+    let trace: Vec<bdaw.Dot> = []
+    for r in d.rides { if r.0 == t.id && r.1 == key { trace = r.2.clone() } }
+    v.row_ix(900000 + i, ui.Box { h: .Fixed { pt: CURVE_H } }) { mut v =>
+        v.col("head", ui.Box { w: .Fixed { pt: f.head }, h: .Fill, justify: .Center, gap: 5.0, pad: ui.Insets { left: if wide { 24.0 } else { 10.0 }, top: 0.0, right: 10.0, bottom: 0.0 }, style: panel(mut v, 0x1B1D22) }) { mut v =>
+            let _ = v.paint_rect(block(0.0, 0.0, 3.0, CURVE_H, rgb(tint).with_alpha(0.5), 0.0))
+            let _ = v.paint_rect(block(0.0, CURVE_H - 1.0, f.head, 1.0, rgb(BG), 0.0))
+            let room = f.head - (if wide { 34.0 } else { 20.0 })
+            knob(mut v, "what", if t.kind == "track" { c.label.clone() } else { "${t.name}: ${c.label}" }, "Elegir qué control de ${t.name} se mueve solo", false, GREEN, room, 21.0, .Menu { aim: .Curve { strip: i }, x: ui_left(f) + 20.0, y: f.top + 60.0 })
+            v.row("k", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: 21.0 }, align: .Center, gap: 5.0 }) { mut v =>
+                knob(mut v, "mode", mode.1, "${mode.2}. Haz clic para cambiar", t.ride == "touch" || t.ride == "latch", RED, if wide { 72.0 } else { 62.0 }, 20.0, .RideMode { strip: i })
+                v.space()
+                if wide { v.text("now", control_words(c, d.s.mix.now(i, key, d.st[ST_POS], d.s.rate)), words(mut v, 11.0, if alive { GREEN } else { DIM }, ui.FACE_TABULAR_MONO)) }
+                if lane.is_some() { bare(mut v, "wipe", .Trash, "Quitar esta curva de ${t.name}", DIM, 22.0, .WipeCurve { strip: i }) }
+            }
+        }
+        v.stack("lane", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(rgb(0x0C0D0E)) }) }) { mut v =>
+            let (beat, fine, mark) = lines
+            let k = std.f32.floor(s.left * s.per / beat / mark)
+            while true {
+                let x = k * mark * beat - s.left * s.per
+                if x > lane_w { break }
+                let _ = v.paint_rect(block(x, 0.0, 1.0, CURVE_H, rgb(0x1C1E20), 0.0))
+                k += 1.0
+            }
+            let _ = v.paint_rect(block(0.0, CURVE_H - 1.0, lane_w, 1.0, rgb(0x1D1F21), 0.0))
+            // Where it does nothing: 0 dB, the centre.
+            let rest = if c.lo < 0.0 && c.hi > 0.0 { Option.Some(c.place(0.0)) } else { Option<f64>.None }
+            if rest is .Some(r) { let _ = v.paint_rect(block(0.0, curve_y(r), lane_w, 1.0, rgb(0x26282B), 0.0)) }
+            let (dots, held): (Vec<bdaw.Dot>, u64) = if d.pull is .Some(p) { if p.strip == t.id && p.key == key { (p.dots.clone(), if p.free { 99999999 } else { p.at }) } else { (if lane is .Some(n) { t.lanes[n].dots.clone() } else { [] }, 99999999) } } else { (if lane is .Some(n) { t.lanes[n].dots.clone() } else { [] }, 99999999) }
+            let ink = if alive || d.pull.is_some() { rgb(tint) } else { rgb(0x7C8085) }
+            let base = curve_y(c.place(c.set))
+            if dots.len() == 0 {
+                let _ = v.paint_rect(block(0.0, base, lane_w, 1.5, rgb(0x6C7075), 0.0))
+                if d.pull.is_none() && trace.len() == 0 { let _ = v.paint_text("Haz clic para poner puntos, o arrastra con Alt para dibujar", ui.PaintText { at: ui.Rect { x: 12.0, y: if base > CURVE_H / 2.0 { base - 19.0 } else { base + 5.0 }, w: lane_w - 20.0, h: 14.0 }, color: rgb(0x7A7E83), font: face(11.0, ui.FACE_REGULAR) }) }
+            }
+            let pts = corners(d, c, dots, s, lane_w)
+            let red = corners(d, c, trace, s, lane_w)
+            v.canvas("c", ui.Size.new(lane_w, CURVE_H), { mut g, _t =>
+                for n in 1..pts.len() { g.line(ui.canvas.Pt.new(pts[n - 1].0, pts[n - 1].1), ui.canvas.Pt.new(pts[n].0, pts[n].1), ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND }) }
+                // The last one goes on to the end of the lane; what is being written does not.
+                for n in 1..red.len() { if n + 1 < red.len() { g.line(ui.canvas.Pt.new(red[n - 1].0, red[n - 1].1), ui.canvas.Pt.new(red[n].0, red[n].1), ui.canvas.StrokeStyle { width: 2.5, ink: rgb(RED), caps: ui.CAP_ROUND }) } }
+            })
+            v.stack("dots", ui.Box { h: .Fill }) { mut v =>
+                let last: f32 = -100.0
+                for n in 0..dots.len() {
+                    let x = d.at_x(dots[n].at, s)
+                    if x < -8.0 || x > lane_w + 8.0 { continue }
+                    let y = curve_y(c.place(dots[n].v))
+                    let mine = n == held
+                    // Crowded dots become part of the line.
+                    if !mine && x - last < 5.0 { continue }
+                    last = x
+                    let r: f32 = if mine { 5.5 } else { 4.0 }
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - r, y: y - r, w: 2.0 * r, h: 2.0 * r }, fill: if mine { rgb(INK) } else { rgb(0x0C0D0E) }, radius: r, border_w: 1.8, border_color: if mine { rgb(tint) } else { ink } })
+                    if mine {
+                        let text = control_words(c, dots[n].v)
+                        let tx = if x > lane_w - 90.0 { x - 84.0 } else { x + 10.0 }
+                        let ty = if y > CURVE_H / 2.0 { y - 20.0 } else { y + 5.0 }
+                        let _ = v.paint_rect(block(tx, ty, 74.0, 16.0, rgb(0x26282B), 5.0))
+                        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect { x: tx, y: ty + 1.0, w: 74.0, h: 14.0 }, color: rgb(INK), font: face_mid(10.5, ui.FACE_MEDIUM) })
+                    }
+                }
+                let _ = v.paint_rect(block(at, 0.0, 1.0, CURVE_H, rgb(if d.tr.rec > 0 { RED } else { INK }).with_alpha(0.7), 0.0))
+            }
+            v.describe_label("${c.label} de ${t.name} a lo largo de la canción. Clic pone un punto, arrástralo para moverlo, dos clics lo quitan, y con Alt dibujas a mano")
+        }
+        v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel), { move ev =>
+            let secs = (s.left + ev.x / s.per).to_f64()
+            let y = ui.clamp01(1.0 - (ev.y - CURVE_IN) / (CURVE_H - 1.0 - 2.0 * CURVE_IN))
+            match ev.kind {
+                .Down { button, clicks } => {
+                    if button is .Right { return ui.Reply<Msg>.Send(.Menu { aim: .Curve { strip: i }, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }) }
+                    ui.Reply<Msg>.Send(.Dot { strip: i, phase: 0, at: secs, t: y, per: s.per, free: ev.mods.opt, twice: clicks == 2 })
+                }
+                .Move => if d.pull.is_some() { ui.Reply<Msg>.Send(.Dot { strip: i, phase: 1, at: secs, t: y, per: s.per, free: false, twice: false }) } else { ui.Reply<Msg>.Pass }
+                .Up { button } => if d.pull.is_some() { ui.Reply<Msg>.Send(.Dot { strip: i, phase: 2, at: secs, t: y, per: s.per, free: false, twice: false }) } else { ui.Reply<Msg>.Pass }
+                .Cancel => if d.pull.is_some() { ui.Reply<Msg>.Send(.Dot { strip: i, phase: 3, at: secs, t: y, per: s.per, free: false, twice: false }) } else { ui.Reply<Msg>.Pass }
+                _ => ui.Reply<Msg>.Pass
+            }
+        })
+    }
+}
+
+priv fn ui_left(f: Frame) -> f32 { f.inspect }
+priv fn Desk.at_x(d: Desk, at: u64, s: Span) -> f32 { (at.to_f64() / d.s.rate.to_f64() - s.left.to_f64()).to_f32() * s.per }
+
+/// The corners of the line that shows, at most what one drawing holds.
+priv fn corners(d: Desk, c: bdaw.Control, dots: Vec<bdaw.Dot>, s: Span, lane_w: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    if dots.len() == 0 { return out }
+    let (a, b) = (0u64, dots.len())
+    while a + 1 < b && d.at_x(dots[a + 1].at, s) < 0.0 { a += 1 }
+    while b > a + 1 && d.at_x(dots[b - 2].at, s) > lane_w { b -= 1 }
+    let step = (b - a) / 55 + 1
+    let k = a
+    let y0 = curve_y(c.place(dots[a].v))
+    out.push((-10.0, if d.at_x(dots[a].at, s) > -10.0 { y0 } else { curve_y(c.place(bdaw.Lane { key: "", dots: dots.clone() }.at(c, (std.f32.max(0.0, s.left) * d.s.rate.to_f32()).to_u64()))) }))
+    while k < b {
+        let (x, y) = (d.at_x(dots[k].at, s), curve_y(c.place(dots[k].v)))
+        if x > -10.0 {
+            if c.step() { out.push((x, out[out.len() - 1].1)) }
+            out.push((x, y))
+        }
+        k = if k + step >= b && k + 1 < b { b - 1 } else { k + step }
+    }
+    out.push((std.f32.max(lane_w + 10.0, out[out.len() - 1].0), out[out.len() - 1].1))
+    out
+}
+
+pub fn Desk.act_curves(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, msg: Msg) needs { Audio } {
+    match msg {
+        .Curves => { d.curves = !d.curves; d.pull = .None }
+        .Curve { strip, key } => {
+            let id = d.s.mix.strips[strip].id.clone()
+            d.shown.retain { x => x.0 != id }
+            d.shown.push((id, key.clone()))
+        }
+        .RideMode { strip } => {
+            let k = bdaw.RIDE_MODES.find_index({ m => m == d.s.mix.strips[strip].ride }) ?? 0
+            d.op(live, "auto_mode", bdaw.Args { targets: [d.s.mix.strips[strip].id.clone()], kind: bdaw.RIDE_MODES[(k + 1) % 4].clone() }, "")
+        }
+        .WipeCurve { strip } => d.op(live, "auto_clear", bdaw.Args { targets: [d.s.mix.strips[strip].id.clone()], param: d.curve_of(strip) }, "")
+        .Dot { strip, phase, at, t, per, free, twice } => {
+            if phase == 3 { d.pull = .None; return }
+            let s = d.s.mix.strips[strip].clone()
+            let key = d.curve_of(strip)
+            let .Some(c) = d.s.mix.control(strip, key, d.s.rate) else { return }
+            let r = d.s.rate.to_f64()
+            let raw = (std.f64.max(0.0, at) * r).to_u64()
+            let value = tidy(c, c.value(t.to_f64()))
+            if phase == 0 {
+                let dots = if s.lane(key) is .Some(n) { s.lanes[n].dots.clone() } else { [] }
+                if free { d.pull = .Some(Pull { strip: s.id.clone(), key, dots: [bdaw.Dot { at: raw, v: value }], at: 0, free: true }); return }
+                let hit: Option<u64> = .None
+                for k in 0..dots.len() {
+                    let far = std.f64.abs(dots[k].at.to_f64() - raw.to_f64()) / r * per.to_f64()
+                    if far <= 8.0 && std.f64.abs(c.place(dots[k].v) - t.to_f64()) * (CURVE_H - 2.0 * CURVE_IN).to_f64() <= 10.0 { hit = .Some(k) }
+                }
+                if hit is .Some(k) {
+                    if twice {
+                        let left: Vec<bdaw.Dot> = []
+                        for n in 0..dots.len() { if n != k { left.push(dots[n]) } }
+                        d.pull = .None
+                        d.put_curve(live, s.id, key, move left)
+                        return
+                    }
+                    d.pull = .Some(Pull { strip: s.id.clone(), key, dots, at: k, free: false })
+                    return
+                }
+                let place = (snapped(d, per, at) * r).to_u64()
+                let k: u64 = 0
+                while k < dots.len() && dots[k].at < place { k += 1 }
+                if k < dots.len() && dots[k].at == place { dots[k].v = value } else { let _ = (try dots.insert(k, bdaw.Dot { at: place, v: value })).ok() }
+                d.pull = .Some(Pull { strip: s.id.clone(), key, dots, at: k, free: false, moved: true })
+                return
+            }
+            let .Some(p) = d.pull else { return }
+            let (dots, k) = (p.dots.clone(), p.at)
+            if phase == 1 {
+                if p.free {
+                    // Going back rubs out what was drawn.
+                    while dots.len() > 1 && dots[dots.len() - 1].at >= raw { dots.truncate(dots.len() - 1) }
+                    if dots[dots.len() - 1].at < raw { dots.push(bdaw.Dot { at: raw, v: value }) }
+                } else {
+                    let place = (snapped(d, per, at) * r).to_u64()
+                    let lo = if k > 0 { dots[k - 1].at + 1 } else { 0 }
+                    let hi = if k + 1 < dots.len() { dots[k + 1].at - 1 } else { std.u64.MAX }
+                    dots[k] = bdaw.Dot { at: std.num.min(hi, std.num.max(lo, place)), v: value }
+                }
+                d.pull = .Some(Pull { strip: p.strip.clone(), key: p.key.clone(), dots, at: k, free: p.free, moved: true })
+                return
+            }
+            let (id, what, was_free, moved) = (p.strip.clone(), p.key.clone(), p.free, p.moved)
+            d.pull = .None
+            if !moved { return }
+            if was_free {
+                let all = bdaw.thinned(dots, c)
+                let (from, to) = (all[0].at, all[all.len() - 1].at)
+                if to > from { d.op(live, "auto_set", bdaw.Args { targets: [id], param: what, pos: from, frames: to - from, points: all }, "") }
+            } else { d.put_curve(live, id, what, move dots) }
+        }
+        _ => {}
+    }
+}
+
+priv fn Desk.put_curve(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, id: str, key: str, move dots: Vec<bdaw.Dot>) needs { Audio } {
+    d.op(live, "auto_set", bdaw.Args { targets: [id.clone()], param: key.clone(), points: move dots }, "")
+}
+
+/// Values people can read, and the middle of the travel easy to hit.
+priv fn tidy(c: bdaw.Control, v: f64) -> f64 {
+    match c.unit {
+        "dB" => { let x = std.f64.round(v * 10.0) / 10.0; if c.lo < 0.0 && std.f64.abs(x) < 0.4 { 0.0 } else { x } }
+        "pan" => if std.f64.abs(v) < 0.04 { 0.0 } else { std.f64.round(v * 100.0) / 100.0 }
+        _ => std.f64.min(c.hi, std.f64.max(c.lo, v))
+    }
+}

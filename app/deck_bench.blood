@@ -1,0 +1,69 @@
+/// How long the machine of Carrete takes: describing it on the processor and drawing it on the real graphics card,
+/// and what the effect costs the engine beside the simpler tape.
+///   blood build bdaw_app.deck_bench.main -o build/deck_bench && build/deck_bench
+namespace bdaw_app.deck_bench
+
+priv fn show(name: str, mut t: Vec<u64>) needs { std.sys.Stdio } {
+    t.sort()
+    bdaw_app.say("$name: mediana ${t[t.len() / 2] / 1000} µs, p99 ${t[t.len() * 99 / 100] / 1000} µs, peor ${t[t.len() - 1] / 1000} µs")
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { bdaw_app.Audio, bdaw_app.Solid } {
+        let _ = bdaw_app.Audio.init(0)
+        let t0 = bdaw_app.Audio.now()
+        if bdaw_app.Solid.open() != 0 { bdaw_app.say("Esta computadora no puede dibujar en 3D"); return 1 }
+        let t1 = bdaw_app.Audio.now()
+        let shapes = bdaw_app.deck_shapes()
+        let points: u64 = 0
+        for s in shapes { points += s.1.ix.len() / 3; let _ = bdaw_app.Solid.mesh(s.0.to_u32(), s.1.v, s.1.ix) }
+        let t2 = bdaw_app.Audio.now()
+        for p in bdaw_app.deck_prints() { let _ = bdaw_app.Solid.ink(p.0.to_u32(), p.1, p.2, std.bytes.of_str(p.3)) }
+        let t3 = bdaw_app.Audio.now()
+        bdaw_app.say("Abrir la primera vez: ${(t1 - t0) / 1000} µs, formas ${(t2 - t1) / 1000} µs, letreros ${(t3 - t2) / 1000} µs, $points triángulos en ${shapes.len()} formas")
+        let d = bdaw_app.Desk.new("http://127.0.0.1:1/")
+        d.s.mix.strips[0].fx.push(bdaw.Fx { id: 7, ..bdaw.Fx.fresh("reel") })
+        let f = d.s.mix.strips[0].fx[0].clone()
+        d.tr.play = true
+        d.lens.shown = Vec.filled(bdaw.SHOWN, 0.4)
+        for size in [(1156u32, 616u32), (2312, 1232)] {
+            let cpu: Vec<u64> = []
+            let gpu: Vec<u64> = []
+            for k in 0..240u64 {
+                d.st[bdaw_app.ST_POS] = k * 800
+                let a = bdaw_app.Audio.now()
+                d.roll_deck(f, k * 16_666_666 + 1)
+                let (items, near) = bdaw_app.scene_of(d, f)
+                let c = bdaw_app.deck_camera(d.deck, size.0.to_f32(), size.1.to_f32())
+                let frame = bdaw_app.frame_numbers(c, size.0.to_f32(), size.1.to_f32(), 0.0, 1.0, near)
+                let b = bdaw_app.Audio.now()
+                let _ = bdaw_app.Solid.draw(size.0, size.1, frame, items, 1)
+                if k >= 20 { cpu.push(b - a); gpu.push(bdaw_app.Solid.took()) }
+            }
+            show("${size.0}x${size.1} describir (procesador)", mut cpu)
+            show("${size.0}x${size.1} dibujar (tarjeta gráfica)", mut gpu)
+        }
+    }
+    // The effect alone on one track with noise, 20 seconds in blocks of 128, against the empty track.
+    let n: u64 = 128
+    let media: Vec<f32> = []
+    let seed: u32 = 1
+    for _k in 0..48000 * 20u64 { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); media.push(((seed >> 8).to_f32() / 8388608.0 - 1.0) * 0.2) }
+    provide { bdaw_app.Audio } { for kind in ["", "tape", "reel"] {
+        let s = bdaw.Session.starter("bench", "bench")
+        s.mix.strips = [bdaw.Strip { id: "master", name: "m", kind: "master", slot: 0, hw: 1 }, bdaw.Strip { id: "t", name: "t", kind: "track", slot: 1, out: "master" }]
+        if kind != "" { s.mix.strips[1].fx = [bdaw.Fx { id: 1, ..bdaw.Fx.fresh(kind) }] }
+        s.mix.clips = [bdaw.Clip { id: "c", strip: "t", take: 1, file: "f", start: 0, frames: media.len() }]
+        let .Ok(p) = (try bdaw.build_plan(s, bdaw.Transport { play: true }, ["master"], [bdaw.MediaRef { file: "f", offset: 0, frames: media.len() }], 1)) else { bdaw_app.say("sin plan"); return 1 }
+        let (transport, state, scratch, work, meters, hw, taps): (Vec<u64>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) = (Vec.filled(bdaw.T_LEN, 0), Vec.filled(bdaw.state_len(), 0.0), Vec.filled(bdaw.scratch_len(n), 0.0), Vec.filled(bdaw.work_len(n), 0.0), Vec.filled(bdaw.meter_len(), 0.0), Vec.filled(2 * n, 0.0), Vec.filled(bdaw.TAPS * 2 * n, 0.0))
+        let input: Vec<f32> = Vec.filled(2 * n, 0.0)
+        let t: Vec<u64> = []
+        for _k in 0..media.len() / n - 1 {
+            let a = bdaw_app.Audio.now()
+            let _ = bdaw.render_block(p.ints, p.floats, media, input, n, mut transport, mut state, mut scratch, mut work, mut meters, mut hw, mut taps)
+            t.push(bdaw_app.Audio.now() - a)
+        }
+        show(if kind == "" { "Motor, pista sin efectos" } else { "Motor, pista con ${bdaw.fx_name(kind)}" }, mut t)
+    } }
+    0
+}

@@ -1,0 +1,146 @@
+namespace bdaw
+
+/// One track with a steady 0.5 and nothing else in the way.
+priv fn steady() -> Studio {
+    let st = lone(0)
+    st.session.mix.strips[0].pan = -1.0
+    st.add_take([take_of("c", "a.wav", 0, 96000)])
+    st
+}
+priv fn refs() -> Vec<MediaRef> { [MediaRef { file: "a.wav", offset: 0, frames: 96000 }] }
+priv fn media() -> Vec<f32> { Vec.filled(96000, 0.5) }
+priv fn dots(xs: [(u64, f64)]) -> Vec<Dot> { [Dot { at: x.0, v: x.1 } for x in xs] }
+priv fn curve(mut st: Studio, id: str, key: str, xs: [(u64, f64)]) -> Reply { ask(mut st, id, op("auto_set", Args { targets: ["voz"], param: key.clone(), points: dots(xs) })) }
+priv fn at_db(st: Studio, at: u64) -> f64 { st.session.mix.now(0, "db", at, 48000) }
+priv fn play(st: Studio, n: u64, frames: u64) -> Vec<f32> {
+    let r = Rig.new(n)
+    let .Ok(p) = (try build_plan(st.sounding(), Transport { play: true }, ["master"], refs(), 1)) else { return [] }
+    roll(mut r, p, media(), frames / n)
+}
+
+test "a fader follows its curve at the right time, the same in blocks of any size" {
+    let st = steady()
+    assert curve(mut st, "a", "db", [(0, 0.0), (24000, 0.0), (48000, -20.0)]).ok
+    let a = play(st, 64, 96000)
+    let b = play(st, 960, 96000)
+    for i in 0..95000u64 { assert (a[i] - b[i]).abs() < 0.00002 }
+    assert (a[20000] - 0.5).abs() < 0.001
+    // Half way of a straight line for the hand.
+    assert (a[36000].to_f64() - 0.5 * db_to_gain(fader_db((fader_place(0.0) + fader_place(-20.0)) / 2.0))).abs() < 0.001
+    assert (a[60000] - 0.05).abs() < 0.0002
+    // What the hand left is still there without the curve.
+    assert ask(mut st, "b", op("auto_clear", Args { targets: ["voz"] })).ok
+    assert (play(st, 64, 96000)[60000] - 0.5).abs() < 0.001
+}
+
+test "mute, panorama, sends and effects follow curves" {
+    let st = steady()
+    assert curve(mut st, "a", "mute", [(0, 0.0), (48000, 1.0), (60000, 0.0)]).ok
+    let a = play(st, 128, 96000)
+    assert a[47000] > 0.49 && a[54000].abs() < 0.0001 && a[62000] > 0.49
+    assert ask(mut st, "b", op("auto_clear", Args { targets: ["voz"], param: "mute" })).ok
+    assert curve(mut st, "c", "pan", [(0, -1.0), (48000, 1.0)]).ok
+    let p = play(st, 128, 96000)
+    assert p[1000] > 0.49 && (p[24000] - 0.5 * 0.70710677).abs() < 0.002 && p[60000].abs() < 0.001
+    assert ask(mut st, "d", op("auto_clear", Args { targets: ["voz"] })).ok
+    assert ask(mut st, "e", op("fx_set", Args { targets: ["voz"], fx: "util", param: "gain", value: .Some(0.0) })).ok
+    let id = st.session.mix.strips[0].fx[0].id
+    assert curve(mut st, "f", "fx:$id:gain", [(0, 0.0), (40000, 0.0), (41000, -20.0)]).ok
+    let x = play(st, 128, 96000)
+    assert (x[39000] - 0.5).abs() < 0.001 && (x[50000] - 0.05).abs() < 0.001
+    assert curve(mut st, "g", "fx:$id:on", [(0, 1.0), (60000, 0.0)]).ok
+    let y = play(st, 128, 96000)
+    assert (y[50000] - 0.05).abs() < 0.001 && (y[70000] - 0.5).abs() < 0.001
+    // Its curves leave with it, and one undo brings both back.
+    assert ask(mut st, "h", op("fx_remove", Args { targets: ["voz"], fx: "util" })).ok
+    assert st.session.mix.strips[0].lanes.len() == 0
+    assert ask(mut st, "i", op("undo", Args {})).ok
+    assert st.session.mix.strips[0].lanes.len() == 2
+}
+
+test "a send by curve, before and after the fader" {
+    let st = steady()
+    st.session.mix.strips.push(Strip { id: "eco", name: "Eco", kind: "bus", slot: 9 })
+    for tap in ["pre", "post"] {
+        assert ask(mut st, "s$tap", op("send_set", Args { targets: ["voz"], bus: "eco", db: .Some(0.0), tap: tap.clone() })).ok
+        assert curve(mut st, "a$tap", "db", [(0, -20.0)]).ok
+        assert curve(mut st, "b$tap", "send:eco", [(0, 0.0), (24000, -20.0)]).ok
+        let r = Rig.new(64)
+        let .Ok(p) = (try build_plan(st.sounding(), Transport { play: true }, ["eco"], refs(), 1)) else { assert false; return }
+        let x = roll(mut r, p, media(), 1000)
+        let k: f32 = if tap == "pre" { 1.0 } else { 0.1 }
+        assert (x[2000] / k - 0.5 * db_to_gain(fader_db(fader_place(-20.0) + (1.0 - (1.0 - fader_place(0.0)) - fader_place(-20.0)) * (22000.0 / 24000.0))).to_f32()).abs() < 0.01
+        assert (x[40000] / k - 0.05).abs() < 0.0005
+    }
+}
+
+test "curves wait for effects that hold the sound back" {
+    let st = steady()
+    assert ask(mut st, "a", op("fx_set", Args { targets: ["voz"], fx: "limit", param: "gain", value: .Some(0.0) })).ok
+    let late = fx_latency(st.session.mix.strips[0].fx[0], 48000)
+    assert late > 200
+    assert curve(mut st, "b", "mute", [(0, 0.0), (30000, 1.0)]).ok
+    let x = play(st, 64, 96000)
+    // The glide leaves a third after 5 ms, counted from when that moment sounds.
+    assert x[30000 + late - 10] > 0.49 && x[30000 + late + 240] < 0.25 && x[30000 + late + 240] > 0.1
+}
+
+test "a hand writes what it does while the music plays, and one undo takes it back" {
+    let st = steady()
+    let was = st.session.mix.clone()
+    assert ask(mut st, "m", op("auto_mode", Args { targets: ["voz"], kind: "touch" })).ok
+    assert ask(mut st, "p", op("play_set", Args { on: .Some(true) })).ok
+    for k in 0..11u64 {
+        st.heard = 24000 + k * 1000
+        let r = st.handle(Actor.owner("ana"), Request { request_id: "g$k", gesture: "g", operations: [op("fader_set", Args { targets: ["voz"], db: .Some(-(k.to_f64())) })] }, 0)
+        assert r.ok
+    }
+    assert st.held().len() == 1
+    // While held, the hand is heard.
+    assert !st.sounding().mix.strips[0].rides("db") && st.session.mix.strips[0].db == -10.0
+    st.heard = 40000
+    assert ask(mut st, "l", op("auto_let", Args {})).ok
+    assert st.held().len() == 1
+    assert st.handle(Actor.owner("ana"), Request { request_id: "l2", operations: [op("auto_let", Args {})] }, 0).ok
+    assert st.held().len() == 0
+    let l = st.session.mix.strips[0].lanes[0].clone()
+    // A straight move needs few dots.
+    assert l.dots.len() < 8
+    assert at_db(st, 20000) == 0.0 && near(at_db(st, 29000), -5.0, 0.1) && near(at_db(st, 38000), -10.0, 0.01) && at_db(st, 60000) == 0.0
+    assert st.session.mix.strips[0].db == 0.0
+    assert ask(mut st, "u", op("undo", Args {})).ok
+    assert st.session.mix.strips[0].lanes.len() == 0 && st.session.mix.strips[0].ride == "touch"
+    assert ask(mut st, "u2", op("undo", Args {})).ok
+    assert st.session.mix == was
+}
+
+test "latch stays until the music stops, and reading moves the whole curve" {
+    let st = steady()
+    assert ask(mut st, "m", op("auto_mode", Args { targets: ["voz"], kind: "latch" })).ok
+    assert ask(mut st, "p", op("play_set", Args { on: .Some(true) })).ok
+    st.heard = 10000
+    assert st.handle(Actor.owner("ana"), Request { request_id: "g", gesture: "g", operations: [op("fader_set", Args { targets: ["voz"], db: .Some(-6.0) })] }, 0).ok
+    assert st.handle(Actor.owner("ana"), Request { request_id: "l", operations: [op("auto_let", Args {})] }, 0).ok
+    st.heard = 50000
+    assert ask(mut st, "q", op("play_set", Args { on: .Some(false) })).ok
+    assert near(st.session.mix.now(0, "db", 49000, 48000), -6.0, 0.01) && st.session.mix.now(0, "db", 5000, 48000) == 0.0
+    st.heard = 30000
+    assert ask(mut st, "r", op("fader_set", Args { targets: ["voz"], db: .Some(-12.0) })).ok
+    assert near(st.session.mix.now(0, "db", 30000, 48000), -12.0, 0.01) && near(st.session.mix.now(0, "db", 5000, 48000), -6.0, 0.01)
+    // A refused order leaves nothing in the hand.
+    assert ask(mut st, "p2", op("play_set", Args { on: .Some(true) })).ok
+    assert !st.handle(Actor.owner("ana"), Request { request_id: "x", gesture: "x", operations: [op("fader_set", Args { targets: ["voz"], db: .Some(-6.0) }), op("fader_set", Args { targets: ["nadie"], db: .Some(0.0) })] }, 0).ok
+    assert st.held().len() == 0
+}
+
+test "curves are refused out of order, out of range or where nothing moves" {
+    let st = steady()
+    assert curve(mut st, "a", "db", [(10, 0.0), (10, 1.0)]).code == "bad_points"
+    assert curve(mut st, "b", "db", [(10, 40.0)]).code == "out_of_range"
+    assert curve(mut st, "c", "fx:9:gain", [(10, 0.0)]).code == "unknown_param"
+    // A stretch leaves the rest.
+    assert curve(mut st, "d", "db", [(0, 0.0), (1000, -3.0), (2000, -6.0)]).ok
+    assert ask(mut st, "e", op("auto_set", Args { targets: ["voz"], param: "db", pos: 500, frames: 1000, points: dots([(700, -9.0)]) })).ok
+    let l = st.session.mix.strips[0].lanes[0].clone()
+    assert l.dots == dots([(0, 0.0), (700, -9.0), (2000, -6.0)])
+}

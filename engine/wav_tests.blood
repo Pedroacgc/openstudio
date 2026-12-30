@@ -1,0 +1,11 @@
+namespace bdaw
+
+test "a file cut in the middle of a frame gives every whole frame" {
+    let b = wav_header(48000, 2, 0)
+    push_samples(mut b, [0.25, -0.5, 1.0, 0.125, 0.75])
+    let i = wav_info(b, b.len()) ?? WavInfo { rate: 0, channels: 0, frames: 0 }
+    assert i == WavInfo { rate: 48000, channels: 2, frames: 2 }
+    let xs = wav_samples(b)
+    assert xs[1] == -0.5 && xs[3] == 0.125
+    assert wav_info(b"nada", 4).is_none()
+}

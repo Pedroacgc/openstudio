@@ -1,0 +1,301 @@
+/// Colours and small controls shared by the window. Icons are drawn here, so every system shows the same.
+namespace bdaw_app
+
+const BG: u32 = 0x0E0F10
+const DECK: u32 = 0x17181A
+const RAISED: u32 = 0x2C2E32
+const WELL: u32 = 0x0A0B0C
+const LINE: u32 = 0x25272A
+const EDGE: u32 = 0x34373B
+const PICKED: u32 = 0x202225
+const INK: u32 = 0xEDEEEF
+const DIM: u32 = 0x8D9196
+const RED: u32 = 0xEF4B4F
+const GREEN: u32 = 0x45C486
+const AMBER: u32 = 0xE9AE45
+const YELLOW: u32 = 0xE6CF55
+const CAP: u32 = 0xDADCDF
+const BUS: u32 = 0x8D95A3
+const CUE: u32 = 0x6F93C4
+/// One colour per track. It follows the track through its lane, its channel and the inspector.
+const TINTS: [u32; 12] = [0xE27D66, 0x5F9FE0, 0x93B75A, 0xA184DB, 0xD9AC55, 0x4DB8A4, 0xD87AA3, 0x7889DE, 0xC98F62, 0x67B87C, 0x58B2D0, 0xB7A585]
+
+/// A choice that is on, without a colour of its own. Colour is kept for what it means: recording, muted, a track.
+const CHOSEN: u32 = 0x43464B
+/// Drawings and words of controls at rest.
+const REST: u32 = 0xB3B6BA
+
+const FADER_LOW: f32 = -60.0
+
+@derive(Copy, Eq)
+pub enum Icon {
+    Play, Stop, Rec, Start, Plus, Minus, Mixer, Inspect, Phone, Undo, Redo, Metronome, Grid, Cut, Trash, Pencil, Copy, Lock, Power, Close, More
+    Left, Right, Up, Down, Check, Mic, Guitar, Drum, Keys, Wave, Bus, Ears, Speaker, Equal, Squeeze, Room, Folder, Fit, Help, Chip
+    Bands, Ceiling, Ess, Gate, Drive, Echo, Sweep, Spark, Wide, Hit, Low, Smooth, Balance, Twin, Parts, Tape, Tube, Swirl, Hush, Freeze, Target, Export, Import, Star
+    Loop, Punch, Layers, Curve, Rewind, Forward
+}
+
+priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+priv fn face(size: f32, f: u8) -> ui.Font { ui.Font { size_pt: size, face: f, tabular_digits: true } }
+priv fn face_mid(size: f32, f: u8) -> ui.Font { ui.Font { size_pt: size, face: f, tabular_digits: true, align: .Center } }
+priv fn words<M>(mut v: ui.View<M>, size: f32, c: u32, f: u8) -> ui.StyleId { v.style(ui.Style { font: face(size, f), color: .Some(rgb(c)) }) }
+priv fn block(x: f32, y: f32, w: f32, h: f32, c: ui.Color, r: f32) -> ui.PaintRect {
+    ui.PaintRect { at: ui.Rect { x, y, w, h }, fill: c, radius: r }
+}
+priv fn panel<M>(mut v: ui.View<M>, c: u32) -> ui.StyleId { v.style(ui.Style { bg: .Some(rgb(c)) }) }
+priv fn lighter(c: u32) -> ui.Color { ui.Color.over_srgb(rgb(c), rgb(INK), 0.12) }
+/// Dark words on bright colours, light words on dark ones.
+priv fn ink_on(c: u32) -> u32 { if c == RAISED || c == DECK || c == BG || c == WELL { INK } else { 0x14110B } }
+
+/// Fader travel: more room near 0 dB, where people work.
+priv fn travel(db: f32) -> f32 {
+    if db <= FADER_LOW { 0.0 } else if db < -20.0 { (db - FADER_LOW) / 40.0 * 0.35 } else { std.f32.min(1.0, 0.35 + (db + 20.0) / 32.0 * 0.65) }
+}
+priv fn untravel(t: f32) -> f32 {
+    if t <= 0.0 { -120.0 } else if t < 0.35 { FADER_LOW + t / 0.35 * 40.0 } else { std.f32.min(12.0, -20.0 + (t - 0.35) / 0.65 * 32.0) }
+}
+
+priv fn db_words(db: f64) -> str {
+    if db <= -119.9 { return "apagado" }
+    let t = std.f64.round(std.f64.abs(db) * 10.0).to_u64()
+    let sign = if db < -0.04 { "-" } else if db > 0.04 { "+" } else { "" }
+    "$sign${t / 10}.${t % 10}"
+}
+priv fn pan_words(p: f64) -> str {
+    let n = std.f64.round(std.f64.abs(p) * 100.0).to_u64()
+    if n == 0 { "centro" } else if p < 0.0 { "I $n" } else { "D $n" }
+}
+priv fn num_words(x: f64) -> str { if x == std.f64.round(x) { "${x.to_u64()}" } else { "$x" } }
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+priv fn clock_words(pos: u64, rate: u64) -> str {
+    let ms = pos * 1000 / std.num.max(rate, 1)
+    let m = ms % 1000
+    "${ms / 60000}:${two(ms / 1000 % 60)}.${if m < 100 { "0" } else { "" }}${two(m)}"
+}
+
+/// Places of a line in a 20 by 20 square, as x, y pairs.
+priv fn line(mut c: ui.canvas.Ctx, k: f32, dx: f32, dy: f32, wide: f32, ink: ui.Color, at: [f32]) {
+    let st = ui.canvas.StrokeStyle { width: wide * k, ink, caps: ui.CAP_ROUND }
+    let i: u64 = 0
+    while i + 3 < at.len() {
+        c.line(ui.canvas.Pt.new(dx + at[i] * k, dy + at[i + 1] * k), ui.canvas.Pt.new(dx + at[i + 2] * k, dy + at[i + 3] * k), st)
+        i += 2
+    }
+}
+priv fn round(mut c: ui.canvas.Ctx, k: f32, dx: f32, dy: f32, wide: f32, ink: ui.Color, x: f32, y: f32, r: f32, from: f32, to: f32) {
+    c.arc(ui.canvas.Pt.new(dx + x * k, dy + y * k), r * k, from * std.f32.TAU, to * std.f32.TAU, ui.canvas.StrokeStyle { width: wide * k, ink, caps: ui.CAP_ROUND })
+}
+priv fn wedge(mut c: ui.canvas.Ctx, k: f32, dx: f32, dy: f32, ink: ui.Color, at: [f32; 6]) {
+    c.tri_solid(ui.canvas.Pt.new(dx + at[0] * k, dy + at[1] * k), ui.canvas.Pt.new(dx + at[2] * k, dy + at[3] * k), ui.canvas.Pt.new(dx + at[4] * k, dy + at[5] * k), ink, 0)
+    // The edge smooths the triangle and rounds its corners.
+    line(mut c, k, dx, dy, 1.4, ink, [at[0], at[1], at[2], at[3], at[4], at[5], at[0], at[1]])
+}
+
+/// Every drawing of the window, made of lines here: no fonts, no pictures, sharp at any size.
+priv fn sketch(mut c: ui.canvas.Ctx, i: Icon, k: f32, dx: f32, dy: f32, ink: ui.Color) {
+    let w: f32 = 1.6
+    let dot: f32 = 2.6
+    match i {
+        .Play => wedge(mut c, k, dx, dy, ink, [6.5, 4.0, 6.5, 16.0, 16.0, 10.0])
+        .Stop => { wedge(mut c, k, dx, dy, ink, [6.2, 6.2, 13.8, 6.2, 13.8, 13.8]); wedge(mut c, k, dx, dy, ink, [6.2, 6.2, 13.8, 13.8, 6.2, 13.8]) }
+        .Rec => round(mut c, k, dx, dy, 5.6, ink, 10.0, 10.0, 2.8, 0.0, 1.0)
+        .Start => { line(mut c, k, dx, dy, 2.0, ink, [4.5, 4.5, 4.5, 15.5]); wedge(mut c, k, dx, dy, ink, [15.0, 4.8, 15.0, 15.2, 7.6, 10.0]) }
+        .Rewind => { wedge(mut c, k, dx, dy, ink, [10.0, 5.0, 10.0, 15.0, 3.4, 10.0]); wedge(mut c, k, dx, dy, ink, [16.6, 5.0, 16.6, 15.0, 10.0, 10.0]) }
+        .Forward => { wedge(mut c, k, dx, dy, ink, [10.0, 5.0, 10.0, 15.0, 16.6, 10.0]); wedge(mut c, k, dx, dy, ink, [3.4, 5.0, 3.4, 15.0, 10.0, 10.0]) }
+        .Plus => { line(mut c, k, dx, dy, w, ink, [10.0, 4.5, 10.0, 15.5]); line(mut c, k, dx, dy, w, ink, [4.5, 10.0, 15.5, 10.0]) }
+        .Minus => line(mut c, k, dx, dy, w, ink, [4.5, 10.0, 15.5, 10.0])
+        .Close => { line(mut c, k, dx, dy, w, ink, [5.5, 5.5, 14.5, 14.5]); line(mut c, k, dx, dy, w, ink, [14.5, 5.5, 5.5, 14.5]) }
+        .Check => line(mut c, k, dx, dy, 1.8, ink, [4.5, 10.5, 8.5, 14.5, 15.5, 5.8])
+        .Left => line(mut c, k, dx, dy, w, ink, [12.0, 5.0, 7.0, 10.0, 12.0, 15.0])
+        .Right => line(mut c, k, dx, dy, w, ink, [8.0, 5.0, 13.0, 10.0, 8.0, 15.0])
+        .Up => line(mut c, k, dx, dy, w, ink, [5.0, 12.0, 10.0, 7.0, 15.0, 12.0])
+        .Down => line(mut c, k, dx, dy, w, ink, [5.0, 8.0, 10.0, 13.0, 15.0, 8.0])
+        .More => for q in 0..3u64 { let x = 5.0 + q.to_f32() * 5.0; line(mut c, k, dx, dy, 2.2, ink, [x, 10.0, x + 0.01, 10.0]) }
+        .Mixer => for q in 0..3u64 {
+            let x = 4.5 + q.to_f32() * 5.5
+            let y: f32 = if q == 0 { 12.5 } else if q == 1 { 6.5 } else { 10.0 }
+            line(mut c, k, dx, dy, 1.3, ink, [x, 3.5, x, 16.5])
+            line(mut c, k, dx, dy, 3.0, ink, [x - 0.9, y, x + 0.9, y])
+        }
+        .Inspect => { line(mut c, k, dx, dy, 1.5, ink, [3.5, 4.5, 16.5, 4.5, 16.5, 15.5, 3.5, 15.5, 3.5, 4.5]); line(mut c, k, dx, dy, 1.5, ink, [8.5, 4.5, 8.5, 15.5]); line(mut c, k, dx, dy, 1.2, ink, [5.2, 8.0, 6.8, 8.0]); line(mut c, k, dx, dy, 1.2, ink, [5.2, 10.8, 6.8, 10.8]) }
+        .Phone => { line(mut c, k, dx, dy, 1.5, ink, [6.0, 2.8, 14.0, 2.8, 14.0, 17.2, 6.0, 17.2, 6.0, 2.8]); line(mut c, k, dx, dy, 1.4, ink, [9.0, 14.7, 11.0, 14.7]) }
+        .Undo => { round(mut c, k, dx, dy, w, ink, 10.5, 11.5, 5.0, -0.36, 0.25); line(mut c, k, dx, dy, w, ink, [10.5, 16.5, 7.0, 16.5]); line(mut c, k, dx, dy, w, ink, [7.4, 3.6, 6.8, 8.0, 11.0, 8.4]) }
+        .Redo => { round(mut c, k, dx, dy, w, ink, 9.5, 11.5, 5.0, 0.25, 0.86); line(mut c, k, dx, dy, w, ink, [9.5, 16.5, 13.0, 16.5]); line(mut c, k, dx, dy, w, ink, [12.6, 3.6, 13.2, 8.0, 9.0, 8.4]) }
+        .Metronome => { line(mut c, k, dx, dy, 1.5, ink, [8.0, 3.5, 12.0, 3.5, 15.0, 16.5, 5.0, 16.5, 8.0, 3.5]); line(mut c, k, dx, dy, 1.5, ink, [10.0, 13.0, 15.5, 5.0]); line(mut c, k, dx, dy, 1.3, ink, [6.2, 13.0, 13.8, 13.0]) }
+        .Grid => { line(mut c, k, dx, dy, 1.4, ink, [5.0, 3.5, 5.0, 16.5]); line(mut c, k, dx, dy, 1.4, ink, [15.0, 3.5, 15.0, 16.5]); line(mut c, k, dx, dy, 1.6, ink, [7.8, 10.0, 12.2, 10.0]); line(mut c, k, dx, dy, 1.6, ink, [9.0, 8.4, 7.4, 10.0, 9.0, 11.6]); line(mut c, k, dx, dy, 1.6, ink, [11.0, 8.4, 12.6, 10.0, 11.0, 11.6]) }
+        .Cut => { round(mut c, k, dx, dy, 1.5, ink, 5.8, 14.2, 2.2, 0.0, 1.0); round(mut c, k, dx, dy, 1.5, ink, 14.2, 14.2, 2.2, 0.0, 1.0); line(mut c, k, dx, dy, 1.5, ink, [7.0, 12.3, 13.2, 3.5]); line(mut c, k, dx, dy, 1.5, ink, [13.0, 12.3, 6.8, 3.5]) }
+        .Trash => { line(mut c, k, dx, dy, 1.5, ink, [4.0, 6.0, 16.0, 6.0]); line(mut c, k, dx, dy, 1.5, ink, [8.0, 6.0, 8.0, 3.8, 12.0, 3.8, 12.0, 6.0]); line(mut c, k, dx, dy, 1.5, ink, [5.4, 6.0, 6.2, 16.5, 13.8, 16.5, 14.6, 6.0]); line(mut c, k, dx, dy, 1.2, ink, [8.6, 9.0, 8.8, 13.6]); line(mut c, k, dx, dy, 1.2, ink, [11.4, 9.0, 11.2, 13.6]) }
+        .Pencil => { line(mut c, k, dx, dy, 1.5, ink, [4.2, 15.8, 5.0, 12.2, 13.0, 4.2, 15.8, 7.0, 7.8, 15.0, 4.2, 15.8]); line(mut c, k, dx, dy, 1.3, ink, [11.3, 5.9, 14.1, 8.7]) }
+        .Copy => { line(mut c, k, dx, dy, 1.5, ink, [7.5, 7.5, 16.0, 7.5, 16.0, 16.0, 7.5, 16.0, 7.5, 7.5]); line(mut c, k, dx, dy, 1.5, ink, [5.2, 12.5, 4.0, 12.5, 4.0, 4.0, 12.5, 4.0, 12.5, 5.2]) }
+        .Lock => { line(mut c, k, dx, dy, 1.5, ink, [5.0, 9.0, 15.0, 9.0, 15.0, 16.0, 5.0, 16.0, 5.0, 9.0]); round(mut c, k, dx, dy, 1.5, ink, 10.0, 7.2, 3.2, 0.5, 1.0); line(mut c, k, dx, dy, 1.5, ink, [6.8, 7.2, 6.8, 9.0]); line(mut c, k, dx, dy, 1.5, ink, [13.2, 7.2, 13.2, 9.0]) }
+        .Power => { round(mut c, k, dx, dy, 1.7, ink, 10.0, 10.8, 5.4, -0.13, 0.63); line(mut c, k, dx, dy, 1.7, ink, [10.0, 3.6, 10.0, 9.6]) }
+        .Mic => { line(mut c, k, dx, dy, 5.4, ink, [10.0, 5.6, 10.0, 9.0]); round(mut c, k, dx, dy, 1.4, ink, 10.0, 9.0, 5.0, 0.0, 0.5); line(mut c, k, dx, dy, 1.4, ink, [10.0, 14.0, 10.0, 17.0]); line(mut c, k, dx, dy, 1.4, ink, [7.4, 17.0, 12.6, 17.0]) }
+        .Guitar => { round(mut c, k, dx, dy, 1.5, ink, 7.0, 13.2, 3.6, 0.02, 0.74); round(mut c, k, dx, dy, 1.5, ink, 10.3, 9.8, 2.6, -0.28, 0.28); round(mut c, k, dx, dy, 1.4, ink, 7.6, 12.5, 1.0, 0.0, 1.0); line(mut c, k, dx, dy, 1.7, ink, [10.2, 9.8, 16.2, 3.8]); line(mut c, k, dx, dy, 1.4, ink, [14.6, 3.0, 17.0, 5.4]) }
+        .Drum => {
+            round(mut c, k, dx, dy, 1.4, ink, 7.4, 10.8, 5.4, 0.6, 0.9)
+            line(mut c, k, dx, dy, 1.5, ink, [4.0, 8.8, 4.0, 14.8]); line(mut c, k, dx, dy, 1.5, ink, [16.0, 8.8, 16.0, 14.8])
+            c.cubic_bezier(ui.canvas.Pt.new(dx + 4.0 * k, dy + 8.8 * k), ui.canvas.Pt.new(dx + 4.0 * k, dy + 12.0 * k), ui.canvas.Pt.new(dx + 16.0 * k, dy + 12.0 * k), ui.canvas.Pt.new(dx + 16.0 * k, dy + 8.8 * k), ui.canvas.StrokeStyle { width: 1.5 * k, ink, caps: ui.CAP_ROUND })
+            c.cubic_bezier(ui.canvas.Pt.new(dx + 4.0 * k, dy + 14.8 * k), ui.canvas.Pt.new(dx + 4.0 * k, dy + 18.0 * k), ui.canvas.Pt.new(dx + 16.0 * k, dy + 18.0 * k), ui.canvas.Pt.new(dx + 16.0 * k, dy + 14.8 * k), ui.canvas.StrokeStyle { width: 1.5 * k, ink, caps: ui.CAP_ROUND })
+            line(mut c, k, dx, dy, 1.4, ink, [16.8, 2.6, 10.6, 8.2])
+        }
+        .Keys => { line(mut c, k, dx, dy, 1.5, ink, [3.5, 5.0, 16.5, 5.0, 16.5, 15.5, 3.5, 15.5, 3.5, 5.0]); line(mut c, k, dx, dy, 2.4, ink, [7.8, 6.0, 7.8, 10.4]); line(mut c, k, dx, dy, 2.4, ink, [12.2, 6.0, 12.2, 10.4]); line(mut c, k, dx, dy, 1.1, ink, [7.8, 11.0, 7.8, 15.2]); line(mut c, k, dx, dy, 1.1, ink, [12.2, 11.0, 12.2, 15.2]) }
+        .Wave => for q in 0..6u64 { let x = 3.5 + q.to_f32() * 2.6; let h: f32 = [2.0f32, 5.0, 3.0, 6.4, 3.8, 1.6][q]; line(mut c, k, dx, dy, w, ink, [x, 10.0 - h, x, 10.0 + h]) }
+        .Bus => { for q in 0..3u64 { let y = 4.5 + q.to_f32() * 5.5; line(mut c, k, dx, dy, dot, ink, [4.4, y, 4.41, y]); line(mut c, k, dx, dy, 1.4, ink, [4.4, y, 8.0, y, 12.0, 10.0]) }; line(mut c, k, dx, dy, 1.6, ink, [12.0, 10.0, 16.5, 10.0]); line(mut c, k, dx, dy, 1.6, ink, [14.4, 7.8, 16.6, 10.0, 14.4, 12.2]) }
+        .Ears => { round(mut c, k, dx, dy, 1.6, ink, 10.0, 10.6, 6.4, 0.5, 1.0); line(mut c, k, dx, dy, 3.4, ink, [4.4, 12.2, 4.4, 14.6]); line(mut c, k, dx, dy, 3.4, ink, [15.6, 12.2, 15.6, 14.6]) }
+        .Speaker => { line(mut c, k, dx, dy, 1.5, ink, [3.4, 7.8, 6.2, 7.8, 10.2, 4.2, 10.2, 15.8, 6.2, 12.2, 3.4, 12.2, 3.4, 7.8]); round(mut c, k, dx, dy, 1.5, ink, 10.4, 10.0, 3.0, -0.13, 0.13); round(mut c, k, dx, dy, 1.5, ink, 10.4, 10.0, 6.0, -0.13, 0.13) }
+        .Equal => {
+            c.cubic_bezier(ui.canvas.Pt.new(dx + 3.0 * k, dy + 13.0 * k), ui.canvas.Pt.new(dx + 7.5 * k, dy + 13.0 * k), ui.canvas.Pt.new(dx + 6.5 * k, dy + 5.0 * k), ui.canvas.Pt.new(dx + 10.0 * k, dy + 5.0 * k), ui.canvas.StrokeStyle { width: w * k, ink, caps: ui.CAP_ROUND })
+            c.cubic_bezier(ui.canvas.Pt.new(dx + 10.0 * k, dy + 5.0 * k), ui.canvas.Pt.new(dx + 13.5 * k, dy + 5.0 * k), ui.canvas.Pt.new(dx + 12.5 * k, dy + 13.0 * k), ui.canvas.Pt.new(dx + 17.0 * k, dy + 13.0 * k), ui.canvas.StrokeStyle { width: w * k, ink, caps: ui.CAP_ROUND })
+            line(mut c, k, dx, dy, 1.1, ink.with_alpha(ink.a * 0.5), [3.0, 16.0, 17.0, 16.0])
+        }
+        .Squeeze => { line(mut c, k, dx, dy, w, ink, [3.5, 16.5, 10.0, 10.0, 16.5, 7.6]); line(mut c, k, dx, dy, 1.1, ink.with_alpha(ink.a * 0.5), [10.0, 10.0, 16.0, 4.0]) }
+        .Room => { for q in 0..5u64 { let x = 4.0 + q.to_f32() * 3.0; let h = 11.0 * std.f32.pow(0.66, q.to_f32()); line(mut c, k, dx, dy, w, ink, [x, 15.5 - h, x, 15.5]) } }
+        .Folder => line(mut c, k, dx, dy, 1.5, ink, [3.5, 5.0, 8.0, 5.0, 9.8, 7.0, 16.5, 7.0, 16.5, 15.5, 3.5, 15.5, 3.5, 5.0])
+        .Loop => { line(mut c, k, dx, dy, 1.6, ink, [12.0, 5.0, 6.4, 5.0, 4.0, 7.4, 4.0, 11.0]); line(mut c, k, dx, dy, 1.6, ink, [10.4, 2.8, 12.8, 5.0, 10.4, 7.2]); line(mut c, k, dx, dy, 1.6, ink, [8.0, 15.0, 13.6, 15.0, 16.0, 12.6, 16.0, 9.0]); line(mut c, k, dx, dy, 1.6, ink, [9.6, 12.8, 7.2, 15.0, 9.6, 17.2]) }
+        .Punch => { line(mut c, k, dx, dy, 1.6, ink, [6.6, 4.0, 4.0, 4.0, 4.0, 16.0, 6.6, 16.0]); line(mut c, k, dx, dy, 1.6, ink, [13.4, 4.0, 16.0, 4.0, 16.0, 16.0, 13.4, 16.0]); round(mut c, k, dx, dy, 3.2, ink, 10.0, 10.0, 1.6, 0.0, 1.0) }
+        .Curve => { line(mut c, k, dx, dy, 1.7, ink, [3.0, 14.5, 7.5, 6.5, 12.5, 11.5, 17.0, 4.5]); round(mut c, k, dx, dy, 1.6, ink, 7.5, 6.5, 1.7, 0.0, 1.0); round(mut c, k, dx, dy, 1.6, ink, 12.5, 11.5, 1.7, 0.0, 1.0) }
+        .Layers => { line(mut c, k, dx, dy, 2.2, ink, [4.0, 5.0, 16.0, 5.0]); line(mut c, k, dx, dy, 2.2, ink, [4.0, 10.0, 12.0, 10.0]); line(mut c, k, dx, dy, 2.2, ink, [8.0, 15.0, 16.0, 15.0]) }
+        .Fit => { line(mut c, k, dx, dy, w, ink, [6.4, 6.6, 3.4, 10.0, 6.4, 13.4]); line(mut c, k, dx, dy, w, ink, [13.6, 6.6, 16.6, 10.0, 13.6, 13.4]); line(mut c, k, dx, dy, w, ink, [3.6, 10.0, 16.4, 10.0]) }
+        .Help => { round(mut c, k, dx, dy, w, ink, 10.0, 7.4, 3.2, 0.5, 1.12); line(mut c, k, dx, dy, w, ink, [12.4, 9.4, 10.0, 11.4, 10.0, 12.6]); line(mut c, k, dx, dy, 2.0, ink, [10.0, 15.8, 10.01, 15.8]) }
+        .Bands => { line(mut c, k, dx, dy, 1.1, ink, [7.4, 3.5, 7.4, 16.5]); line(mut c, k, dx, dy, 1.1, ink, [12.6, 3.5, 12.6, 16.5]); line(mut c, k, dx, dy, 2.2, ink, [3.6, 11.0, 5.4, 11.0]); line(mut c, k, dx, dy, 2.2, ink, [9.0, 7.0, 11.0, 7.0]); line(mut c, k, dx, dy, 2.2, ink, [14.6, 13.0, 16.4, 13.0]) }
+        .Ceiling => { line(mut c, k, dx, dy, 1.9, ink, [3.5, 5.0, 16.5, 5.0]); line(mut c, k, dx, dy, w, ink, [3.5, 14.5, 6.0, 8.0, 8.0, 12.5, 10.5, 7.8, 13.0, 13.5, 16.5, 8.0]) }
+        .Ess => { round(mut c, k, dx, dy, 1.7, ink, 10.0, 7.0, 3.2, 0.3, 0.95); round(mut c, k, dx, dy, 1.7, ink, 10.0, 13.2, 3.2, 0.8, 1.45) }
+        .Gate => { line(mut c, k, dx, dy, w, ink, [3.5, 15.0, 7.0, 15.0, 7.0, 5.0, 13.0, 5.0, 13.0, 15.0, 16.5, 15.0]) }
+        .Drive => { line(mut c, k, dx, dy, w, ink, [3.0, 10.0, 5.0, 5.0, 8.0, 5.0, 12.0, 15.0, 15.0, 15.0, 17.0, 10.0]) }
+        .Echo => for q in 0..4u64 { let x = 4.5 + q.to_f32() * 3.7; let h = 6.4 * std.f32.pow(0.62, q.to_f32()); line(mut c, k, dx, dy, 2.0, ink.with_alpha(ink.a * (1.0 - q.to_f32() * 0.2)), [x, 10.0 - h, x, 10.0 + h]) }
+        .Sweep => { line(mut c, k, dx, dy, w, ink, [3.0, 8.0, 8.5, 8.0, 11.0, 4.5, 13.0, 9.0, 16.5, 16.0]) }
+        .Spark => { line(mut c, k, dx, dy, w, ink, [10.0, 3.0, 11.6, 8.4, 17.0, 10.0, 11.6, 11.6, 10.0, 17.0, 8.4, 11.6, 3.0, 10.0, 8.4, 8.4, 10.0, 3.0]) }
+        .Wide => { line(mut c, k, dx, dy, 1.4, ink, [10.0, 16.0, 4.0, 5.0]); line(mut c, k, dx, dy, 1.4, ink, [10.0, 16.0, 16.0, 5.0]); round(mut c, k, dx, dy, w, ink, 10.0, 16.0, 11.0, 0.68, 0.82) }
+        .Hit => { line(mut c, k, dx, dy, w, ink, [3.0, 14.0, 6.0, 14.0, 7.4, 3.5, 10.0, 11.0, 13.0, 13.0, 17.0, 14.0]) }
+        .Low => { line(mut c, k, dx, dy, 2.6, ink, [4.5, 6.0, 4.5, 15.5]); line(mut c, k, dx, dy, 2.6, ink, [8.5, 8.0, 8.5, 15.5]); line(mut c, k, dx, dy, 1.4, ink.with_alpha(ink.a * 0.6), [12.4, 12.0, 12.4, 15.5]); line(mut c, k, dx, dy, 1.4, ink.with_alpha(ink.a * 0.6), [15.6, 13.6, 15.6, 15.5]) }
+        .Smooth => { line(mut c, k, dx, dy, 1.1, ink.with_alpha(ink.a * 0.55), [3.0, 11.0, 5.5, 5.0, 8.0, 11.0, 10.0, 3.6, 12.0, 11.0, 14.5, 6.0, 17.0, 11.0]); line(mut c, k, dx, dy, 1.9, ink, [3.0, 15.0, 17.0, 15.0]) }
+        .Balance => { line(mut c, k, dx, dy, 1.5, ink, [10.0, 4.0, 10.0, 16.0]); line(mut c, k, dx, dy, 1.5, ink, [4.0, 6.0, 16.0, 6.0]); round(mut c, k, dx, dy, 1.5, ink, 4.6, 9.4, 2.4, 0.0, 0.5); round(mut c, k, dx, dy, 1.5, ink, 15.4, 9.4, 2.4, 0.0, 0.5); line(mut c, k, dx, dy, 1.5, ink, [7.0, 16.5, 13.0, 16.5]) }
+        .Twin => { line(mut c, k, dx, dy, 1.6, ink, [3.0, 9.0, 6.0, 5.0, 10.0, 8.0, 14.0, 4.0, 17.0, 6.0]); line(mut c, k, dx, dy, 1.6, ink.with_alpha(ink.a * 0.55), [3.0, 15.0, 6.0, 11.0, 10.0, 14.0, 14.0, 10.0, 17.0, 12.0]) }
+        .Parts => { round(mut c, k, dx, dy, 1.5, ink, 7.0, 8.0, 3.8, 0.0, 1.0); round(mut c, k, dx, dy, 1.5, ink, 13.0, 8.0, 3.8, 0.0, 1.0); round(mut c, k, dx, dy, 1.5, ink, 10.0, 12.8, 3.8, 0.0, 1.0) }
+        .Tape => { round(mut c, k, dx, dy, 1.5, ink, 6.6, 9.0, 3.2, 0.0, 1.0); round(mut c, k, dx, dy, 1.5, ink, 13.4, 9.0, 3.2, 0.0, 1.0); line(mut c, k, dx, dy, 1.5, ink, [4.4, 12.0, 8.0, 15.6, 12.0, 15.6, 15.6, 12.0]) }
+        .Tube => { line(mut c, k, dx, dy, 1.5, ink, [6.0, 14.5, 6.0, 7.0]); round(mut c, k, dx, dy, 1.5, ink, 10.0, 7.2, 4.0, 0.5, 1.0); line(mut c, k, dx, dy, 1.5, ink, [14.0, 7.0, 14.0, 14.5, 6.0, 14.5]); line(mut c, k, dx, dy, 1.3, ink, [8.4, 14.5, 8.4, 9.0, 11.6, 9.0, 11.6, 14.5]); line(mut c, k, dx, dy, 1.3, ink, [8.0, 17.2, 12.0, 17.2]) }
+        .Swirl => { c.cubic_bezier(ui.canvas.Pt.new(dx + 3.0 * k, dy + 10.0 * k), ui.canvas.Pt.new(dx + 7.0 * k, dy + 1.0 * k), ui.canvas.Pt.new(dx + 13.0 * k, dy + 19.0 * k), ui.canvas.Pt.new(dx + 17.0 * k, dy + 10.0 * k), ui.canvas.StrokeStyle { width: w * k, ink, caps: ui.CAP_ROUND }); c.cubic_bezier(ui.canvas.Pt.new(dx + 3.0 * k, dy + 10.0 * k), ui.canvas.Pt.new(dx + 7.0 * k, dy + 19.0 * k), ui.canvas.Pt.new(dx + 13.0 * k, dy + 1.0 * k), ui.canvas.Pt.new(dx + 17.0 * k, dy + 10.0 * k), ui.canvas.StrokeStyle { width: w * k, ink: ink.with_alpha(ink.a * 0.5), caps: ui.CAP_ROUND }) }
+        .Hush => { line(mut c, k, dx, dy, w, ink, [3.4, 10.0, 6.0, 10.0, 7.4, 6.0, 9.4, 14.0, 11.0, 10.0]); for q in 0..3u64 { let x = 13.0 + q.to_f32() * 1.9; line(mut c, k, dx, dy, 1.4, ink.with_alpha(ink.a * 0.6), [x, 10.0, x + 0.01, 10.0]) } }
+        .Freeze => { for q in 0..3u64 { let a = q.to_f32() / 6.0 * std.f32.TAU; let (x, y) = (std.f32.sin(a) * 6.6, std.f32.cos(a) * 6.6); line(mut c, k, dx, dy, 1.5, ink, [10.0 - x, 10.0 - y, 10.0 + x, 10.0 + y]) } }
+        .Target => { round(mut c, k, dx, dy, 1.5, ink, 10.0, 10.0, 6.6, 0.0, 1.0); round(mut c, k, dx, dy, 1.5, ink, 10.0, 10.0, 3.2, 0.0, 1.0); line(mut c, k, dx, dy, 2.2, ink, [10.0, 10.0, 10.01, 10.0]) }
+        .Export => { line(mut c, k, dx, dy, w, ink, [10.0, 12.0, 10.0, 3.5]); line(mut c, k, dx, dy, w, ink, [6.6, 6.8, 10.0, 3.4, 13.4, 6.8]); line(mut c, k, dx, dy, w, ink, [4.0, 11.0, 4.0, 16.4, 16.0, 16.4, 16.0, 11.0]) }
+        .Import => { line(mut c, k, dx, dy, w, ink, [10.0, 3.5, 10.0, 12.0]); line(mut c, k, dx, dy, w, ink, [6.6, 8.8, 10.0, 12.2, 13.4, 8.8]); line(mut c, k, dx, dy, w, ink, [4.0, 11.0, 4.0, 16.4, 16.0, 16.4, 16.0, 11.0]) }
+        .Star => { line(mut c, k, dx, dy, 1.5, ink, [10.0, 3.2, 12.0, 7.8, 17.0, 8.2, 13.2, 11.5, 14.4, 16.4, 10.0, 13.8, 5.6, 16.4, 6.8, 11.5, 3.0, 8.2, 8.0, 7.8, 10.0, 3.2]) }
+        .Chip => { line(mut c, k, dx, dy, 1.5, ink, [5.5, 5.5, 14.5, 5.5, 14.5, 14.5, 5.5, 14.5, 5.5, 5.5]); for q in 0..3u64 { let x = 7.2 + q.to_f32() * 2.8; line(mut c, k, dx, dy, 1.2, ink, [x, 2.8, x, 5.0]); line(mut c, k, dx, dy, 1.2, ink, [x, 15.0, x, 17.2]) } }
+    }
+}
+
+/// A drawing `size` points wide in the middle of a `w` by `h` box.
+priv fn icon<M>(mut v: ui.View<M>, key: str, i: Icon, size: f32, w: f32, h: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size.new(w, h), { mut c => sketch(mut c, i, size / 20.0, (w - size) / 2.0, (h - size) / 2.0, ink) })
+}
+
+/// What people name their channels says what they are.
+priv fn icon_of(s: bdaw.Strip) -> Icon {
+    if s.kind == "bus" { return if s.fx.find_index({ x => x.kind == "reverb" }).is_some() { .Room } else { .Bus } }
+    if s.kind == "cue" { return .Ears }
+    if s.kind == "master" { return .Speaker }
+    let n = s.name.lower()
+    for w in ["voz", "voc", "coro", "mic", "cant"] { if n.contains(w) { return .Mic } }
+    for w in ["guit", "bajo", "bass", "cuerd"] { if n.contains(w) { return .Guitar } }
+    for w in ["bater", "percu", "drum", "bombo", "tarola", "caja"] { if n.contains(w) { return .Drum } }
+    for w in ["tecla", "piano", "sint", "synth", "órgano", "acord"] { if n.contains(w) { return .Keys } }
+    .Wave
+}
+
+/// What fills a control that is on, and the ink that reads on it.
+priv fn lit_of(lit: u32) -> u32 { if lit == CAP { CHOSEN } else { lit } }
+priv fn lit_ink(lit: u32) -> u32 { if lit == CAP { 0xFFFFFF } else { 0x14110B } }
+
+/// The body of every button. `open` ones have no box until the pointer is on them.
+priv fn body<M>(mut v: ui.View<M>, on: bool, lit: u32, r: f32) -> ui.StyleId { shell(mut v, on, lit, r, false) }
+priv fn shell<M>(mut v: ui.View<M>, on: bool, lit: u32, r: f32, open: bool) -> ui.StyleId {
+    let base = if on { lit_of(lit) } else { RAISED }
+    let ink = rgb(if on { lit_ink(lit) } else { REST })
+    v.style(ui.Style {
+        radius: r, bg: .Some(if open && !on { ui.Color.clear() } else { rgb(base) }), hover_bg: .Some(if open && !on { rgb(RAISED) } else { lighter(base) }), pressed_bg: .Some(rgb(if on { base } else { 0x1C1D20 }))
+        color: .Some(ink), hover_color: .Some(ink)
+    })
+}
+
+/// A button with words.
+priv fn knob<M>(mut v: ui.View<M>, key: str, label: str, says: str, on: bool, lit: u32, w: f32, h: f32, move msg: M) { labelled(mut v, key, label, says, on, lit, w, h, false, move msg) }
+/// One of several choices inside a `track_of`.
+priv fn seg<M>(mut v: ui.View<M>, key: str, label: str, says: str, on: bool, w: f32, h: f32, move msg: M) { labelled(mut v, key, label, says, on, CAP, w, h, true, move msg) }
+/// The sunken place where choices of one kind sit together.
+priv fn track_of<M>(mut v: ui.View<M>) -> ui.StyleId { v.style(ui.Style { bg: .Some(rgb(WELL)), radius: 8.0 }) }
+
+priv fn labelled<M>(mut v: ui.View<M>, key: str, label: str, says: str, on: bool, lit: u32, w: f32, h: f32, open: bool, move msg: M) {
+    v.row(key, ui.Box { w: if w > 0.0 { .Fixed { pt: w } } else { .Fill }, h: .Fixed { pt: h }, justify: .Center, align: .Center, style: shell(mut v, on, lit, if h < 23.0 { 4.5 } else { 6.0 }, open) }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(says)
+        v.text("t", label, words(mut v, if h < 23.0 { 10.5 } else { 12.0 }, if on { lit_ink(lit) } else if open { DIM } else { 0xD3D5D8 }, if h < 23.0 { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }))
+    }
+}
+
+/// A button with a drawing. `ink` colours it while off.
+priv fn tap<M>(mut v: ui.View<M>, key: str, i: Icon, says: str, on: bool, lit: u32, ink: u32, w: f32, h: f32, move msg: M) {
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: shell(mut v, on, lit, 7.0, true) }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(says)
+        icon(mut v, "i", i, std.f32.min(19.0, std.f32.min(w, h) - 6.0), w, h, rgb(if on { lit_ink(lit) } else if ink == INK { REST } else { ink }))
+    }
+}
+
+/// The same place, out of use.
+priv fn idle<M>(mut v: ui.View<M>, key: str, i: Icon, says: str, w: f32, h: f32) {
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        icon(mut v, "i", i, 19.0, w, h, rgb(0x4A4D52))
+        v.describe_label(says)
+    }
+}
+
+/// A drawing without a box until the pointer is on it.
+priv fn bare<M>(mut v: ui.View<M>, key: str, i: Icon, says: str, ink: u32, size: f32, move msg: M) {
+    v.stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x34373B)) }) }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(says)
+        icon(mut v, "i", i, size * 0.7, size, size, rgb(ink))
+    }
+}
+
+/// The square with the drawing of a channel, in its colour.
+priv fn tile<M>(mut v: ui.View<M>, i: Icon, tint: u32, size: f32) {
+    v.stack("tile", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: v.style(ui.Style { radius: size * 0.24, bg: .Some(ui.Color.over_srgb(rgb(DECK), rgb(tint), 0.18)) }) }) { mut v =>
+        icon(mut v, "i", i, size * 0.6, size, size, rgb(tint))
+    }
+}
+
+/// A round control. `t` is its place from 0 to 1 and the colour starts at `from`.
+priv fn dial<M>(mut v: ui.View<M>, size: f32, t: f32, from: f32, tint: u32, on: bool) {
+    let r = size / 2.0
+    let _ = v.paint_rect(block(4.5, 5.5, size - 9.0, size - 9.0, rgb(0x000000).with_alpha(0.4), r - 4.5))
+    let _ = v.paint_rect(block(4.5, 4.5, size - 9.0, size - 9.0, rgb(0x3F4247), r - 4.5))
+    let _ = v.paint_rect(block(5.0, 5.5, size - 10.0, size - 10.5, rgb(0x2C2E32), r - 5.0))
+    v.canvas("dial", ui.Size.new(size, size), { mut c, _t =>
+        let mid = ui.canvas.Pt.new(r, r)
+        let a0: f32 = 0.375 * std.f32.TAU
+        let all: f32 = 0.75 * std.f32.TAU
+        c.arc(mid, r - 1.5, a0, a0 + all, ui.canvas.StrokeStyle { width: 2.0, ink: rgb(0x303337), caps: ui.CAP_ROUND })
+        let (lo, hi) = (std.f32.min(t, from), std.f32.max(t, from))
+        if hi - lo > 0.004 { c.arc(mid, r - 1.5, a0 + all * lo, a0 + all * hi, ui.canvas.StrokeStyle { width: 2.0, ink: rgb(if on { tint } else { 0x55585D }), caps: ui.CAP_ROUND }) }
+        let a = a0 + all * t
+        let (x, y) = (std.f32.cos(a), std.f32.sin(a))
+        c.line(ui.canvas.Pt.new(r + x * (r * 0.34), r + y * (r * 0.34)), ui.canvas.Pt.new(r + x * (r - 6.8), r + y * (r - 6.8)), ui.canvas.StrokeStyle { width: 1.8, ink: rgb(if on { INK } else { DIM }), caps: ui.CAP_ROUND })
+    })
+}
+
+/// The part of a fader the hand takes: dark metal with a line that marks its place.
+priv fn cap<M>(mut v: ui.View<M>, x: f32, y: f32, w: f32, h: f32) {
+    let _ = v.paint_rect(block(x - 1.0, y + 2.0, w + 2.0, h + 1.5, rgb(0x000000).with_alpha(0.5), 5.0))
+    let _ = v.paint_rect(block(x, y, w, h, rgb(0x787C83), 4.0))
+    let _ = v.paint_rect(block(x + 0.5, y + 1.0, w - 1.0, h - 1.5, rgb(0x4B4E54), 3.5))
+    let _ = v.paint_rect(block(x + 0.5, y + h * 0.5, w - 1.0, h * 0.5 - 0.5, rgb(0x3B3E43), 3.5))
+    let _ = v.paint_rect(block(x + 0.5, y + h * 0.5, w - 1.0, 4.0, rgb(0x3B3E43), 0.0))
+    for k in 0..3u64 {
+        let q = 4.0 + k.to_f32() * 3.0
+        let _ = v.paint_rect(block(x + 4.0, y + q, w - 8.0, 1.0, rgb(0x000000).with_alpha(0.28), 0.0))
+        let _ = v.paint_rect(block(x + 4.0, y + h - q - 1.0, w - 8.0, 1.0, rgb(0x000000).with_alpha(0.28), 0.0))
+    }
+    let _ = v.paint_rect(block(x + 0.5, y + h / 2.0 - 1.0, w - 1.0, 2.0, rgb(0xF6F7F8), 0.0))
+}

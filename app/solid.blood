@@ -1,0 +1,273 @@
+/// Solid things for the graphics card: shapes worked out with numbers, where each one is and what it
+/// is made of, and the camera. Nothing here knows about tape; any effect can have a machine of its own.
+/// `native/scene.m` draws what this describes. x goes right, y up and z towards the person.
+namespace bdaw_app
+
+pub extern service Solid {
+    fn open() -> i32 = "bdawn_scene_open"
+    fn mesh(id: u32, points: [f32], order: [u32]) -> i32 = "bdawn_scene_mesh"
+    fn ink(id: u32, w: u32, h: u32, orders: [u8]) -> i32 = "bdawn_scene_print"
+    fn draw(w: u32, h: u32, frame: [f32], items: [f32], wait: u32) -> u64 = "bdawn_scene_draw"
+    fn took() -> u64 = "bdawn_scene_ns"
+}
+
+/// Points of eight numbers (place, where it faces, place on its print) and the triangles between them.
+pub struct Shape { v: Vec<f32> = [], ix: Vec<u32> = [] }
+
+fn Shape.dot(mut s: Shape, p: (f32, f32, f32), n: (f32, f32, f32), uv: (f32, f32)) -> u32 {
+    let k = (s.v.len() / 8).to_u32()
+    for x in [p.0, p.1, p.2, n.0, n.1, n.2, uv.0, uv.1] { s.v.push(x) }
+    k
+}
+fn Shape.quad(mut s: Shape, a: u32, b: u32, c: u32, d: u32) { for k in [a, b, c, a, c, d] { s.ix.push(k) } }
+
+priv fn unit2(x: f32, y: f32) -> (f32, f32) { let l = std.f32.max(0.0000001, std.f32.sqrt(x * x + y * y)); (x / l, y / l) }
+
+/// Turns a side view of (radius, height) around z. Soft corners are shaded round and sharp ones stay sharp.
+fn lathe(side: Vec<(f32, f32)>, n: u64) -> Shape {
+    let s = Shape {}
+    let top: f32 = 0.0001
+    for p in side { top = std.f32.max(top, p.0) }
+    let faces: Vec<(f32, f32)> = []
+    for j in 0..side.len() - 1 { faces.push(unit2(side[j + 1].1 - side[j].1, side[j].0 - side[j + 1].0)) }
+    for j in 0..faces.len() {
+        let me = faces[j]
+        let at = [me, me]
+        if j > 0 { let o = faces[j - 1]; if o.0 * me.0 + o.1 * me.1 > 0.75 { at[0] = unit2(o.0 + me.0, o.1 + me.1) } }
+        if j + 1 < faces.len() { let o = faces[j + 1]; if o.0 * me.0 + o.1 * me.1 > 0.75 { at[1] = unit2(o.0 + me.0, o.1 + me.1) } }
+        let from = (s.v.len() / 8).to_u32()
+        for i in 0..n + 1 {
+            let a = 6.2831853 * i.to_f32() / n.to_f32()
+            let (c, z) = (std.f32.cos(a), std.f32.sin(a))
+            for q in 0..2u64 {
+                let p = side[j + q]
+                let _ = s.dot((c * p.0, z * p.0, p.1), (c * at[q].0, z * at[q].0, at[q].1), (0.5 + c * p.0 / top * 0.5, 0.5 - z * p.0 / top * 0.5))
+            }
+        }
+        for i in 0..n.to_u32() { let a = from + i * 2; s.quad(a, a + 2, a + 3, a + 1) }
+    }
+    s
+}
+
+/// A rectangle with round corners, against the clock.
+fn rounded(w: f32, h: f32, r: f32, n: u64) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    let mid = [(w / 2.0 - r, h / 2.0 - r), (r - w / 2.0, h / 2.0 - r), (r - w / 2.0, r - h / 2.0), (w / 2.0 - r, r - h / 2.0)]
+    for c in 0..4u64 { for i in 0..n + 1 {
+        let a = 1.5707963 * (c.to_f32() + i.to_f32() / n.to_f32())
+        out.push((mid[c].0 + r * std.f32.cos(a), mid[c].1 + r * std.f32.sin(a)))
+    } }
+    out
+}
+/// A circle whose edge has `teeth` waves of `deep`.
+fn toothed(r: f32, teeth: u64, deep: f32, n: u64) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for i in 0..n {
+        let a = 6.2831853 * i.to_f32() / n.to_f32()
+        let k = r - deep * (0.5 - 0.5 * std.f32.cos(a * teeth.to_f32()))
+        out.push((k * std.f32.cos(a), k * std.f32.sin(a)))
+    }
+    out
+}
+
+priv fn outward(o: Vec<(f32, f32)>, i: u64) -> (f32, f32) {
+    let n = o.len()
+    let (a, b) = (o[(i + n - 1) % n], o[(i + 1) % n])
+    unit2(b.1 - a.1, a.0 - b.0)
+}
+
+/// An outline pushed from `z0` to `z1` with its front edge cut by `cut`. `hole` has as many points, or none.
+fn prism(o: Vec<(f32, f32)>, hole: Vec<(f32, f32)>, z0: f32, z1: f32, cut: f32) -> Shape {
+    let s = Shape {}
+    let (w, h): (f32, f32) = (0.0001, 0.0001)
+    for p in o { w = std.f32.max(w, p.0.abs() * 2.0); h = std.f32.max(h, p.1.abs() * 2.0) }
+    let n = o.len()
+    let front = (0.0f32, 0.0f32, 1.0f32)
+    let loops: Vec<(Vec<(f32, f32)>, f32)> = [(o.clone(), 1.0)]
+    if hole.len() == n { loops.push((hole.clone(), -1.0)) }
+    let rims: Vec<u32> = []
+    for l in loops {
+        let from = (s.v.len() / 8).to_u32()
+        for i in 0..n + 1 {
+            let p = l.0[i % n]
+            let q = outward(l.0, i % n)
+            let q = (q.0 * l.1, q.1 * l.1)
+            let e = (p.0 - q.0 * cut, p.1 - q.1 * cut)
+            let uv = (0.5 + e.0 / w, 0.5 - e.1 / h)
+            let _ = s.dot((p.0, p.1, z0), (q.0, q.1, 0.0), uv)
+            let _ = s.dot((p.0, p.1, z1 - cut), (q.0, q.1, 0.0), uv)
+            let _ = s.dot((p.0, p.1, z1 - cut), (q.0 * 0.7071, q.1 * 0.7071, 0.7071), uv)
+            let _ = s.dot((e.0, e.1, z1), (q.0 * 0.7071, q.1 * 0.7071, 0.7071), uv)
+            let _ = s.dot((e.0, e.1, z1), front, uv)
+        }
+        for i in 0..n.to_u32() { let a = from + i * 5; s.quad(a, a + 5, a + 6, a + 1); s.quad(a + 2, a + 7, a + 8, a + 3) }
+        rims.push(from + 4)
+    }
+    if rims.len() == 2 { for i in 0..n.to_u32() { s.quad(rims[0] + i * 5, rims[0] + i * 5 + 5, rims[1] + i * 5 + 5, rims[1] + i * 5) } }
+    else {
+        let mid = s.dot((0.0, 0.0, z1), front, (0.5, 0.5))
+        for i in 0..n.to_u32() { for k in [mid, rims[0] + i * 5, rims[0] + i * 5 + 5] { s.ix.push(k) } }
+    }
+    s
+}
+
+priv fn round_at(r: f32, a: f32, z: f32) -> (f32, f32, f32) { (r * std.f32.cos(a), r * std.f32.sin(a), z) }
+
+/// One side of a reel of radius 1: a disc with three wide windows, their edges cut.
+fn flange(thick: f32) -> Shape {
+    let s = Shape {}
+    let (r0, r1, mid, half, wide, cut): (f32, f32, f32, f32, f32, f32) = (0.2, 0.985, 0.655, 0.235, 0.80, 0.007)
+    // Angle, and where the opening starts and ends there.
+    let row: Vec<(f32, f32, f32)> = []
+    for k in 0..3u64 {
+        let c = 1.5707963 + 2.0943951 * k.to_f32()
+        for i in 0..65u64 {
+            let t = std.f32.sin(-1.5707963 + 3.1415927 * i.to_f32() / 64.0)
+            let h = half * std.f32.pow(std.f32.max(0.0, 1.0 - std.f32.pow(t.abs(), 3.4)), 1.0 / 3.4)
+            row.push((c + wide * t, mid - h, mid + h))
+        }
+        for i in 1..10u64 { row.push((c + wide + (2.0943951 - 2.0 * wide) * i.to_f32() / 10.0, mid, mid)) }
+    }
+    let n = row.len()
+    let from = (s.v.len() / 8).to_u32()
+    for i in 0..n + 1 {
+        let (p, a, b) = (row[i % n], row[(i + n - 1) % n], row[(i + 1) % n])
+        let k = std.f32.min(1.0, (p.2 - p.1) / (4.0 * cut)) * cut
+        for q in [(r0, 1.0f32), (p.1 - k, 1.0), (p.2 + k, 1.0), (r1, 1.0)] {
+            let w = round_at(q.0, p.0, thick)
+            let _ = s.dot(w, (0.0, 0.0, 1.0), (0.5 + w.0 * 0.5, 0.5 - w.1 * 0.5))
+        }
+        // Edges of the opening, seen from inside it.
+        for side in 0..2u64 {
+            let r = if side == 0 { p.1 } else { p.2 }
+            let f = if side == 0 { round_at(a.1, a.0, 0.0) } else { round_at(a.2, a.0, 0.0) }
+            let g = if side == 0 { round_at(b.1, b.0, 0.0) } else { round_at(b.2, b.0, 0.0) }
+            let t = unit2(g.0 - f.0, g.1 - f.1)
+            let m = if side == 0 { (t.1, -t.0) } else { (-t.1, t.0) }
+            let e = if side == 0 { r - k } else { r + k }
+            let _ = s.dot(round_at(e, p.0, thick), (m.0 * 0.7, m.1 * 0.7, 0.714), (0.5, 0.5))
+            let _ = s.dot(round_at(r, p.0, thick - k), (m.0 * 0.7, m.1 * 0.7, 0.714), (0.5, 0.5))
+            let _ = s.dot(round_at(r, p.0, thick - k), (m.0, m.1, 0.0), (0.5, 0.5))
+            let _ = s.dot(round_at(r, p.0, 0.0), (m.0, m.1, 0.0), (0.5, 0.5))
+        }
+    }
+    for i in 0..n.to_u32() {
+        let (a, b) = (from + i * 12, from + i * 12 + 12)
+        s.quad(a, a + 1, b + 1, b)
+        s.quad(a + 2, a + 3, b + 3, b + 2)
+        if row[i.to_u64()].2 - row[i.to_u64()].1 > 0.0001 || row[(i.to_u64() + 1) % n].2 - row[(i.to_u64() + 1) % n].1 > 0.0001 {
+            for q in [4u32, 6, 8, 10] { s.quad(a + q, a + q + 1, b + q + 1, b + q) }
+        }
+    }
+    s
+}
+
+/// A wheel lying along x with its print around it, the front at the bottom of the print.
+fn drum(w: f32, r: f32) -> Shape {
+    let s = Shape {}
+    for i in 0..61u64 {
+        let a = 6.2831853 * i.to_f32() / 60.0
+        let (y, z) = (std.f32.sin(a), std.f32.cos(a))
+        for q in [(-0.5f32, 0.0f32), (0.5, 1.0)] { let _ = s.dot((q.0 * w, y * r, z * r), (0.0, y, z), (q.1, 1.0 - i.to_f32() / 60.0)) }
+    }
+    for i in 0..60u32 { s.quad(i * 2, i * 2 + 1, i * 2 + 3, i * 2 + 2) }
+    s
+}
+/// A box of side 1 with flat faces.
+fn crate() -> Shape {
+    let s = Shape {}
+    for q in [((1.0f32, 0.0f32, 0.0f32), (0.0f32, 1.0f32, 0.0f32), (0.0f32, 0.0f32, 1.0f32)), ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)), ((0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))] { for side in [-0.5f32, 0.5] {
+        let from = (s.v.len() / 8).to_u32()
+        let (n, a, b) = q
+        for c in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
+            let _ = s.dot((n.0 * side + a.0 * c.0 + b.0 * c.1, n.1 * side + a.1 * c.0 + b.1 * c.1, n.2 * side + a.2 * c.0 + b.2 * c.1), (n.0 * side * 2.0, n.1 * side * 2.0, n.2 * side * 2.0), (c.0 + 0.5, 0.5 - c.1))
+        }
+        s.quad(from, from + 1, from + 2, from + 3)
+    } }
+    s
+}
+fn flat_card() -> Shape {
+    let s = Shape {}
+    for p in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] { let _ = s.dot((p.0, p.1, 0.0), (0.0, 0.0, 1.0), (p.0 + 0.5, 0.5 - p.1)) }
+    s.quad(0, 1, 2, 3)
+    s
+}
+
+/// Where a shape is: moved, turned around z (or rolled around x, for drums) and stretched.
+@derive(Copy)
+struct Spot { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, turn: f32 = 0.0, roll: f32 = 0.0, w: f32 = 1.0, h: f32 = 1.0, d: f32 = 1.0 }
+
+/// What a shape is made of. `kind`: 0 plain, 1 turned on a lathe, 2 brushed sideways, 3 wound tape, 4 wood,
+/// 5 crackled paint, 6 a paper lit from behind, 8 glass, 9 only glow.
+@derive(Copy)
+struct Skin {
+    kind: u64 = 0
+    hue: u32 = 0x808080
+    metal: f32 = 0.0
+    rough: f32 = 0.5
+    coat: f32 = 0.0
+    /// How far its brushed lines spread the light.
+    wide: f32 = 0.0
+    glow: [f32; 3] = [0.0; 3]
+    lit: f32 = 0.0
+    ink: u64 = 0
+    grain: f32 = 1.0
+    /// Drawn over the rest and without a shadow.
+    clear: bool = false
+}
+
+priv fn linear(c: u32) -> f32 { let x = (c & 255).to_f32() / 255.0; if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) } }
+
+fn put(mut items: Vec<f32>, mesh: u64, at: Spot, skin: Skin) {
+    let (c, s) = (std.f32.cos(at.turn), std.f32.sin(at.turn))
+    let (cr, sr) = (std.f32.cos(at.roll), std.f32.sin(at.roll))
+    let rows: [f32; 12] = if at.roll != 0.0 { [at.w, 0.0, 0.0, at.x, 0.0, cr * at.h, sr * at.d, at.y, 0.0, -sr * at.h, cr * at.d, at.z] } else { [c * at.w, -s * at.h, 0.0, at.x, s * at.w, c * at.h, 0.0, at.y, 0.0, 0.0, at.d, at.z] }
+    for x in [mesh.to_f32(), skin.kind.to_f32(), skin.ink.to_f32(), if skin.clear { 1.0 } else { 0.0 }] { items.push(x) }
+    for x in rows { items.push(x) }
+    for x in [linear(skin.hue >> 16), linear(skin.hue >> 8), linear(skin.hue), skin.metal, skin.rough, skin.coat, skin.wide, 0.0, skin.glow[0], skin.glow[1], skin.glow[2], skin.lit, skin.grain, 0.0, 0.0, 0.0] { items.push(x) }
+}
+
+/// The camera looks at a point from `far` away, turned by `yaw` and raised by `pitch`.
+@derive(Copy)
+struct Camera { yaw: f32 = 0.0, pitch: f32 = 0.0, far: f32 = 20.0, y: f32 = 0.0, aspect: f32 = 2.0, half: f32 = 0.2 }
+
+/// Right, up and back of the camera, and where it is.
+priv fn Camera.axes(c: Camera) -> ((f32, f32, f32), (f32, f32, f32), (f32, f32, f32), (f32, f32, f32)) {
+    let (sy, cy, sp, cp) = (std.f32.sin(c.yaw), std.f32.cos(c.yaw), std.f32.sin(c.pitch), std.f32.cos(c.pitch))
+    let back = (sy * cp, sp, cy * cp)
+    ((cy, 0.0, -sy), (-sy * sp, cp, -cy * sp), back, (back.0 * c.far, c.y + back.1 * c.far, back.2 * c.far))
+}
+priv fn dot3(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 { a.0 * b.0 + a.1 * b.1 + a.2 * b.2 }
+
+/// Where a point of the world falls on the picture, from 0 to 1 across and down, and how large one unit is there.
+fn Camera.see(c: Camera, p: (f32, f32, f32)) -> (f32, f32, f32) {
+    let (r, u, b, e) = c.axes()
+    let q = (p.0 - e.0, p.1 - e.1, p.2 - e.2)
+    let deep = std.f32.max(0.01, -dot3(q, b))
+    let k = 0.5 / (deep * c.half)
+    (0.5 + dot3(q, r) * k / c.aspect, 0.5 - dot3(q, u) * k, k)
+}
+
+/// The numbers of a frame, in the order of `Frame` in `native/scene.m`. `near` are round things that keep light away.
+fn frame_numbers(c: Camera, w: f32, h: f32, time: f32, bright: f32, near: Vec<(f32, f32, f32, f32)>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let (r, u, b, e) = c.axes()
+    let (sy, sx) = (1.0 / c.half, 1.0 / (c.half * c.aspect))
+    let (zn, zf): (f32, f32) = (std.f32.max(0.5, c.far - 8.0), c.far + 8.0)
+    let (m, k) = (zf / (zn - zf), zn * zf / (zn - zf))
+    let (x, y, z) = (-dot3(r, e), -dot3(u, e), -dot3(b, e))
+    for q in [(r.0, u.0, b.0), (r.1, u.1, b.1), (r.2, u.2, b.2)] { for a in [q.0 * sx, q.1 * sy, q.2 * m, -q.2] { out.push(a) } }
+    for a in [x * sx, y * sy, z * m + k, -z] { out.push(a) }
+    // The lamp that throws shadows, from up on the left, seen flat.
+    let l = (-0.36f32, 0.60f32, 0.714f32)
+    let len = std.f32.sqrt(dot3(l, l))
+    let lb = (l.0 / len, l.1 / len, l.2 / len)
+    let lr = { let q = unit2(lb.2, -lb.0); (q.0, 0.0f32, q.1) }
+    let lu = (lb.1 * lr.2 - lb.2 * lr.1, lb.2 * lr.0 - lb.0 * lr.2, lb.0 * lr.1 - lb.1 * lr.0)
+    for q in [(lr.0, lu.0, lb.0), (lr.1, lu.1, lb.1), (lr.2, lu.2, lb.2)] { for a in [q.0 / 4.8, q.1 / 3.2, -q.2 / 12.0, 0.0] { out.push(a) } }
+    for a in [0.0f32, 0.0, 0.5, 1.0] { out.push(a) }
+    let some = std.num.min(near.len(), 20)
+    for a in [e.0, e.1, e.2, 1.0, lb.0, lb.1, lb.2, 2.1, time, bright, 0.0, some.to_f32(), w, h, 0.0, 0.0] { out.push(a) }
+    for i in 0..20u64 { if i < some { for a in [near[i].0, near[i].1, near[i].2, near[i].3] { out.push(a) } } else { for _ in 0..4u64 { out.push(0.0) } } }
+    out
+}

@@ -1,0 +1,96 @@
+/// Effects made by others. They run in a process of their own, so here there is only a mailbox: this
+/// block's sound goes out, and the sound that came back, already late by a fixed amount, comes in.
+/// Whoever runs the mixer empties and fills the mailbox around `render_block`; see `native/plug.c`.
+///
+/// When nothing came back the sound goes on without the plugin: the same sound just as late, no louder
+/// than the plugin was leaving it, and joined without a click.
+namespace bdaw
+
+/// Longest delay of a plugin that can be made up for, with the trip included.
+pub const PLUG_LATE: u64 = 32767
+const PLUG_DRY: u64 = 32768
+const BOX: u64 = 4096
+const BOX_HEAD: u64 = 64
+const PLUG_LEN: u64 = BOX_HEAD + 4 * BOX
+/// Words of a mailbox. The first two belong to both sides: 1 when sound came back, and samples sent.
+const X_GOOD: u64 = 0
+const X_SENT: u64 = 1
+const X_MIX: u64 = 2
+const X_LAST: u64 = 3
+const X_JOIN: u64 = 5
+const X_IN: u64 = 7
+const X_OUT: u64 = 8
+const X_PEAK: u64 = 9
+
+/// Words of each plugin in a plan: its door plus one, where its mailbox is, and the trip in samples.
+pub const P_LEN: u64 = 3
+
+/// Where the mailbox of an effect is in the state.
+fn plug_box(f: Fx) -> u64 { fx_state(f) + HEAD + 2 * PLUG_DRY }
+
+/// Whether `s` names a plugin, such as `aufx.dcmp.appl`: kind, unit and maker, with odd letters as %20.
+pub fn is_plug(s: str) -> bool {
+    if s.len() > 40 || !(s.starts_with("aufx.") || s.starts_with("aumf.")) || s.split(".").len() != 3 { return false }
+    // Slashes, quotes and spaces have no place in a name that others look up.
+    for bad in ["/", "\\", " ", "\"", "\n", "\t", "'"] { if s.contains(bad) { return false } }
+    true
+}
+
+/// What people read: the name of a plugin, or of one of our effects.
+pub fn Fx.label(f: Fx) -> str { if f.kind != "au" { fx_name(f.kind) } else if f.title != "" { f.title.clone() } else { f.plug.clone() } }
+
+priv fn run_plug(v: [f32], c: Now, _h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    if n > BOX { return 0.0 }
+    let _ = std.slice.copy_from(mut z[o + BOX_HEAD..o + BOX_HEAD + n], w[0..n])
+    let _ = std.slice.copy_from(mut z[o + BOX_HEAD + BOX..o + BOX_HEAD + BOX + n], w[n..2 * n])
+    z[o + X_SENT] = n.to_f32()
+    let place = v[V_PLACE].to_u64()
+    // The part of the untouched sound that the plugin was given, just as late.
+    for i in 0..n {
+        let (a, b) = (w[DRY * n + i], w[(DRY + 1) * n + i])
+        let (l, r) = match place { 0 => (a, b), 1 => ((a + b) * 0.5, (a + b) * 0.5), 2 => ((a - b) * 0.5, (a - b) * 0.5), 3 => (a, a), _ => (b, b) }
+        w[i] = l
+        w[n + i] = r
+    }
+    let ran = z[o + X_PEAK] > 0.0
+    let calm = if ran && z[o + X_IN] > 0.0000000001 { std.f32.max(0.25, std.f32.min(1.0, std.f32.sqrt(z[o + X_OUT] / z[o + X_IN]))) } else { 1.0 }
+    let top = if ran { std.f32.max(0.05, z[o + X_PEAK]) } else { 1.0 }
+    if z[o + X_GOOD] != 0.0 {
+        let (p, q, peak): (f32, f32, f32) = (0.0, 0.0, z[o + X_PEAK])
+        let mix = z[o + X_MIX]
+        let step = 200.0 / c.rate
+        for i in 0..n {
+            mix = std.f32.min(1.0, mix + step)
+            for ch in 0..2u64 {
+                let dry = w[ch * n + i]
+                let wet = z[o + BOX_HEAD + (2 + ch) * BOX + i]
+                p += dry * dry
+                q += wet * wet
+                peak = std.f32.max(peak, wet.abs())
+                w[ch * n + i] = if mix >= 1.0 { wet } else { std.f32.max(-top, std.f32.min(top, dry * calm)) * (1.0 - mix) + wet * mix }
+            }
+        }
+        z[o + X_MIX] = mix
+        z[o + X_PEAK] = peak
+        let k = pace(400.0, c.rate, n.to_f32())
+        z[o + X_IN] += (p / n.to_f32() - z[o + X_IN]) * k
+        z[o + X_OUT] += (q / n.to_f32() - z[o + X_OUT]) * k
+        z[o + X_JOIN] = 0.0
+        z[o + X_JOIN + 1] = 0.0
+    } else {
+        let fade = std.f32.exp(-1.0 / (0.003 * c.rate))
+        for ch in 0..2u64 {
+            let join = if z[o + X_MIX] > 0.0 { z[o + X_LAST + ch] - std.f32.max(-top, std.f32.min(top, w[ch * n] * calm)) } else { z[o + X_JOIN + ch] }
+            for i in 0..n {
+                w[ch * n + i] = std.f32.max(-top, std.f32.min(top, w[ch * n + i] * calm)) + join
+                join *= fade
+            }
+            z[o + X_JOIN + ch] = if join.abs() < 0.000001 { 0.0 } else { join }
+        }
+        z[o + X_MIX] = 0.0
+    }
+    z[o + X_LAST] = w[n - 1]
+    z[o + X_LAST + 1] = w[2 * n - 1]
+    0.0
+}

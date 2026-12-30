@@ -1,0 +1,117 @@
+/// Loudness as ITU-R BS.1770 and EBU R 128 define it, and the highest value between samples.
+namespace bdaw
+
+/// Loudness in LUFS over 400 ms, 3 s and everything heard, its range in LU, and the true peak in dBTP.
+@derive(Copy, std.Json, Eq, Show)
+pub struct LoudReport { pub moment: f64 = -120.0, pub short: f64 = -120.0, pub whole: f64 = -120.0, pub range: f64 = 0.0, pub peak: f64 = -120.0, pub secs: f64 = 0.0 }
+
+priv const BINS: u64 = 900
+
+pub struct Loudness {
+    rate: u64
+    /// Shelf then high pass: b0 b1 b2 a1 a2 each.
+    c: [f64; 10]
+    z: Vec<f64>
+    step: u64
+    n: u64
+    sum: f64
+    /// Mean energy of the last 30 stretches of 100 ms.
+    last: Vec<f64>
+    count: u64
+    /// How many stretches of 400 ms had each loudness from -70 up in tenths, and their energy.
+    many: Vec<u64>
+    power: Vec<f64>
+    /// The same for 3 s, to find the range.
+    wide: Vec<u64>
+    tab: Vec<f32>
+    pos: u64
+    top: f32
+}
+
+pub fn Loudness.new(rate: u64) -> Loudness {
+    let r = rate.to_f64()
+    let k = std.f64.tan(std.f64.PI * 1681.974450955533 / r)
+    let (q, vh) = (0.7071752369554196f64, std.f64.pow(10.0, 3.999843853973347 / 20.0))
+    let vb = std.f64.pow(vh, 0.4996667741545416)
+    let a = 1.0 + k / q + k * k
+    let k2 = std.f64.tan(std.f64.PI * 38.13547087602444 / r)
+    let q2 = 0.5003270373238773
+    let a2 = 1.0 + k2 / q2 + k2 * k2
+    let tab: Vec<f32> = Vec.filled(OVER_TABLE + 32, 0.0)
+    over_table(mut tab, 0)
+    Loudness {
+        rate, c: [(vh + vb * k / q + k * k) / a, 2.0 * (k * k - vh) / a, (vh - vb * k / q + k * k) / a, 2.0 * (k * k - 1.0) / a, (1.0 - k / q + k * k) / a, 1.0, -2.0, 1.0, 2.0 * (k2 * k2 - 1.0) / a2, (1.0 - k2 / q2 + k2 * k2) / a2]
+        z: Vec.filled(8, 0.0), step: rate / 10, n: 0, sum: 0.0, last: Vec.filled(30, 0.0), count: 0
+        many: Vec.filled(BINS, 0), power: Vec.filled(BINS, 0.0), wide: Vec.filled(BINS, 0), tab, pos: 0, top: 0.0
+    }
+}
+
+priv fn lufs(e: f64) -> f64 { if e <= 0.000000000001 { -120.0 } else { -0.691 + 10.0 * std.f64.log10(e) } }
+priv fn bin_at(l: f64) -> u64 { std.num.min(BINS - 1, ((l + 70.0) * 10.0).to_u64()) }
+
+pub fn Loudness.add(mut m: Loudness, l: [f32], r: [f32]) {
+    for i in 0..std.num.min(l.len(), r.len()) {
+        for ch in 0..2u64 {
+            let raw = if ch == 0 { l[i] } else { r[i] }
+            let x = raw.to_f64()
+            for s in 0..2u64 {
+                let (q, w) = (s * 5, ch * 4 + s * 2)
+                let y = m.c[q] * x + m.z[w]
+                m.z[w] = m.c[q + 1] * x - m.c[q + 3] * y + m.z[w + 1]
+                m.z[w + 1] = m.c[q + 2] * x - m.c[q + 4] * y
+                x = y
+            }
+            m.sum += x * x
+            m.tab[OVER_TABLE + ch * 16 + (m.pos & 15)] = raw
+            // Between samples it can only be higher where samples are already high.
+            if raw.abs() > m.top * 0.5 || m.pos % 4 == 0 {
+                let u = over_up(0, m.tab, OVER_TABLE + ch * 16, m.pos & 15)
+                for t in 0..4u64 { m.top = std.f32.max(m.top, u[t].abs()) }
+            }
+            m.top = std.f32.max(m.top, raw.abs())
+        }
+        m.pos += 1
+        m.n += 1
+        if m.n == m.step {
+            m.last[m.count % 30] = m.sum / m.n.to_f64()
+            m.count += 1
+            m.n = 0
+            m.sum = 0.0
+            if m.count >= 4 { let e = m.mean(4); let v = lufs(e); if v >= -70.0 { m.many[bin_at(v)] += 1; m.power[bin_at(v)] += e } }
+            if m.count >= 30 { let v = lufs(m.mean(30)); if v >= -70.0 { m.wide[bin_at(v)] += 1 } }
+        }
+    }
+}
+priv fn Loudness.mean(m: Loudness, k: u64) -> f64 {
+    let s = 0.0
+    for i in 0..k { s += m.last[(m.count + 30 - 1 - i) % 30] }
+    s / k.to_f64()
+}
+
+pub fn Loudness.report(m: Loudness) -> LoudReport {
+    let (e, n) = (0.0f64, 0u64)
+    for i in 0..BINS { e += m.power[i]; n += m.many[i] }
+    let whole = -120.0
+    if n > 0 {
+        // Second pass without what is 10 LU under the first.
+        let gate = lufs(e / n.to_f64()) - 10.0
+        let (e2, n2) = (0.0f64, 0u64)
+        for i in 0..BINS { if -70.0 + (i.to_f64() + 0.5) / 10.0 >= gate { e2 += m.power[i]; n2 += m.many[i] } }
+        if n2 > 0 { whole = lufs(e2 / n2.to_f64()) }
+    }
+    // Range: from the 10th to the 95th percentile of what is within 20 LU of the average.
+    let total: u64 = 0
+    let from = if whole > -50.0 { bin_at(whole - 20.0) } else { 0 }
+    for i in from..BINS { total += m.wide[i] }
+    let (lo, hi, seen) = (0u64, 0u64, 0u64)
+    for i in from..BINS {
+        seen += m.wide[i]
+        if lo == 0 && seen * 10 > total { lo = i }
+        if hi == 0 && seen * 100 >= total * 95 && total > 0 { hi = i }
+    }
+    LoudReport {
+        moment: if m.count >= 4 { lufs(m.mean(4)) } else { -120.0 }, short: if m.count >= 30 { lufs(m.mean(30)) } else { -120.0 }
+        whole, range: if total > 1 && hi > lo { (hi - lo).to_f64() / 10.0 } else { 0.0 }, peak: gain_to_db(m.top.to_f64()), secs: m.pos.to_f64() / m.rate.to_f64()
+    }
+}
+pub fn Loudness.reset(mut m: Loudness) { m = Loudness.new(m.rate) }

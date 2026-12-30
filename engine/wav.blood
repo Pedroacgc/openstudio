@@ -1,0 +1,60 @@
+/// 32-bit float WAV, written so that a file cut short is still readable. The sizes in the header
+/// are refreshed at each durable point, and `recover` trusts the bytes on disk over the header.
+namespace bdaw
+
+pub const WAV_HEADER: u64 = 58
+/// Plain WAV sizes are 32-bit. Longer takes need RF64, which is not written yet.
+pub const WAV_MAX_DATA: u64 = 4_294_967_000
+
+priv fn put32(mut b: Vec<u8>, v: u64) { for k in 0..4u64 { b.push(((v >> (8 * k)) & 255).to_u8()) } }
+priv fn put16(mut b: Vec<u8>, v: u64) { for k in 0..2u64 { b.push(((v >> (8 * k)) & 255).to_u8()) } }
+priv fn get32(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() | (b[at + 1].to_u64() << 8) | (b[at + 2].to_u64() << 16) | (b[at + 3].to_u64() << 24)
+}
+priv fn get16(b: [u8], at: u64) -> u64 { b[at].to_u64() | (b[at + 1].to_u64() << 8) }
+
+pub fn wav_header(rate: u64, channels: u64, frames: u64) -> Vec<u8> {
+    let data = std.num.min(frames * channels * 4, WAV_MAX_DATA)
+    let b: Vec<u8> = Vec.with_capacity(WAV_HEADER)
+    b.push_bytes("RIFF")
+    put32(mut b, data + WAV_HEADER - 8)
+    b.push_bytes("WAVEfmt ")
+    put32(mut b, 18)
+    put16(mut b, 3)
+    put16(mut b, channels)
+    put32(mut b, rate)
+    put32(mut b, rate * channels * 4)
+    put16(mut b, channels * 4)
+    put16(mut b, 32)
+    put16(mut b, 0)
+    b.push_bytes("fact")
+    put32(mut b, 4)
+    put32(mut b, frames)
+    b.push_bytes("data")
+    put32(mut b, data)
+    b
+}
+
+pub fn push_samples(mut b: Vec<u8>, xs: [f32]) {
+    for x in xs { put32(mut b, x.to_bits().to_u64()) }
+}
+
+@derive(Copy, Eq, Show)
+pub struct WavInfo { pub rate: u64, pub channels: u64, pub frames: u64 }
+
+/// Reads the format this program writes. Frames come from the real length, not the header, so an
+/// interrupted file gives everything that reached the disk and never a partial frame.
+pub fn wav_info(head: [u8], file_len: u64) -> Option<WavInfo> {
+    if head.len() < WAV_HEADER || file_len < WAV_HEADER { return .None }
+    if !head.starts_with("RIFF") || head[8..16] != b"WAVEfmt " || head[50..54] != b"data" { return .None }
+    let channels = get16(head, 22)
+    if get16(head, 20) != 3 || get16(head, 34) != 32 || channels == 0 { return .None }
+    .Some(WavInfo { rate: get32(head, 24), channels, frames: (file_len - WAV_HEADER) / (channels * 4) })
+}
+
+pub fn wav_samples(bytes: [u8]) -> Vec<f32> {
+    let n = if bytes.len() > WAV_HEADER { (bytes.len() - WAV_HEADER) / 4 } else { 0 }
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n { out.push(std.f32.from_bits(get32(bytes, WAV_HEADER + i * 4).to_u32())) }
+    out
+}

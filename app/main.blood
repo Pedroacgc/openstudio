@@ -1,0 +1,236 @@
+/// The studio.
+///   bdaw              the first window: choose a session and the devices
+///   bdaw [FOLDER] [--sim | --in UID --out UID] [--block N] [--rate N] [--port N] [--silent-input N]
+///        [--lan IP] [--seconds N] [--headless] [--phone-panel] [--check STRIP]
+///        [--wide PT --tall PT]  size of the window; `--check demo` fills an empty simulated session
+///        [--trace]         lists slow, late or cut blocks when it closes
+///        [--sim-hole MS]   the simulated input loses 480 frames after that time
+///        [--match-rate]    the output takes the rate of the session and gets its own back at the end
+///   bdaw --devices    lists the audio devices
+///        [--start NAME]    goes through the first window alone and creates that session, for tests
+/// Without a device it uses the simulated input, and says so everywhere.
+namespace bdaw_app
+
+@derive(Eq)
+pub struct Options {
+    /// Empty shows the first window.
+    pub dir: str = ""
+    pub input: str = ""
+    pub output: str = ""
+    pub block: u64 = 128
+    pub rate: u64 = 48000
+    pub port: u64 = 8787
+    pub silent: u64 = 0
+    /// Address of this computer on the local network. Empty keeps the server on this computer.
+    pub lan: str = ""
+    pub seconds: u64 = 0
+    pub headless: bool = false
+    pub phone_panel: bool = false
+    pub check: str = ""
+    pub hole_ms: u64 = 0
+    pub trace: bool = false
+    pub wide: u64 = 1280
+    pub tall: u64 = 800
+    pub first: str = ""
+    /// A new session starts with nothing sounding back, so speakers near a microphone do not howl.
+    pub calm: bool = false
+    /// The output takes the rate of the session while it is open.
+    pub tune: bool = false
+    pub devices: bool = false
+}
+
+pub fn parse(a: Vec<str>) -> Option<Options> {
+    let o = Options {}
+    let i: u64 = 0
+    while i < a.len() {
+        let k = a[i].clone()
+        if k == "--headless" { o.headless = true; i += 1; continue }
+        if k == "--match-rate" { o.tune = true; i += 1; continue }
+        if k == "--devices" { o.devices = true; i += 1; continue }
+        if k == "--trace" { o.trace = true; i += 1; continue }
+        if k == "--phone-panel" { o.phone_panel = true; i += 1; continue }
+        if k == "--sim" { o.input = ""; o.output = ""; i += 1; continue }
+        if !k.starts_with("--") { o.dir = k; i += 1; continue }
+        let .Some(v) = a.get_cloned(i + 1) else { return .None }
+        let n = std.num.parse_u64(v) ?? 0
+        match k {
+            "--in" => o.input = v
+            "--out" => o.output = v
+            "--lan" => o.lan = v
+            "--block" => o.block = n
+            "--rate" => o.rate = n
+            "--port" => o.port = n
+            "--silent-input" => o.silent = n
+            "--seconds" => o.seconds = n
+            "--start" => o.first = v
+            "--check" => o.check = v
+            "--wide" => o.wide = n
+            "--tall" => o.tall = n
+            "--sim-hole" => o.hole_ms = n
+            // Read by the window library to draw off screen into a PNG.
+            "--headless-render" => {}
+            "--frames" => {}
+            _ => return .None
+        }
+        i += 2
+    }
+    if o.block == 0 || o.rate < 8000 || o.port == 0 || o.port > 65535 { return .None }
+    // Asking for devices or a trial without a folder keeps the old test session.
+    if o.dir == "" && (o.headless || o.check != "" || o.input != "" || o.output != "" || a.contains("--sim")) { o.dir = "sessions/prueba" }
+    .Some(o)
+}
+
+/// What to do about each way the device can refuse.
+priv fn audio_words(rc: i32, rate: u64) -> str {
+    match rc {
+        -2 => "Ese dispositivo de audio ya no está conectado. Elige otro"
+        -3 => "macOS no pudo usar juntos ese micrófono y esa salida. Elige otra combinación"
+        -4 => "La sesión está a ${khz(rate)} kHz y el dispositivo no. Cámbialo a ${khz(rate)} kHz en Configuración de Audio MIDI, o elige otro"
+        -5 => "Ese dispositivo no acepta el retraso elegido. Prueba con Medio"
+        _ => "El dispositivo de audio no arrancó (código $rc). Revisa que otra app no lo tenga ocupado"
+    }
+}
+
+pub fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") ?? () }
+
+/// Starts the device, or the simulated input when no device was asked for.
+pub fn start_audio(o: Options, rate: u64) -> i32 needs { Audio } {
+    if o.input == "" && o.output == "" {
+        let mask = if o.silent == 0 { 0 } else { 1u64 << (o.silent - 1) }
+        return Audio.start_sim(2, o.block.to_u32(), rate.to_u32(), mask)
+    }
+    provide { std.mem.Arena } {
+        let i = std.ffi.CStr.from_str(o.input) ?? c""
+        let u = std.ffi.CStr.from_str(o.output) ?? c""
+        if o.tune { let rc = Audio.match_rate(u, rate.to_u32()); if rc != 0 { return rc } }
+        let rc = Audio.start_device(i, u, o.block.to_u32(), rate.to_u32())
+        // Also gives back the rate when the device did not start.
+        if rc != 0 { Audio.stop() }
+        rc
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random } {
+    let .Some(o) = parse(std.os.args()) else { say("Opciones no válidas"); return 2 }
+    provide { Audio, Solid, std.tasks.PoolTasks, ui.WindowHost, ui.MacUnsafeHost } {
+        if o.devices { for d in device_list() { say("${d.uid}\t${d.rate}\t${d.name}\t${d.inputs} entradas\t${d.outputs} salidas") }; return 0 }
+        if o.dir != "" { let r = alone(o); if r.1 != "" { say(r.1) }; return r.0 }
+        let why = ""
+        loop {
+            let .Some(x) = choose(o, why) else { return 0 }
+            // A session that cannot open comes back here with the reason.
+            let r = alone(x)
+            if r.1 != "" { say(r.1) }
+            if r.0 == 0 || o.first != "" { return r.0 }
+            why = r.1
+        }
+    }
+}
+
+/// One program per session: two would overwrite each other's takes and file.
+priv fn alone(o: Options) -> (u8, str)
+    needs { Audio, Solid, ui.WindowHost, ui.MacUnsafeHost, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random } {
+    let got = try { std.sys.Fs.make_dir_all(o.dir)?; Option.Some(std.sys.Fs.open("${o.dir}/.abierta", .ReadWriteCreate)?) } catch { std.sys.IoError { .. } => .None }
+    match move got {
+        .None => (1, "No se pudo abrir la sesión: ${o.dir}")
+        .Some(fd) => {
+            let free = (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)).is_ok()
+            let rc: (u8, str) = if free { studio(o) } else { (1, "Esa sesión ya está abierta en otra ventana de OpenStudio") }
+            std.sys.Fs.close(move fd) ?? ()
+            rc
+        }
+    }
+}
+
+priv fn studio(o: Options) -> (u8, str)
+    needs { Audio, Solid, ui.WindowHost, ui.MacUnsafeHost, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random } {
+    if Audio.init(if o.trace { 2 } else { 0 }) != 0 { return (1, "No hay memoria para el motor") }
+    let parts = o.dir.split("/")
+    let name = parts[parts.len() - 1].clone()
+    let why = ""
+    let brand_new = !(std.sys.Fs.exists("${o.dir}/session.json") ?? false)
+    let opened: Option<Opened> = try { .Some(open_session(o.dir, name, o.rate)?) }
+        catch { std.sys.IoError { path, .. } => { why = "No se pudo abrir la sesión: $path"; .None } }
+    let .Some(ready) = move opened else { return (1, why) }
+    if o.calm && brand_new { for k in 0..ready.session.mix.strips.len() { ready.session.mix.strips[k].monitor = false } }
+    let rate = ready.session.rate
+    let core = Core.new(move ready, o.dir)
+    core.load_all()
+    core.publish()
+    let rc = start_audio(o, rate)
+    if rc != 0 { return (1, audio_words(rc, rate)) }
+    for n in core.notes { say(n) }
+    let ip = if o.lan == "" { std.sys.Ipv4Addr.LOCALHOST } else {
+        match (try std.sys.Ipv4Addr.parse(o.lan)) { .Ok(x) => x, .Err(_) => return (2, "Dirección no válida") }
+    }
+    let here = if o.lan == "" { "127.0.0.1" } else { o.lan.clone() }
+    let hosts: Vec<str> = ["$here:${o.port}"]
+    if o.lan == "" { hosts.push("localhost:${o.port}") }
+    let door = std.sync.Shared.new_mutex(Door.new(hosts))
+    let live = std.sync.Shared.new_mutex(move core)
+    match (try std.sys.Net.listen(std.sys.SocketAddr.V4 { ip, port: o.port.to_u16() }, std.sys.ListenOptions {})) {
+        .Err(_) => { why = "El puerto ${o.port} está ocupado. Cierra la otra ventana de OpenStudio"; rc = 1 }
+        .Ok(listener) => {
+            let now = Audio.now()
+            let code = std.sync.Shared.with_mutex(door, { mut d => d.open_code("ingeniero", "", now) })
+            say("Control: http://$here:${o.port}/#$code")
+            if o.lan != "" { say("Aviso: esta conexión no va cifrada. Úsala solo para pruebas en tu propia red") }
+            let secret = random_hex(32)
+            let mine = (try std.sys.Net.listen(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0 }, std.sys.ListenOptions {})).ok()
+            let lit = ""
+            if mine is .Some(m) {
+                let b = Beacon { port: (std.sys.Net.local_port(m) ?? 0).to_u64(), secret: secret.clone(), dir: std.sys.Fs.resolve(o.dir) ?? o.dir.clone(), name: "" }
+                lit = light(beacon_dir(), b) ?? ""
+                if lit == "" { say("La terminal y los asistentes no van a encontrar esta sesión") }
+            }
+            let home = beacon_dir()
+            scope {
+                let k: std.tasks.Task<(), std.tasks.NoError> = fork { keeper(live) }
+                let e: std.tasks.Task<(), std.tasks.NoError> = fork { listen_master(live) }
+                let j: std.tasks.Task<(), std.tasks.NoError> = fork { worker(live, home) }
+                let s: std.tasks.Task<(), std.tasks.NoError> = fork { serve(live, door, listener) }
+                let l: std.tasks.Task<(), std.tasks.NoError> = fork { if mine is .Some(m) { serve_local(live, door, "http://$here:${o.port}/", m, secret) } }
+                let end = Audio.now() + o.seconds * 1_000_000_000
+                if o.headless {
+                    let hole = if o.hole_ms == 0 { std.u64.MAX } else { Audio.now() + o.hole_ms * 1_000_000 }
+                    while o.seconds == 0 || Audio.now() < end {
+                        if Audio.now() >= hole { hole = std.u64.MAX; Audio.sim_hole(480) }
+                        std.sys.Clock.sleep(std.time.millis(50))
+                    }
+                } else {
+                    let stop_at = if o.seconds == 0 { 0 } else { end }
+                    let shown = window(live, door, "http://$here:${o.port}/", stop_at, o.phone_panel, o.check, (o.wide.to_f32(), o.tall.to_f32()))
+                    if !shown { why = "No se pudo abrir la ventana"; rc = 1 }
+                }
+                std.sync.Shared.with_mutex(live, { mut c => c.stop() })
+                (move k).join()
+                (move e).join()
+                (move j).join()
+                (move s).join()
+                (move l).join()
+            }
+            if lit != "" { std.sys.Fs.remove(lit) ?? () }
+            match move mine { .Some(m) => std.sys.Net.close_quiet(move m), .None => {} }
+            std.sys.Net.close_quiet(move listener)
+        }
+    }
+    if o.check == "manos" { std.sync.Shared.with_mutex(live, { c => for n in c.notes { if n.starts_with("Manos") { say(n) } } }) }
+    let st: Vec<u64> = Vec.filled(ST_LEN, 0)
+    Audio.status(mut st)
+    Audio.stop()
+    say("Audio ${if st[ST_KIND] == 1 { "real" } else { "simulado" }}: ${st[ST_BLOCKS]} bloques de ${st[ST_BLOCK]}, ${st[ST_LATE]} tarde, ${st[ST_OVERLOADS]} sobrecargas, ${st[ST_GAPS]} huecos, ${st[ST_CAPTURE_LOST]} muestras perdidas, p99.9 ${st[ST_P999] / 10}.${st[ST_P999] % 10}% y máximo ${st[ST_MAX_NS] / 1000} us, ${st[ST_BLOOD_ALLOCS]} reservas de memoria en el hilo de audio")
+    if Audio.unlocked() > 0 { say("Aviso: macOS no dejó fijar en RAM ${Audio.unlocked()} zonas del motor. Puede haber cortes con poca memoria") }
+    if o.trace {
+        let x: Vec<u64> = Vec.filled(6, 0)
+        let i: u32 = 0
+        while Audio.incident(i, mut x) == 1 {
+            let back = x[5] > 9_223_372_036_854_775_807
+            let hole = if back { "-${18_446_744_073_709_551_615 - x[5] + 1}" } else { "${x[5]}" }
+            say("incidente bloque=${x[0]} ms=${x[1] / 1_000_000} total_us=${x[2] / 1000} cpu_us=${x[3] / 1000} espera_us=${x[4] / 1000} hueco=$hole")
+            i += 1
+        }
+    }
+    std.sync.Shared.release_mutex(move live)
+    std.sync.Shared.release_mutex(move door)
+    (if rc == 0 { 0 } else { 1 }, why)
+}

@@ -1,0 +1,198 @@
+/// The session: strips, sends and clips. Everything that sounds, saves or undoes lives here.
+namespace bdaw
+
+/// A copy of a strip's signal to a bus or headphone mix. It never replaces the strip's output.
+@derive(std.Json, Eq, Show)
+pub struct Send {
+    pub bus: str
+    pub db: f64
+    /// After the fader when true, before it when false.
+    pub post: bool = true
+    pub on: bool = true
+    /// Index of its smoothed gain in the realtime state.
+    pub state: u64 = 0
+}
+
+/// One mixer channel. `kind` is `track`, `bus`, `cue` or `master`.
+@derive(std.Json, Eq, Show)
+pub struct Strip {
+    pub id: str
+    pub name: str
+    pub kind: str
+    /// Place in the realtime buffers. It never changes while the strip exists.
+    pub slot: u64
+    /// Hardware input, counting from 1. Zero is none.
+    pub input: u64 = 0
+    /// A track with two sides: it records this input and the next one.
+    pub wide: bool = false
+    pub db: f64 = 0.0
+    /// From -1 (left) to 1 (right).
+    pub pan: f64 = 0.0
+    pub mute: bool = false
+    pub solo: bool = false
+    pub arm: bool = false
+    pub monitor: bool = false
+    pub locked: bool = false
+    /// The strip that receives the output, or empty.
+    pub out: str = ""
+    /// First channel of the hardware output pair, counting from 1. Zero is none.
+    pub hw: u64 = 0
+    pub sends: Vec<Send> = []
+    pub fx: Vec<Fx> = []
+    /// Controls that follow a curve, and what a hand on them does while the music plays: `read` moves
+    /// the whole curve, `touch` writes it until let go, `latch` until the music stops, `off` ignores it.
+    pub lanes: Vec<Lane> = []
+    pub ride: str = "read"
+    /// Colour from the palette, counting from 1. Zero follows the order of the tracks.
+    pub tint: u64 = 0
+}
+
+/// Part of a recorded file placed on the timeline, in samples.
+@derive(std.Json, Eq, Show)
+pub struct Clip {
+    pub id: str
+    pub strip: str
+    pub take: u64
+    pub file: str
+    /// Place on the timeline.
+    pub start: u64
+    pub frames: u64
+    /// First sample of the file that plays.
+    pub offset: u64 = 0
+    /// Samples in the whole file. Zero when it was never trimmed.
+    pub whole: u64 = 0
+    pub db: f64 = 0.0
+    pub fade_in: u64 = 0
+    pub fade_out: u64 = 0
+    /// Which round of a cycle it was, counting from 1. Zero when there was only one.
+    pub lap: u64 = 0
+    /// Empty shows the strip and the take.
+    pub name: str = ""
+}
+
+pub fn Clip.end(c: Clip) -> u64 { c.start + c.frames }
+pub fn Clip.file_frames(c: Clip) -> u64 { if c.whole > 0 { c.whole } else { c.offset + c.frames } }
+
+/// What undo restores.
+@derive(std.Json, Eq, Show)
+pub struct Mix {
+    pub strips: Vec<Strip>
+    /// Where two overlap on a strip, the later one in this list is heard.
+    pub clips: Vec<Clip> = []
+    pub bpm: f64 = 120.0
+    /// Beats in a bar.
+    pub beats: u64 = 4
+    pub click: bool = false
+    /// Everything that was recorded, whole and where it was recorded, to choose from. It never sounds.
+    pub takes: Vec<Clip> = []
+    /// How long two regions cross where they touch.
+    pub cross_ms: f64 = 10.0
+}
+
+/// A stretch of the timeline that can be on or off, in samples.
+@derive(Copy, std.Json, Eq, Show)
+pub struct Stretch { pub on: bool = false, pub from: u64 = 0, pub to: u64 = 0 }
+
+/// How takes are recorded. Undo leaves it alone.
+@derive(Copy, std.Json, Eq, Show)
+pub struct Cues {
+    /// Bars counted before a take when nothing is playing.
+    pub count: u64 = 0
+    /// What repeats.
+    pub cycle: Stretch = Stretch {}
+    /// The only part of a take that replaces what was there.
+    pub punch: Stretch = Stretch {}
+}
+
+/// The part of the timeline a take replaces.
+pub fn Cues.window(c: Cues) -> (u64, u64) { if c.punch.on && c.punch.to > c.punch.from { (c.punch.from, c.punch.to) } else { (0, std.u64.MAX) } }
+
+@derive(std.Json, Eq, Show)
+pub struct Session {
+    pub schema: u64 = 1
+    pub id: str
+    pub name: str
+    pub rate: u64 = 48000
+    pub revision: u64 = 1
+    pub next_id: u64 = 1
+    pub next_take: u64 = 1
+    pub mix: Mix
+    pub cues: Cues = Cues {}
+    /// Every recorded file that already entered the session, so a deleted region stays deleted.
+    pub files: Vec<str> = []
+}
+
+pub const DB_OFF: f64 = -120.0
+pub const DB_MAX: f64 = 12.0
+
+pub fn db_to_gain(db: f64) -> f64 {
+    if db <= DB_OFF { 0.0 } else { std.f64.pow(10.0, db / 20.0) }
+}
+
+pub fn gain_to_db(g: f64) -> f64 {
+    if g <= 0.000001 { DB_OFF } else { 20.0 * std.f64.log10(g) }
+}
+
+pub fn Mix.find(m: Mix, id: str) -> Option<u64> { m.strips.find_index { s => s.id == id } }
+
+pub fn Mix.free_slot(m: Mix) -> u64 {
+    let n: u64 = 0
+    while m.strips.find_index({ s => s.slot == n }).is_some() { n += 1 }
+    n
+}
+
+pub fn Mix.free_send_state(m: Mix) -> u64 {
+    let n: u64 = 0
+    while true {
+        let used = false
+        for s in m.strips {
+            for x in s.sends { if x.state == n { used = true } }
+        }
+        if !used { return n }
+        n += 1
+    }
+    n
+}
+
+pub fn Strip.is_track(s: Strip) -> bool { s.kind == "track" }
+
+/// Can `id` feed something that ends up feeding `id` again?
+pub fn Mix.reaches(m: Mix, from: str, to: str) -> bool {
+    let seen: Vec<str> = []
+    let todo: Vec<str> = [from.clone()]
+    while todo.len() > 0 {
+        let at = todo.pop() ?? ""
+        if at == to { return true }
+        if seen.contains(at) { continue }
+        if m.find(at) is .Some(i) {
+            if m.strips[i].out != "" { todo.push(m.strips[i].out.clone()) }
+            for x in m.strips[i].sends { todo.push(x.bus.clone()) }
+        }
+        seen.push(move at)
+    }
+    false
+}
+
+/// The smallest session that can record: two tracks, a vocal bus, a reverb bus, one
+/// headphone mix and the master.
+pub fn Session.starter(id: str, name: str) -> Session {
+    Session {
+        id: id.clone(), name: name.clone(), next_id: 2, cues: Cues { count: 1 }
+        mix: Mix {
+            strips: [
+                Strip {
+                    id: "voz", name: "Voz", kind: "track", slot: 0, input: 1, out: "voces", monitor: true, arm: true
+                    sends: [Send { bus: "hall", db: -18.0, post: true, state: 0 }, Send { bus: "cue1", db: 0.0, post: false, state: 1 }]
+                }
+                Strip {
+                    id: "guitarra", name: "Guitarra", kind: "track", slot: 1, input: 2, out: "master", monitor: true, arm: true
+                    sends: [Send { bus: "cue1", db: -6.0, post: false, state: 2 }]
+                }
+                Strip { id: "voces", name: "Voces", kind: "bus", slot: 2, out: "master" }
+                Strip { id: "hall", name: "Hall", kind: "bus", slot: 3, out: "master", fx: [Fx { id: 1, ..Fx.fresh("reverb").with("mix", 1.0) }] }
+                Strip { id: "cue1", name: "Audífonos 1", kind: "cue", slot: 4 }
+                Strip { id: "master", name: "Máster", kind: "master", slot: 5, hw: 1 }
+            ]
+        }
+    }
+}

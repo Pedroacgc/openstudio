@@ -1,0 +1,189 @@
+namespace bdaw
+
+priv fn with_clip() -> Studio {
+    let st = Studio.new(Session.starter("s", "S"))
+    for i in 0..st.session.mix.strips.len() { st.session.mix.strips[i].monitor = false; st.session.mix.strips[i].sends = []; st.session.mix.strips[i].fx = [] }
+    // Hard left gives the left side a gain of exactly one.
+    st.session.mix.strips[0].pan = -1.0
+    st.add_take([Clip { id: "c", strip: "voz", take: 1, file: "a.wav", start: 0, frames: 4800 }])
+    st
+}
+
+/// What the left side of the master plays from the start.
+priv fn played(st: Studio, media: Vec<f32>, blocks: u64) -> Vec<f32> fails { PlanError } {
+    let p = build_plan(st.session, Transport { play: true }, ["master"], [MediaRef { file: "a.wav", offset: 0, frames: media.len() }], 1)?
+    let r = Rig.new(64)
+    let out: Vec<f32> = []
+    for _b in 0..blocks { let _ = r.block(p, media, []); for i in 0..64u64 { out.push(r.taps[i]) } }
+    out
+}
+
+test "splitting changes nothing in the sound, and a moved half plays where it was put" {
+    let media = tone(1, 4800, 0)
+    let st = with_clip()
+    let whole = played(st, media, 80)?
+    let cut = ask(mut st, "1", op("clip_split", Args { clips: ["c"], pos: 1000 }))
+    assert cut.ok && st.session.mix.clips.len() == 2
+    assert played(st, media, 80)? == whole
+    let right = st.session.mix.clips[1].id.clone()
+    assert ask(mut st, "2", op("clip_move", Args { clips: [right.clone()], delta: 300 })).ok
+    let moved = played(st, media, 90)?
+    // Past its 2 ms edge, sample for sample.
+    for i in 1100..4800u64 { assert moved[i + 300] == media[i] }
+    for i in 1000..1300u64 { assert moved[i] == 0.0 }
+    assert ask(mut st, "3", op("undo", Args {})).ok && ask(mut st, "4", op("undo", Args {})).ok
+    assert played(st, media, 80)? == whole
+}
+
+test "trimming stays inside the audio and gives it back" {
+    let media = tone(1, 4800, 0)
+    let st = with_clip()
+    assert ask(mut st, "1", op("clip_trim", Args { clips: ["c"], pos: 1000, frames: 2000 })).ok
+    let a = played(st, media, 80)?
+    assert a[999] == 0.0 && a[2000] == media[2000] && a[3000] == 0.0
+    assert ask(mut st, "2", op("clip_trim", Args { clips: ["c"], pos: 1000, frames: 4000 })).code == "out_of_file"
+    assert ask(mut st, "3", op("clip_move", Args { clips: ["c"], delta: 1000 })).ok
+    // The audio would start at 1000 now.
+    assert ask(mut st, "4", op("clip_trim", Args { clips: ["c"], pos: 999, frames: 2000 })).code == "out_of_file"
+    assert ask(mut st, "5", op("clip_trim", Args { clips: ["c"], pos: 1000, frames: 4800 })).ok
+    assert st.session.mix.clips[0].offset == 0
+    assert ask(mut st, "6", op("clip_move", Args { clips: ["c"], delta: -1001 })).code == "out_of_range"
+    assert ask(mut st, "7", op("clip_move", Args { clips: ["c"], delta: std.i64.MIN })).code == "out_of_range"
+    assert ask(mut st, "8", op("clip_move", Args { clips: ["c"], track: "voces" })).code == "not_a_track"
+}
+
+test "the last region placed covers what is under it" {
+    let st = with_clip()
+    st.add_take([Clip { id: "d", strip: "voz", take: 2, file: "a.wav", start: 1000, frames: 500 }])
+    let h = st.session.mix.heard("voz")
+    assert h.len() == 3
+    let total: u64 = 0
+    for x in h { total += x.frames }
+    assert total == 4800
+    let media = tone(1, 4800, 0)
+    let a = played(st, media, 80)?
+    for i in 0..500u64 { assert a[1000 + i] == media[i] }
+}
+
+test "fades and gain shape the region" {
+    let ones: Vec<f32> = Vec.filled(4800, 0.5)
+    let st = with_clip()
+    assert ask(mut st, "1", op("clip_fade", Args { clips: ["c"], fade_in: .Some(480), fade_out: .Some(960) })).ok
+    assert ask(mut st, "2", op("clip_gain", Args { clips: ["c"], db: .Some(-6.0) })).ok
+    let a = played(st, ones, 80)?
+    let full = (0.5 * db_to_gain(-6.0)).to_f32()
+    assert a[0] < 0.001 && (a[2000] - full).abs() < 0.0001 && a[4799] < 0.001
+    assert (a[240] / full - 0.7071).abs() < 0.01
+}
+
+test "a removed channel leaves no loose ends and comes back whole" {
+    let st = with_clip()
+    let before = st.session.mix.clone()
+    assert ask(mut st, "1", op("strip_remove", Args { targets: ["voces", "voz"] })).ok
+    assert st.session.mix.clips.len() == 0 && st.session.mix.find("voces").is_none()
+    for s in st.session.mix.strips { assert s.out != "voces" }
+    st.add_take([Clip { id: "z", strip: "guitarra", take: 2, file: "b.wav", start: 0, frames: 10 }])
+    assert ask(mut st, "2", op("undo", Args {})).ok
+    assert st.session.mix.strips == before.strips && st.session.mix.clips.len() == 2
+    assert ask(mut st, "3", op("strip_remove", Args { targets: ["master"] })).code == "needs_master"
+}
+
+test "the metronome lands on every beat at any tempo" {
+    let st = with_clip()
+    st.session.mix.clips = []
+    assert ask(mut st, "1", op("tempo_set", Args { bpm: .Some(133.7), beats: 3 })).ok
+    assert ask(mut st, "2", op("click_set", Args { on: .Some(true) })).ok
+    let a = played(st, [], 3000)?
+    let beat = 48000.0 * 60.0 / 133.7
+    for k in 0..8u64 {
+        let at = std.f64.round(beat * k.to_f64()).to_u64()
+        let top: f32 = 0.0
+        for i in at..at + 200 { top = std.f32.max(top, a[i].abs()) }
+        assert top > 0.1
+        if k > 0 { for i in at - 2000..at - 2 { assert a[i].abs() < 0.0001 || i < at - 1900 } }
+    }
+}
+
+priv fn through(fx: Fx, hz: f64, amp: f64) -> f64 fails { PlanError } {
+    let st = with_clip()
+    st.session.mix.strips[0].fx = [fx.clone()]
+    st.session.upgrade()
+    let media: Vec<f32> = []
+    for i in 0..48000u64 { media.push((std.f64.sin(i.to_f64() * hz * std.f64.TAU / 48000.0) * amp).to_f32()) }
+    st.session.mix.clips[0].frames = 48000
+    let a = played(st, media, 700)?
+    // Power, not peak: at 12 kHz the samples miss the top of the wave.
+    let sum = 0.0
+    for i in 40000..44800u64 { sum += (a[i] * a[i]).to_f64() }
+    gain_to_db(std.f64.sqrt(sum / 2400.0)) - gain_to_db(amp)
+}
+
+test "the equaliser does what its curve says" {
+    for v in [[20.0f64, 0.0, 0.0, 1200.0, 0.0], [20.0f64, 6.0, -9.0, 1000.0, 4.0], [200.0f64, 0.0, 12.0, 3000.0, -12.0]] {
+        let f = Fx { kind: "eq", values: v.to_vec() }
+        for hz in [60.0f64, 1000.0, 3000.0, 12000.0] {
+            let got = through(f, hz, 0.1)?
+            let s = with_clip().session
+            s.mix.strips[0].fx = [f.clone()]
+            s.upgrade()
+            assert near(got, eq_db(48000, s.mix.strips[0].fx[0], hz), 0.15)
+        }
+    }
+}
+
+test "the compressor holds loud sound by its ratio and leaves quiet sound alone" {
+    let f = Fx { kind: "comp", values: [-20.0, 4.0, 1.0, 1000.0, 0.0] }
+    let quiet = through(f, 500.0, 0.05)?
+    assert near(quiet, 0.0, 0.01)
+    // 14 dB over the threshold at 4:1 leaves 3.5 dB over it.
+    let loud = through(f, 500.0, 0.5)?
+    assert near(loud, -10.5, 0.6)
+}
+
+test "the reverb fades 60 dB in the time asked and never grows" {
+    let st = with_clip()
+    st.session.mix.strips[0].fx = [Fx { kind: "reverb", values: [1.0, 0.0, 1.0] }]
+    st.session.upgrade()
+    let media: Vec<f32> = Vec.filled(4800, 0.0)
+    let seed: u32 = 7
+    for i in 0..4800u64 { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); media[i] = ((seed >> 8).to_f32() / 8388608.0 - 1.0) * 0.5 }
+    let a = played(st, media, 1500)?
+    let a0 = 0.0
+    let a1 = 0.0
+    for i in 0..4800u64 { a0 += (a[9600 + i] * a[9600 + i]).to_f64(); a1 += (a[9600 + 24000 + i] * a[9600 + 24000 + i]).to_f64() }
+    let drop = 10.0 * std.f64.log10(a1 / a0)
+    assert near(drop, -30.0, 4.0)
+    let top: f32 = 0.0
+    for x in a { top = std.f32.max(top, x.abs()) }
+    assert top < 1.5 && top > 0.02
+}
+
+test "effects make no heap allocation and follow undo" {
+    let st = with_clip()
+    for k in FX_KINDS { if st.session.mix.strips[0].fx.len() < MAX_CHAIN { assert ask(mut st, "a$k", op("fx_set", Args { targets: ["voz"], fx: k.clone(), on: .Some(true) })).ok } }
+    assert st.session.mix.strips[0].fx.len() == MAX_CHAIN
+    assert ask(mut st, "p", op("fx_set", Args { targets: ["voz"], fx: "eq", param: "b1.gain", value: .Some(99.0) })).code == "out_of_range"
+    assert ask(mut st, "q", op("fx_add", Args { targets: ["voz"], fx: "eq" })).code == "too_big"
+    let p = plan_of(st, ["master"])?
+    let r = Rig.new(64)
+    let _ = r.block(p, [], [])
+    let before = std.perf.heap_allocs()
+    for _k in 0..300u64 { let _ = r.block(p, [], []) }
+    assert std.perf.heap_allocs() == before
+    assert ask(mut st, "u", op("undo", Args {})).ok && st.session.mix.strips[0].fx.len() == MAX_CHAIN - 1
+}
+
+test "what was cut can be pasted, and undo brings the original back once" {
+    let st = with_clip()
+    assert ask(mut st, "1", op("clip_remove", Args { clips: ["c"] })).ok && st.session.mix.clips.len() == 0
+    assert ask(mut st, "2", op("clip_copy", Args { clips: ["c"], delta: 500 })).ok
+    assert st.session.mix.clips.len() == 1 && st.session.mix.clips[0].id != "c" && st.session.mix.clips[0].start == 500 && st.session.mix.clips[0].frames == 4800
+    assert ask(mut st, "3", op("undo", Args {})).ok && st.session.mix.clips.len() == 0
+    assert ask(mut st, "4", op("undo", Args {})).ok && st.session.mix.clips.len() == 1 && st.session.mix.clips[0].id == "c"
+    assert ask(mut st, "5", op("clip_copy", Args { clips: ["nunca"], delta: 500 })).code == "unknown_clip"
+    // Not into a channel that is protected or gone.
+    assert ask(mut st, "6", op("clip_remove", Args { clips: ["c"] })).ok
+    assert ask(mut st, "7", op("lock_set", Args { targets: ["voz"], on: .Some(true) })).ok
+    assert ask(mut st, "8", op("clip_copy", Args { clips: ["c"] })).code == "locked"
+    assert st.session.mix.clips.len() == 0
+}

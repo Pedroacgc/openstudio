@@ -1,0 +1,480 @@
+/// The page and control channel for phones, over HTTP and WebSocket. One thread per connection,
+/// none of them near the audio thread. It listens on this computer only unless told otherwise,
+/// because traffic is not encrypted yet.
+namespace bdaw_app
+
+/// Someone who paired. The cookie holds `secret`.
+pub struct Guest {
+    pub id: str
+    secret: str
+    pub name: str
+    pub role: str
+    pub cue: str
+    /// What it is listening to now, and how many connections it has open.
+    pub source: str = ""
+    pub online: u64 = 0
+}
+
+pub struct Door {
+    /// Pairing code on screen, valid once and for a short time.
+    pub code: str = ""
+    expires_ns: u64 = 0
+    /// What the next guest may do: `ingeniero`, `operador`, `musico` (with `cue`) or `oyente`.
+    pub role: str = "ingeniero"
+    pub cue: str = ""
+    pub guests: Vec<Guest> = []
+    tries: u64 = 0
+    made: u64 = 0
+    /// Exact values accepted in the Host header, which stops other sites from reaching us by name.
+    hosts: Vec<str>
+}
+
+const CODE_TTL_NS: u64 = 180_000_000_000
+const MAX_TRIES: u64 = 8
+const MAX_HEAD: u64 = 8192
+const MAX_MSG: u64 = 65536
+const MAX_BACKLOG: u64 = 262_144
+
+pub fn Door.new(hosts: Vec<str>) -> Door { Door { hosts: hosts.clone() } }
+
+priv fn random_hex(n: u64) -> str needs { std.sys.Random } {
+    let b: Vec<u8> = std.sys.Random.bytes(n) ?? []
+    // Without randomness there is no pairing at all.
+    if b.len() == n { std.enc.hex_str(b) } else { "" }
+}
+
+/// Makes a new code and cancels the previous one.
+pub fn Door.open_code(mut d: Door, role: str, cue: str, now_ns: u64) -> str needs { std.sys.Random } {
+    d.code = random_hex(8)
+    d.expires_ns = now_ns + CODE_TTL_NS
+    d.tries = 0
+    d.role = role.clone()
+    d.cue = if role == "musico" { cue.clone() } else { "" }
+    d.code.clone()
+}
+
+/// The code to display, or empty once it was used or expired.
+pub fn Door.shown(d: Door, now_ns: u64) -> str { if now_ns < d.expires_ns { d.code.clone() } else { "" } }
+
+/// Swaps a valid code for a new secret.
+pub fn Door.pair(mut d: Door, code: str, name: str, now_ns: u64) -> Option<str> needs { std.sys.Random } {
+    if d.code == "" || now_ns >= d.expires_ns || d.tries >= MAX_TRIES { return .None }
+    if !std.crypto.ct_eq(code, d.code) { d.tries += 1; return .None }
+    d.code = ""
+    let secret = random_hex(32)
+    if secret == "" { return .None }
+    d.made += 1
+    d.guests.push(Guest { id: "celular-${d.made}", secret: secret.clone(), name: name.clone(), role: d.role.clone(), cue: d.cue.clone() })
+    .Some(secret)
+}
+
+pub fn Door.who(d: Door, secret: str) -> Option<bdaw.Actor> {
+    for g in d.guests { if secret != "" && std.crypto.ct_eq(g.secret, secret) {
+        return .Some(match g.role {
+            "ingeniero" => bdaw.Actor.owner(g.id)
+            "operador" => bdaw.Actor.operator(g.id)
+            // Without a mix there is nothing they may move or hear.
+            "musico" => bdaw.Actor.musician(g.id, if g.cue == "" { "ninguna" } else { g.cue.clone() })
+            _ => bdaw.Actor.listener(g.id)
+        })
+    } }
+    .None
+}
+
+/// Cuts one device off. Its connection closes on its next round, a few milliseconds later.
+pub fn Door.revoke(mut d: Door, id: str) -> bool {
+    let n = d.guests.len()
+    d.guests.retain { g => g.id != id }
+    d.guests.len() < n
+}
+
+priv fn Door.note(mut d: Door, id: str, source: str, more: i64) {
+    for i in 0..d.guests.len() {
+        if d.guests[i].id != id { continue }
+        d.guests[i].source = source.clone()
+        if more > 0 { d.guests[i].online += 1 }
+        if more < 0 && d.guests[i].online > 0 { d.guests[i].online -= 1 }
+    }
+}
+
+/// The word people see for a role.
+pub fn role_words(role: str) -> str {
+    match role { "ingeniero" => "Ingeniero", "operador" => "Operador", "musico" => "Músico", _ => "Oyente" }
+}
+
+pub fn Door.revoke_all(mut d: Door) { d.guests.clear(); d.code = "" }
+
+struct Head { method: str, path: str, host: str, origin: str, cookie: str, ws_key: str, length: u64 }
+
+priv fn read_head(text: str) -> Option<Head> {
+    let lines = text.split("\r\n")
+    let first = lines[0].split(" ")
+    if first.len() != 3 || !first[2].starts_with("HTTP/1.") { return .None }
+    let h = Head { method: first[0].clone(), path: first[1].clone(), host: "", origin: "", cookie: "", ws_key: "", length: 0 }
+    for i in 1..lines.len() {
+        let .Ok(c) = (try lines[i].find(":")) else { continue }
+        let raw = lines[i][0..c].clone()
+        let name = std.text.ascii_lower_str(raw)
+        let value = lines[i][c + 1..lines[i].len()].trim().clone()
+        match name {
+            "host" => h.host = value
+            "origin" => h.origin = value
+            "sec-websocket-key" => h.ws_key = value
+            "content-length" => h.length = std.num.parse_u64(value) ?? std.u64.MAX
+            "cookie" => for part in value.split(";") {
+                let p = part.trim().clone()
+                if p.starts_with("bdaw=") { h.cookie = p[5..p.len()].clone() }
+            }
+            _ => {}
+        }
+    }
+    .Some(h)
+}
+
+priv fn answer(fd: std.os.Fd, status: str, kind: str, extra: str, body: [u8]) needs { std.sys.Net } {
+    let head = "HTTP/1.1 $status\r\nContent-Type: $kind\r\nContent-Length: ${body.len()}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'\r\n$extra\r\n"
+    let out = std.bytes.Bytes.new()
+    out.push_str(head)
+    out.push_bytes(body)
+    std.sys.Net.send(fd, out.view_of()) ?? ()
+}
+
+@derive(std.Json)
+struct PairAsk { code: str, name: str = "" }
+
+/// How many devices can be connected at once. Fixed, so a flood of connections cannot grow it.
+const DOORMEN: u64 = 12
+
+/// Accepts connections until the core stops.
+pub fn serve(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, listener: std.os.Fd)
+    needs { Audio, std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    std.sys.Net.set_nonblocking(listener, true) ?? ()
+    scope {
+        let on: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..DOORMEN { on.push(fork { attend(live, door, listener) }) }
+        for t in move on { (move t).join() }
+    }
+}
+
+priv fn attend(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, listener: std.os.Fd)
+    needs { Audio, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    while std.sync.Shared.with_mutex(live, { c => c.running }) {
+        match (try std.sys.Net.accept_nonblocking(listener)) {
+            .Ok(fd) => {
+                std.sys.Net.set_nonblocking(fd, true) ?? ()
+                connection(live, door, fd)
+                std.sys.Net.close_quiet(move fd)
+            }
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(10))
+        }
+    }
+}
+
+/// Reads the request head and, for a small POST, its body.
+priv fn read_request(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> Option<(Head, u64)> needs { Audio, std.sys.Net, std.sys.Clock } {
+    let until = Audio.now() + 5_000_000_000
+    while Audio.now() < until {
+        let e = std.bytes.find(rx.view_of(), 0, rx.len(), "\r\n\r\n")
+        if e < rx.len() {
+            let text = std.text.from_utf8_slice(rx.view_of()[0..e]) ?? ""
+            let .Some(h) = read_head(text) else { return .None }
+            if h.length > 4096 { return .None }
+            if rx.len() >= e + 4 + h.length { return .Some((h, e + 4)) }
+        } else if rx.len() > MAX_HEAD { return .None }
+        match (try std.sys.Net.recv_upto(fd, mut rx, 4096)) {
+            .Ok(n) => if n == 0 { return .None }
+            .Err(x) => if x.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(2)) } else { return .None }
+        }
+    }
+    .None
+}
+
+priv fn connection(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, fd: std.os.Fd)
+    needs { Audio, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let rx = std.bytes.Bytes.new()
+    let .Some(got) = read_request(fd, mut rx) else { return }
+    let (h, body_at) = move got
+    let known = std.sync.Shared.with_mutex(door, { d => d.hosts.contains(h.host) })
+    if !known { answer(fd, "421 Misdirected Request", "text/plain", "", "Host no permitido"); return }
+    let same = h.origin == "http://${h.host}"
+    if h.method == "GET" && h.path == "/" {
+        answer(fd, "200 OK", "text/html; charset=utf-8", "", PAGE)
+    } else if h.method == "POST" && h.path == "/pair" {
+        if !same { answer(fd, "403 Forbidden", "text/plain", "", "Origen no permitido"); return }
+        let text = std.text.from_utf8_slice(rx.view_of()[body_at..body_at + h.length]) ?? ""
+        let secret: Option<str> = match (try std.json.decode<PairAsk>(text)) {
+            .Ok(p) => {
+                let now = Audio.now()
+                let who = if p.name.len() > 60 { "Celular" } else { p.name.clone() }
+                // Drawn inside the lock, so a code can never be used twice.
+                std.sync.Shared.with_mutex(door, { mut d => d.pair(p.code, who, now) })
+            }
+            .Err(_) => .None
+        }
+        if secret is .Some(s) {
+            answer(fd, "204 No Content", "text/plain", "Set-Cookie: bdaw=$s; HttpOnly; SameSite=Strict; Path=/\r\n", "")
+        } else {
+            std.sys.Clock.sleep(std.time.millis(300))
+            answer(fd, "403 Forbidden", "text/plain", "", "Código inválido o vencido")
+        }
+    } else if h.method == "GET" && h.path == "/ws" {
+        if !same { answer(fd, "403 Forbidden", "text/plain", "", "Origen no permitido"); return }
+        let accept = http.websocket_accept_key(h.ws_key)
+        let who = std.sync.Shared.with_mutex(door, { d => d.who(h.cookie) })
+        if who.is_none() || accept == "" { answer(fd, "401 Unauthorized", "text/plain", "", "Vincula este dispositivo"); return }
+        std.sys.Net.send(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n") ?? ()
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(rx.view_of()[body_at..rx.len()])
+        talk(live, door, fd, h.cookie, mut rest)
+    } else {
+        answer(fd, "404 Not Found", "text/plain", "", "No existe")
+    }
+}
+
+/// What a phone sends. `at_ms` is this computer's clock as the phone estimates it.
+@derive(std.Json)
+struct Say {
+    kind: str
+    at_ms: u64 = 0
+    source: str = ""
+    strip: str = ""
+    t: f64 = 0.0
+    req: Option<bdaw.Request> = .None
+}
+
+@derive(std.Json) struct PhoneKnob { key: str, label: str, value: f64, lo: f64, hi: f64, log: bool, unit: str }
+@derive(std.Json) struct PhoneFx { strip: str, id: u64, kind: str, name: str, on: bool, knobs: Vec<PhoneKnob> }
+
+/// The main controls: the gain of each equaliser band in use, or the first four of the others.
+priv fn phone_fx(strip: str, f: bdaw.Fx) -> PhoneFx {
+    let ps = bdaw.fx_params(f.kind)
+    let knobs: Vec<PhoneKnob> = []
+    if f.kind == "eq" {
+        for b in 0..bdaw.EQ_BANDS {
+            let k = bdaw.EQ_AT + b * bdaw.EQ_F
+            if f.values[k] < 0.5 || knobs.len() == 8 { continue }
+            let i = if has_gain(f.values[k + bdaw.E_SHAPE]) { k + bdaw.E_GAIN } else { k + bdaw.E_HZ }
+            knobs.push(PhoneKnob { key: ps[i].key.clone(), label: if i == k + bdaw.E_HZ { ["", "", "Corte grave", "", "Corte agudo", "Pasa banda", "Muesca", "", "", ""][std.num.min(9, f.values[k + bdaw.E_SHAPE].to_u64())].clone() } else { param_words(ps[k + bdaw.E_HZ], f.values[k + bdaw.E_HZ]) }, value: f.values[i], lo: ps[i].lo, hi: ps[i].hi, log: ps[i].log, unit: ps[i].unit.clone() })
+        }
+    } else {
+        for i in bdaw.V0..ps.len() {
+            if ps[i].unit == "on" || ps[i].unit == "pick" || ps[i].group == "Mezcla" || ps[i].group == "Referencia" || ps[i].key.starts_with("x") || ps[i].key == "bands" || knobs.len() == 4 { continue }
+            knobs.push(PhoneKnob { key: ps[i].key.clone(), label: ps[i].label.clone(), value: f.values[i], lo: ps[i].lo, hi: ps[i].hi, log: ps[i].log, unit: ps[i].unit.clone() })
+        }
+    }
+    PhoneFx { strip: strip.clone(), id: f.id, kind: f.kind.clone(), name: f.label(), on: f.on, knobs }
+}
+
+/// Channels without the values of their effects, which are many and go apart.
+priv fn light_strips(m: bdaw.Mix) -> Vec<bdaw.Strip> {
+    let all = m.strips.clone()
+    for i in 0..all.len() { all[i].fx = []; for k in 0..all[i].lanes.len() { all[i].lanes[k].dots = [] } }
+    all
+}
+priv fn phone_chains(m: bdaw.Mix) -> Vec<PhoneFx> {
+    let out: Vec<PhoneFx> = []
+    for s in m.strips { for f in s.fx { out.push(phone_fx(s.id, f)) } }
+    out
+}
+
+@derive(std.Json)
+struct Snapshot {
+    kind: str = "session"
+    you: str
+    may: Vec<str>
+    /// A musician's own mix, or empty.
+    cue: str
+    name: str
+    bpm: f64
+    beats: u64
+    click: bool
+    cues: bdaw.Cues
+    rate: u64
+    revision: u64
+    play: bool
+    take: u64
+    strips: Vec<bdaw.Strip>
+    /// Effects with only the controls that fit on a phone.
+    fx: Vec<PhoneFx>
+    takes: u64
+    can_undo: bool
+    simulated: bool
+    notes: Vec<str>
+}
+
+/// Where the curves have the controls now, only for channels with curves.
+@derive(std.Json) struct NowStrip { id: str, db: f64, pan: f64, mute: bool, sends: Vec<bdaw.Send>, fx: Vec<PhoneFx> }
+@derive(std.Json) struct SayNow { kind: str = "now", strips: Vec<NowStrip> }
+
+priv fn now_strips(c: Core, pos: u64) -> Vec<NowStrip> {
+    let out: Vec<NowStrip> = []
+    if c.studio.session.mix.strips.find_index({ s => s.lanes.len() > 0 }).is_none() { return out }
+    let m = c.studio.sounding().mix
+    for i in 0..m.strips.len() {
+        if m.strips[i].lanes.len() == 0 { continue }
+        let s = m.as_heard(i, pos, c.studio.session.rate)
+        out.push(NowStrip { id: s.id.clone(), db: s.db, pan: s.pan, mute: s.mute, sends: s.sends.clone(), fx: [phone_fx(s.id, f) for f in s.fx] })
+    }
+    out
+}
+
+@derive(std.Json) struct SayReply { kind: str = "reply", reply: bdaw.Reply }
+@derive(std.Json) struct SayDiagnosis { kind: str = "diagnosis", revision: u64, diagnosis: bdaw.Diagnosis }
+@derive(std.Json) struct SayPong { kind: str = "pong", t: f64, now_ms: u64 }
+@derive(std.Json) struct SayListen { kind: str = "listening", source: str, rate: u64, ok: bool }
+
+/// A command older than this is dropped. After Wi-Fi returns, TCP can still deliver old ones.
+const LATE_MS: u64 = 2000
+
+priv fn text_frame(mut out: std.bytes.Bytes, s: str) { http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_TEXT, s, .None) }
+
+/// Serves one paired device until it leaves, is revoked or the core stops.
+priv fn talk(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, fd: std.os.Fd,
+    secret: str, mut rx: std.bytes.Bytes) needs { Audio, std.sys.Net, std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    let sent: u64 = 0
+    let seen_revision: u64 = 0
+    let seen_notes: u64 = 0
+    let next_meters: u64 = 0
+    let next_now: u64 = 0
+    let last_now = ""
+    let tap: Option<u64> = .None
+    let cursor: u64 = 0
+    let seq: u32 = 0
+    let pcm: Vec<f32> = Vec.filled(9600, 0.0)
+    let st: Vec<u64> = Vec.filled(ST_LEN, 0)
+    let levels: Vec<f32> = Vec.filled(bdaw.meter_len(), 0.0)
+    let me = std.sync.Shared.with_mutex(door, { mut d =>
+        let id = if d.who(secret) is .Some(a) { a.id.clone() } else { "" }
+        d.note(id, "", 1)
+        id
+    })
+    defer std.sync.Shared.with_mutex(door, { mut d => d.note(me, "", -1) })
+    defer std.sync.Shared.with_mutex(live, { mut c => c.left(me) })
+    defer if tap is .Some(t) { std.sync.Shared.with_mutex(live, { mut c => c.unlisten(t) }) }
+    while true {
+        // Asked every round, so revoking takes effect at once.
+        let .Some(who) = std.sync.Shared.with_mutex(door, { d => d.who(secret) }) else { return }
+
+        match (try std.sys.Net.recv_upto(fd, mut rx, 16384)) {
+            .Ok(n) => if n == 0 { return }
+            .Err(x) => if !(x.kind is .WouldBlock) { return }
+        }
+        while true {
+            match http.ws_decode_frame(rx.view_of(), MAX_MSG) {
+                .Incomplete => break
+                .TooLarge { .. } => return
+                .Malformed => return
+                .Frame { frame, consumed } => {
+                    let rest = rx.view_of()[consumed..rx.len()].to_vec()
+                    rx.clear()
+                    rx.push_bytes(rest)
+                    if !frame.masked || !frame.fin || frame.opcode == http.WS_OPCODE_CLOSE { return }
+                    if frame.opcode == http.WS_OPCODE_PING {
+                        http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_PONG, frame.payload, .None)
+                        continue
+                    }
+                    if frame.opcode != http.WS_OPCODE_TEXT { continue }
+                    let text = std.text.from_utf8(frame.payload) ?? ""
+                    let .Ok(say) = (try std.json.decode<Say>(text)) else { return }
+                    let now_ms = Audio.now() / 1_000_000
+                    match say.kind {
+                        "ping" => text_frame(mut out, std.json.encode(SayPong { t: say.t, now_ms }))
+                        "do" => if say.req is .Some(req) {
+                            let reply = if say.at_ms + LATE_MS < now_ms {
+                                bdaw.Reply { ok: false, code: "late", message: "La orden llegó tarde y no se ejecutó", request_id: req.request_id.clone() }
+                            } else {
+                                std.sync.Shared.with_mutex(live, { mut c => c.handle(who, req) })
+                            }
+                            text_frame(mut out, std.json.encode(SayReply { reply }))
+                        }
+                        "diagnose" => {
+                            let d = std.sync.Shared.with_mutex(live, { c => SayDiagnosis { revision: c.studio.session.revision, diagnosis: c.diagnose(say.strip) } })
+                            text_frame(mut out, std.json.encode(d))
+                        }
+                        "listen" => {
+                            if tap is .Some(t) { std.sync.Shared.with_mutex(live, { mut c => c.unlisten(t) }) }
+                            tap = .None
+                            cursor = 0
+                            if say.source != "" && who.may_hear(say.source) { tap = std.sync.Shared.with_mutex(live, { mut c => c.listen(say.source) }) }
+                            let heard = if tap.is_some() { say.source.clone() } else { "" }
+                            std.sync.Shared.with_mutex(door, { mut d => d.note(who.id, heard, 0) })
+                            Audio.status(mut st)
+                            text_frame(mut out, std.json.encode(SayListen { source: say.source.clone(), rate: st[ST_RATE], ok: tap.is_some() }))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        let snap = std.sync.Shared.with_mutex(live, { c =>
+            let s = c.studio.session
+            if !c.running || (s.revision == seen_revision && c.notes.len() == seen_notes) { Option<Snapshot>.None } else {
+                Option.Some(Snapshot {
+                    you: who.id.clone(), may: who.needs.clone(), cue: who.cue.clone(), name: s.name.clone(), rate: s.rate, revision: s.revision
+                    play: c.studio.transport.play, take: c.studio.transport.rec, strips: light_strips(s.mix), fx: phone_chains(s.mix), bpm: s.mix.bpm, beats: s.mix.beats, click: s.mix.click, cues: s.cues, takes: s.next_take - 1
+                    can_undo: c.studio.undo.len() > 0, simulated: false, notes: c.notes.clone()
+                })
+            }
+        })
+        Audio.status(mut st)
+        if snap is .Some(s) {
+            seen_revision = s.revision
+            last_now = ""
+            next_now = 0
+            seen_notes = s.notes.len()
+            text_frame(mut out, std.json.encode(Snapshot { simulated: st[ST_KIND] == 0, ..s.clone() }))
+        }
+        if !std.sync.Shared.with_mutex(live, { c => c.running }) { return }
+
+        let now = Audio.now()
+        let backlog = out.len() - sent
+        if now >= next_meters && backlog < MAX_BACKLOG {
+            next_meters = now + 40_000_000
+            Audio.meters(mut levels)
+            let b = std.bytes.Bytes.new()
+            b.push_u32_le(2)
+            b.push_u32_le((st[ST_PLAYING] + 2 * std.num.min(st[ST_REC], 1)).to_u32())
+            b.push_u64_le(st[ST_POS])
+            let slots = std.sync.Shared.with_mutex(live, { c =>
+                let n: u64 = 0
+                for s in c.studio.session.mix.strips { n = std.num.max(n, s.slot + 1) }
+                n
+            })
+            for i in 0..slots * bdaw.METER_SLOT { b.push_u32_le(levels[i].to_bits()) }
+            http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_BINARY, b.view_of(), .None)
+        }
+        // Faders of the phone follow their curves too.
+        if now >= next_now && backlog < MAX_BACKLOG {
+            next_now = now + 80_000_000
+            let strips = std.sync.Shared.with_mutex(live, { c => now_strips(c, st[ST_POS]) })
+            if strips.len() > 0 {
+                let text = std.json.encode(SayNow { strips })
+                if text != last_now { text_frame(mut out, text); last_now = text }
+            }
+        }
+        if tap is .Some(t) {
+            if backlog > MAX_BACKLOG { cursor = 0 }
+            let n = if backlog > MAX_BACKLOG { 0 } else { Audio.tap(t.to_u32(), mut cursor, mut pcm) }
+            if n > 0 {
+                let b = std.bytes.Bytes.new()
+                b.push_u32_le(1)
+                b.push_u32_le(seq)
+                b.push_u64_le(cursor - n)
+                for i in 0..n * 2 { b.push_u32_le(pcm[i].to_bits()) }
+                seq = seq.wrapping_add(1)
+                http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_BINARY, b.view_of(), .None)
+            }
+        }
+
+        while sent < out.len() {
+            match (try std.sys.Net.send_from(fd, out, sent)) {
+                .Ok(n) => sent += n
+                .Err(x) => { if !(x.kind is .WouldBlock) { return }; break }
+            }
+        }
+        if sent == out.len() { out.clear(); sent = 0 }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}

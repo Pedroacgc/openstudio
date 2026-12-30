@@ -1,0 +1,232 @@
+/// Cycle and punch over the ruler, and the takes under each track.
+namespace bdaw_app
+
+/// Height of the row where a cycle is drawn, of the punch under it, and of a take.
+const BAND_H: f32 = 14.0
+const PUNCH_H: f32 = 11.0
+const TAKE_H: f32 = 34.0
+const PUNCH: u32 = 0xE5656B
+
+/// How tall the ruler is: the punch has its own row while it is on.
+pub fn ruler_h(d: Desk) -> f32 { if d.s.cues.punch.on { 44.0 + PUNCH_H } else { 44.0 } }
+
+/// Whether a drag that began `y` points down the ruler changes the punch, the cycle or neither.
+pub fn band_at(d: Desk, y: f32) -> u64 { if y < BAND_H { 1 } else if d.s.cues.punch.on && y < BAND_H + PUNCH_H { 2 } else { 0 } }
+
+/// The stretch a hand makes going from `a` to `b` seconds. Near an edge it moves the edge, inside it
+/// moves the whole, and anywhere else it draws a new one. `per` is points in a second.
+pub fn stretched(d: Desk, was: bdaw.Stretch, a: f64, b: f64, per: f32) -> bdaw.Stretch {
+    let r = d.s.rate.to_f64()
+    let (from, to) = (was.from.to_f64() / r, was.to.to_f64() / r)
+    let near = 7.0 / per.to_f64()
+    let least = bdaw.CYCLE_MIN.to_f64() / r
+    let (x, y) = (from, to)
+    if was.on && std.f64.abs(a - from) < near { x = std.f64.min(snapped(d, per, b), to - least) }
+    else if was.on && std.f64.abs(a - to) < near { y = std.f64.max(snapped(d, per, b), from + least) }
+    else if was.on && a > from && a < to { x = snapped(d, per, from + b - a); y = x + to - from }
+    else {
+        x = snapped(d, per, std.f64.min(a, b))
+        y = std.f64.max(snapped(d, per, std.f64.max(a, b)), x + least)
+    }
+    bdaw.Stretch { on: true, from: std.f64.round(std.f64.max(0.0, x) * r).to_u64(), to: std.f64.round(std.f64.max(0.0, y) * r).to_u64() }
+}
+
+/// Draws the cycle and the punch on the ruler, as they would be if the hand let go now.
+pub fn draw_stretches(d: Desk, s: Span, lane_w: f32, mut v: ui.View<Msg>) {
+    let _ = v.paint_rect(block(0.0, 0.0, lane_w, BAND_H, rgb(0x131416), 0.0))
+    let sets: [(bdaw.Stretch, u32, f32, f32, str); 2] = [(d.s.cues.cycle, CAP, 0.0, BAND_H, "Ciclo"), (d.s.cues.punch, PUNCH, BAND_H, PUNCH_H, "Punch")]
+    for k in 0..2u64 {
+        let c = sets[k].0
+        if d.rule is .Some(q) { if q.0 == k + 1 { c = q.1 } }
+        if c.to <= c.from || (k == 1 && !c.on) { continue }
+        let rate = d.s.rate.to_f32()
+        let x = (c.from.to_f32() / rate - s.left) * s.per
+        let w = (c.to - c.from).to_f32() / rate * s.per
+        if x > lane_w || x + w < 0.0 { continue }
+        let (a, b) = (std.f32.max(x, -4.0), std.f32.min(x + w, lane_w + 4.0))
+        let ink = rgb(sets[k].1)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: a, y: sets[k].2 + 1.0, w: b - a, h: sets[k].3 - 2.0 }, fill: if c.on { ink } else { ink.with_alpha(0.10) }, radius: 4.0, border_w: 1.0, border_color: ink.with_alpha(if c.on { 1.0 } else { 0.45 }) })
+        if b - a > 46.0 { let _ = v.paint_text(sets[k].4, ui.PaintText { at: ui.Rect { x: std.f32.max(a, 0.0) + 7.0, y: sets[k].2 + (sets[k].3 - 11.0) / 2.0 - 0.5, w: 60.0, h: 12.0 }, color: if c.on { rgb(0x14110B) } else { ink.with_alpha(0.7) }, font: face(9.5, ui.FACE_SEMIBOLD) }) }
+    }
+}
+
+/// Shades on a lane what a punch will replace, and marks the ends of the cycle.
+pub fn shade_lane(d: Desk, s: Span, armed: bool, lane_w: f32, lane_h: f32, mut v: ui.View<Msg>) {
+    let rate = d.s.rate.to_f32()
+    let c = d.s.cues
+    if c.cycle.on { for e in [c.cycle.from, c.cycle.to] {
+        let x = (e.to_f32() / rate - s.left) * s.per
+        if x >= 0.0 && x <= lane_w { let _ = v.paint_rect(block(x, 0.0, 1.0, lane_h, rgb(CAP).with_alpha(0.45), 0.0)) }
+    } }
+    if c.punch.on && armed {
+        let x = std.f32.max(0.0, (c.punch.from.to_f32() / rate - s.left) * s.per)
+        let to = std.f32.min(lane_w, (c.punch.to.to_f32() / rate - s.left) * s.per)
+        if to > x { let _ = v.paint_rect(block(x, 0.0, to - x, lane_h, rgb(PUNCH).with_alpha(0.07), 0.0)) }
+    }
+}
+
+pub fn takes_in(m: bdaw.Mix, strip: str) -> Vec<bdaw.Clip> { [c.clone() for c in m.takes if c.strip == strip] }
+
+/// Height that what shows under a track takes: its curve and its takes.
+pub fn takes_h(d: Desk, strip: str) -> f32 {
+    let curve = if d.curves { CURVE_H } else { 0.0 }
+    if d.open != strip { return curve }
+    let n: u64 = 0
+    for c in d.s.mix.takes { if c.strip == strip { n += 1 } }
+    curve + n.to_f32() * TAKE_H
+}
+
+/// How many tracks away from track `strip` a point `y` points below its top is.
+pub fn lanes_away(d: Desk, strip: str, y: f32, lane_h: f32) -> i64 {
+    let ids: Vec<str> = [x.id.clone() for x in d.s.mix.strips if x.kind == "track"]
+    let k = (ids.find_index({ x => x == strip }) ?? 0).to_i64()
+    let (at, left) = (k, y)
+    while left < 0.0 && at > 0 { at -= 1; left += lane_h + takes_h(d, ids[at.to_u64()]) }
+    while at + 1 < ids.len().to_i64() && left >= lane_h + takes_h(d, ids[at.to_u64()]) { left -= lane_h + takes_h(d, ids[at.to_u64()]); at += 1 }
+    at - k
+}
+
+pub fn take_words(c: bdaw.Clip) -> str { if c.name != "" { c.name.clone() } else if c.lap > 0 { "Toma ${c.take}, vuelta ${c.lap}" } else { "Toma ${c.take}" } }
+
+/// The takes of a track, one under another. What sounds is bright. Sliding over a part of one puts
+/// that part on the track.
+pub fn draw_takes(d: Desk, f: Frame, i: u64, s: Span, at: f32, lane_w: f32, mut v: ui.View<Msg>) {
+    let t = d.s.mix.strips[i]
+    let tint = tint_of(d.s.mix, i)
+    let rate = d.s.rate.to_f32()
+    let all = takes_in(d.s.mix, t.id)
+    let heard = d.s.mix.heard(t.id)
+    for n in 0..all.len() {
+        let c = all[n]
+        v.row_ix(5000 + i * 200 + n, ui.Box { h: .Fixed { pt: TAKE_H } }) { mut v =>
+            v.row("head", ui.Box { w: .Fixed { pt: f.head }, h: .Fill, align: .Center, gap: 2.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: panel(mut v, 0x1B1D22) }) { mut v =>
+                let _ = v.paint_rect(block(0.0, 0.0, 3.0, TAKE_H, rgb(tint).with_alpha(0.5), 0.0))
+                let _ = v.paint_rect(block(0.0, TAKE_H - 1.0, f.head, 1.0, rgb(BG), 0.0))
+                v.text_box("n", if f.head > 200.0 || c.name != "" { take_words(c) } else if c.lap > 0 { "${c.take}.${c.lap}" } else { "${c.take}" }, .Fill, .Fixed { pt: 15.0 }, words(mut v, 11.5, 0xC6C8CB, ui.FACE_MEDIUM))
+                bare(mut v, "use", .Check, "Usar toda la ${take_words(c)}", INK, 24.0, .Pick1 { take: c.id.clone() })
+                bare(mut v, "off", .Trash, "Quitar ${take_words(c)} de la lista. El audio se queda en la carpeta", DIM, 24.0, .DropTake { take: c.id.clone() })
+            }
+            v.stack("lane", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(rgb(0x0C0D0E)) }) }) { mut v =>
+                let _ = v.paint_rect(block(0.0, TAKE_H - 1.0, lane_w, 1.0, rgb(0x17181A), 0.0))
+                let x = (c.start.to_f32() / rate - s.left) * s.per
+                let w = std.f32.max(2.0, c.frames.to_f32() / rate * s.per)
+                let _ = v.paint_rect(block(x, 3.0, w, TAKE_H - 7.0, ui.Color.over_srgb(rgb(0x0C0D0E), rgb(tint), 0.13), 4.0))
+                for wv in d.waves { if wv.file == c.file { small_wave(wv.peaks, c, x, w, lane_w, 0x6C7075, mut v) } }
+                for h in heard {
+                    let o = d.s.mix.clips[h.clip]
+                    if o.file != c.file || o.start + c.offset != c.start + o.offset { continue }
+                    // Two passes of one file never overlap, but a region may reach out of its pass.
+                    let (a, b) = (std.num.max(h.start, c.start), std.num.min(h.start + h.frames, c.end()))
+                    if b <= a { continue }
+                    let part = bdaw.Clip { start: a, offset: c.offset + a - c.start, frames: b - a, ..c.clone() }
+                    let px = (a.to_f32() / rate - s.left) * s.per
+                    let pw = std.f32.max(2.0, (b - a).to_f32() / rate * s.per)
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: px, y: 3.0, w: pw, h: TAKE_H - 7.0 }, fill: ui.Color.over_srgb(rgb(0x0C0D0E), rgb(tint), 0.45), radius: 4.0, border_w: 1.0, border_color: rgb(tint) })
+                    for wv in d.waves { if wv.file == c.file { small_wave(wv.peaks, part, px, pw, lane_w, 0xF1F2F4, mut v) } }
+                }
+                if d.swipe is .Some(q) { if q.0 == c.id {
+                    let (a, b) = d.swiped(c, q.1, q.2, s.per)
+                    let px = (a.to_f32() / rate - s.left) * s.per
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: px, y: 2.0, w: (b - a).to_f32() / rate * s.per, h: TAKE_H - 5.0 }, fill: rgb(INK).with_alpha(0.22), radius: 4.0, border_w: 1.5, border_color: rgb(INK) })
+                } }
+                let _ = v.paint_rect(block(at, 0.0, 1.0, TAKE_H, rgb(INK).with_alpha(0.6), 0.0))
+                v.on_drag { ev =>
+                    let (a, b) = ((s.left + (ev.start_x - ev.rect.x) / s.per).to_f64(), (s.left + (ev.x - ev.rect.x) / s.per).to_f64())
+                    match ev.kind {
+                        .Cancel => Option.Some(Msg.Swipe { take: "", a: 0.0, b: 0.0, done: false, per: s.per })
+                        .End => .Some(Msg.Swipe { take: c.id.clone(), a, b, done: true, per: s.per })
+                        _ => if std.f32.abs(ev.x - ev.start_x) >= 4.0 { .Some(Msg.Swipe { take: c.id.clone(), a, b, done: false, per: s.per }) } else { .None }
+                    }
+                }
+                v.describe_label("${take_words(c)}. Desliza sobre la parte que quieres oír")
+            }
+        }
+    }
+}
+
+/// The part of a take between two places of the hand, on the grid.
+pub fn Desk.swiped(d: Desk, c: bdaw.Clip, a: f64, b: f64, per: f32) -> (u64, u64) {
+    let r = d.s.rate.to_f64()
+    let from = (snapped(d, per, std.f64.min(a, b)) * r).to_u64()
+    let to = (snapped(d, per, std.f64.max(a, b)) * r).to_u64()
+    let x = std.num.min(std.num.max(from, c.start), c.end())
+    (x, std.num.max(x, std.num.min(to, c.end())))
+}
+
+priv fn small_wave(peaks: Vec<f32>, c: bdaw.Clip, x: f32, w: f32, lane_w: f32, ink: u32, mut v: ui.View<Msg>) {
+    let cols = (w / 2.0).to_u64()
+    if peaks.len() == 0 || cols == 0 { return }
+    let room = TAKE_H - 11.0
+    let first = if x < 0.0 { (-x / 2.0).to_u64() } else { 0 }
+    let last = std.num.min(cols, first + (lane_w / 2.0).to_u64() + 1)
+    for i in first..last {
+        let from = c.offset + i * c.frames / cols
+        let a = from / WAVE_STEP
+        if a >= peaks.len() { break }
+        let b = std.num.min(peaks.len(), std.num.max(a + 1, (from + c.frames / cols) / WAVE_STEP))
+        let top: f32 = 0.0
+        for k in a..b { top = std.f32.max(top, peaks[k]) }
+        let h = std.f32.max(1.0, std.f32.min(1.0, top) * room)
+        let _ = v.paint_rect(block(x + i.to_f32() * 2.0, 3.0 + (TAKE_H - 7.0 - h) / 2.0, 2.0, h, rgb(ink), 0.0))
+    }
+}
+
+/// The part of the take being recorded that shows now: where it starts and which samples it has.
+pub fn rolling(d: Desk, frames: u64) -> Option<bdaw.Pass> {
+    if d.st[ST_WAIT] > 0 || d.st[ST_PLAYING] == 0 { return .None }
+    let all = bdaw.passes(d.st[ST_REC_START], std.num.max(frames, 1), 0, 0, d.s.cues)
+    if all.len() == 0 { return .None }
+    .Some(all[all.len() - 1])
+}
+
+/// Beats left before the take, or zero.
+pub fn count_left(d: Desk) -> u64 {
+    if d.st[ST_WAIT] == 0 { return 0 }
+    let beat = (60.0 / d.s.mix.bpm * d.s.rate.to_f64()).to_u64()
+    (d.st[ST_WAIT] + beat - 1) / beat
+}
+
+pub fn Desk.act_takes(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, msg: Msg) needs { Audio } {
+    match msg {
+        .Loop | .Punch => {
+            let cycle = msg is .Loop
+            let was = if cycle { d.s.cues.cycle } else { d.s.cues.punch }
+            let name = if cycle { "cycle_set" } else { "punch_set" }
+            if was.to > was.from { d.op(live, name, bdaw.Args { on: .Some(!was.on) }, ""); return }
+            // The first time, some bars from the one where the playhead is.
+            let bar = (60.0 / d.s.mix.bpm * d.s.mix.beats.to_f64() * d.s.rate.to_f64())
+            let k = std.f64.floor(d.st[ST_POS].to_f64() / bar + 0.0001)
+            d.op(live, name, bdaw.Args { pos: std.f64.round(k * bar).to_u64(), frames: std.f64.round(bar * (if cycle { 4.0 } else { 2.0 })).to_u64() }, "")
+        }
+        .Count => d.op(live, "count_set", bdaw.Args { beats: (d.s.cues.count + 1) % 3 }, "")
+        .Rule { band, a, b, per, phase } => {
+            let was = if band == 1 { d.s.cues.cycle } else { d.s.cues.punch }
+            let name = if band == 1 { "cycle_set" } else { "punch_set" }
+            if phase == 2 { d.rule = .None; return }
+            let moved = d.rule.is_some() || std.f64.abs(a - b) * per.to_f64() >= 4.0
+            if phase == 0 { if moved { d.rule = .Some((band, stretched(d, was, a, b, per))) }; return }
+            d.rule = .None
+            if !moved { if was.to > was.from { d.op(live, name, bdaw.Args { on: .Some(!was.on) }, "") } else if band == 1 { d.act_takes(live, .Loop) }; return }
+            let now = stretched(d, was, a, b, per)
+            d.op(live, name, bdaw.Args { pos: now.from, frames: now.to - now.from }, "")
+        }
+        .Open { strip } => { let id = d.s.mix.strips[strip].id.clone(); d.open = if d.open == id { "" } else { id } }
+        .Swipe { take, a, b, done, per } => {
+            let held = d.swipe.is_some()
+            d.swipe = if done || take == "" { .None } else { .Some((take.clone(), a, b)) }
+            if !done || !held { return }
+            let .Some(k) = d.s.mix.takes.find_index({ c => c.id == take }) else { return }
+            let (x, y) = d.swiped(d.s.mix.takes[k], a, b, per)
+            if y > x { d.op(live, "take_pick", bdaw.Args { clips: [take.clone()], pos: x, frames: y - x }, "") }
+        }
+        .Pick1 { take } => d.op(live, "take_pick", bdaw.Args { clips: [take.clone()] }, "")
+        .DropTake { take } => d.op(live, "take_remove", bdaw.Args { clips: [take.clone()] }, "")
+        .Stereo { strip } => d.op(live, "wide_set", bdaw.Args { targets: [d.s.mix.strips[strip].id.clone()], on: .Some(!d.s.mix.strips[strip].wide) }, "")
+        .AddStereo => {
+            let n: u64 = 1
+            for x in d.s.mix.strips { if x.kind == "track" { n += 1 } }
+            d.op(live, "strip_add", bdaw.Args { label: "Pista $n", kind: "track", on: .Some(true) }, "")
+        }
+        _ => {}
+    }
+}

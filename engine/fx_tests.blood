@@ -1,0 +1,508 @@
+/// Measures every effect on its own, with sound in and sound out.
+namespace bdaw
+
+priv const R: u64 = 48000
+
+/// A chain by itself, with the state it needs.
+struct Line { floats: Vec<f32>, state: Vec<f32>, work: Vec<f32>, n: u64, at: u64, late: u64, fx: Vec<Fx>, side: Vec<f32> }
+
+fn Line.new(fx: Vec<Fx>, n: u64) -> Line {
+    let floats: Vec<f32> = [fx.len().to_f32()]
+    let page: u64 = 0
+    let late: u64 = 0
+    let all: Vec<Fx> = []
+    for f in fx {
+        let g = f.clone()
+        g.state = page
+        g.id = all.len() + 1
+        push_fx(mut floats, g, R, [if g.side != "" { 1 } else { 0 }, 4096, 0, fx_latency(g, R), 0])
+        page += pages(g, R)
+        late += fx_latency(g, R)
+        all.push(move g)
+    }
+    Line { floats, state: Vec.filled(RING_HEAD + 8192 + WATCH_LEN + page * PAGE + PAGE, 0.0), work: Vec.filled(work_len(n), 0.0), n, at: 0, late, fx: all, side: [] }
+}
+priv const LINE_POOL: u64 = RING_HEAD + 8192 + WATCH_LEN
+
+/// Puts sound through, block by block. Both channels come back the same length as they went.
+fn Line.run(mut b: Line, l: Vec<f32>, r: Vec<f32>) -> (Vec<f32>, Vec<f32>) {
+    let (x, y): (Vec<f32>, Vec<f32>) = ([], [])
+    let n = b.n
+    let i: u64 = 0
+    while i + n <= l.len() {
+        b.at += 1
+        if b.side.len() > 0 {
+            for k in 0..n { b.work[k] = b.side[i + k]; b.work[n + k] = b.side[i + k] }
+            ring_write(mut b.state, 0, 4096, 7.0, b.at.to_f32(), n, b.work)
+        }
+        for k in 0..n { b.work[k] = l[i + k]; b.work[n + k] = r[i + k] }
+        let c = Now { rate: 48000.0, coef: glide_coef(R).to_f32(), n, pos: i, beat: 24000.0, play: true, side: false, count: b.at.to_f32() }
+        let _ = run_chain(b.floats, 0, c, RING_HEAD + 8192, 0, LINE_POOL, [], 0, 0, Clock { pos: 0, cut: 0, from: 0, to: 0, round: false, play: false, n: 0 }, mut b.state, mut b.work)
+        for k in 0..n { x.push(b.work[k]); y.push(b.work[n + k]) }
+        i += n
+    }
+    (x, y)
+}
+fn Line.show(b: Line, fx: u64, i: u64) -> f64 { b.state[LINE_POOL + b.fx[fx].state * PAGE + Z_SHOW + i].to_f64() }
+
+fn sine(hz: f64, amp: f64, n: u64) -> Vec<f32> { [(std.f64.sin(i.to_f64() * hz * std.f64.TAU / 48000.0) * amp).to_f32() for i in 0..n] }
+fn noise(amp: f64, n: u64, start: u32) -> Vec<f32> {
+    let s = start
+    let out: Vec<f32> = []
+    for _i in 0..n { s = s.wrapping_mul(1664525).wrapping_add(1013904223); out.push(((s >> 8).to_f32() / 8388608.0 - 1.0) * amp.to_f32()) }
+    out
+}
+/// Level in dB of `x[from..to]`, where a sine of 1 is 0.
+fn loud(x: Vec<f32>, from: u64, to: u64) -> f64 {
+    let sum = 0.0
+    for i in from..to { sum += x[i].to_f64() * x[i].to_f64() }
+    10.0 * std.f64.log10(2.0 * sum / (to - from).to_f64() + 0.00000000000001)
+}
+/// Level in dB of one frequency.
+fn part(x: Vec<f32>, from: u64, to: u64, hz: f64) -> f64 {
+    let (a, b) = (0.0f64, 0.0f64)
+    for i in from..to {
+        let t = (i - from).to_f64()
+        let w = 1.0 - std.f64.cos(std.f64.TAU * t / (to - from).to_f64())
+        let p = std.f64.TAU * hz * t / 48000.0
+        a += x[i].to_f64() * w * std.f64.cos(p)
+        b += x[i].to_f64() * w * std.f64.sin(p)
+    }
+    20.0 * std.f64.log10(2.0 * std.f64.sqrt(a * a + b * b) / (to - from).to_f64() + 0.00000001)
+}
+fn top_of(x: Vec<f32>) -> f64 { let t: f32 = 0.0; for v in x { t = std.f32.max(t, v.abs()) }; t.to_f64() }
+
+test "an effect that is off, or heard at zero, only delays by what it says" {
+    let (l, r) = (noise(0.5, 24000, 1), noise(0.5, 24000, 9))
+    for k in FX_KINDS {
+        for how in 0..2u64 {
+            let f = Fx.fresh(k)
+            if how == 0 { f.on = false } else { f.values[V_BLEND] = 0.0 }
+            let split_kind = k == "multi" || k == "sat" || k == "excite" || k == "image" || k == "impact" || k == "deess"
+            if how == 1 && split_kind { continue }
+            let b = Line.new([f.clone()], 64)
+            let (x, y) = b.run(l, r)
+            let worst: f32 = 0.0
+            for i in b.late..23900u64 { worst = std.f32.max(worst, std.f32.max((x[i] - l[i - b.late]).abs(), (y[i] - r[i - b.late]).abs())) }
+            if worst > 0.00001 { dbg("$k $how $worst") }
+            assert worst <= 0.00001
+        }
+    }
+}
+
+test "neutral settings leave the sound as it was, at the time promised" {
+    let l = sine(997.0, 0.25, 48000)
+    let quiet = [
+        Fx.fresh("eq"), Fx.fresh("eq").with("phase", 1.0), Fx.fresh("eq").with("phase", 1.0).with("detail", 2.0), Fx.fresh("util"), Fx.fresh("rebal"), Fx.fresh("match"), Fx.fresh("stable").with("amount", 0.0)
+        Fx.fresh("lowend").with("contrast", 0.0), Fx.fresh("shaper").with("threshold", 12.0).with("low", 10000.0).with("high", 20000.0), Fx.fresh("vinteq").with("warm", 0.0), Fx.fresh("comp").with("ratio", 1.0), Fx.fresh("comp").with("ratio", 1.0).with("look", 7.0)
+        Fx.fresh("limit"), Fx.fresh("gate").with("threshold", -80.0), Fx.fresh("deess").with("threshold", 0.0).with("cut", 1.0), Fx.fresh("denoise").with("amount", 0.0)
+    ]
+    for f in quiet {
+        let b = Line.new([f.clone()], 64)
+        let (x, y) = b.run(l, l)
+        let worst: f32 = 0.0
+        for i in 24000..47900u64 { worst = std.f32.max(worst, std.f32.max((x[i] - l[i - b.late]).abs(), (y[i] - l[i - b.late]).abs())) }
+        if worst > 0.0005 { dbg("${f.kind} ${fx_text(f)}: $worst") }
+        assert worst <= 0.0005
+    }
+}
+
+test "effects that split the sound put it back at the same level" {
+    for f in [Fx.fresh("multi").with("b1.state", 3.0).with("b2.state", 3.0).with("b3.state", 3.0).with("b4.state", 3.0), Fx.fresh("image"), Fx.fresh("impact"), Fx.fresh("excite").with("b3.amount", 0.0).with("b4.amount", 0.0), Fx.fresh("sat").with("b1.mix", 0.0), Fx.fresh("deess").with("threshold", 0.0)] {
+        for hz in [60.0f64, 400.0, 1500.0, 9000.0] {
+            for mix in [1.0f64, 0.5] {
+                let g = f.with("blend", mix)
+                let b = Line.new([g.clone()], 64)
+                let x = b.run(sine(hz, 0.1, 24000), sine(hz, 0.1, 24000)).0
+                let d = loud(x, 12000, 23900) - loud(sine(hz, 0.1, 24000), 12000, 23900)
+                if d.abs() > 0.1 { dbg("${f.kind} $hz $mix: $d") }
+                assert d.abs() <= 0.1
+            }
+        }
+    }
+}
+
+test "no setting of any effect makes it blow up" {
+    let seed: u32 = 77
+    let l = noise(0.4, 9600, 3)
+    let s = sine(180.0, 0.5, 9600)
+    let x: Vec<f32> = [l[i] * 0.5 + s[i] for i in 0..9600]
+    for k in FX_KINDS {
+        for round in 0..6u64 {
+            let f = Fx.fresh(k)
+            for i in 0..f.values.len() {
+                let p = fx_params(k)[i]
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+                let u = (seed >> 8).to_f64() / 16777216.0
+                if k == "match" && i > 60 { continue }
+                // A third at the ends, where things break.
+                let v = if u < 0.17 { p.lo } else if u > 0.83 { p.hi } else { p.lo + (p.hi - p.lo) * (u - 0.17) / 0.66 }
+                if k == "eq" && p.unit == "dB" { v = v * 0.15 }
+                f.values[i] = if p.unit == "pick" || p.unit == "on" || p.key == "bands" { std.f64.round(v) } else { v }
+            }
+            f.values[V_MATCH] = 0.0
+            f.values[V_OUT] = 0.0
+            let b = Line.new([f.clone()], 64)
+            let a = b.run(x, l)
+            let hot = 0.0f64
+            for v in a.0 { let q: f64 = v.to_f64(); let t = std.f64.abs(q); if !(t < 1000000.0) { hot = 1000000000.0 }; hot = std.f64.max(hot, t) }
+            let limit = match k { "eq" => 100000.0, "comp" | "multi" | "filter" => 4000.0, "util" => 40.0, _ => 60.0 }
+            if hot > limit { dbg("$k round $round: $hot ${fx_text(f)}") }
+            assert hot <= limit
+        }
+    }
+}
+
+test "blocks of another size give the same loudness" {
+    let l = noise(0.3, 24576, 3)
+    for k in FX_KINDS {
+        let (p, q) = (Line.new([Fx.fresh(k)], 64), Line.new([Fx.fresh(k)], 512))
+        let d = loud(p.run(l, l).0, 12288, 24576) - loud(q.run(l, l).0, 12288, 24576)
+        if d.abs() > 0.2 { dbg("$k $d") }
+        assert d.abs() <= 0.2
+    }
+}
+
+test "the linear equaliser follows the same curve as the one without delay" {
+    let f = Fx.fresh("eq")
+    let set = [(LOW_CUT, 90.0f64, 0.0f64, 1.0f64, 2.0f64), (BELL, 900.0f64, -8.0f64, 2.0f64, 1.0f64), (HIGH_SHELF, 5000.0f64, 6.0f64, 1.0f64, 1.0f64)]
+    for b in 0..3u64 {
+        let k = EQ_AT + b * EQ_F
+        f.values[k + E_ON] = 1.0; f.values[k + E_SHAPE] = set[b].0.to_f64(); f.values[k + E_HZ] = set[b].1; f.values[k + E_GAIN] = set[b].2; f.values[k + E_Q] = set[b].3; f.values[k + E_SLOPE] = set[b].4
+    }
+    for phase in [0.0f64, 1.0] {
+        let g = f.with("phase", phase).with("detail", 2.0)
+        for hz in [60.0f64, 150.0, 700.0, 900.0, 3000.0, 8000.0, 15000.0] {
+            let b = Line.new([g.clone()], 64)
+            let got = loud(b.run(sine(hz, 0.1, 48000), sine(hz, 0.1, 48000)).0, 24000, 47900) + 20.0
+            let want = eq_db(R, g, hz)
+            if (got - want).abs() > 0.6 || phase == 0.0 && (got - want).abs() > 0.05 { dbg("$phase $hz $got $want") }
+            assert (got - want).abs() <= (if phase == 1.0 { 0.6 } else { 0.05 })
+        }
+    }
+}
+
+test "a band on the middle or the sides leaves the other alone" {
+    let f = Fx.fresh("eq").with("b1.on", 1.0).with("b1.hz", 1000.0).with("b1.gain", -12.0).with("b1.place", 2.0)
+    let m = sine(1000.0, 0.2, 24000)
+    let opposite: Vec<f32> = [0.0 - v for v in m]
+    let b = Line.new([f.clone()], 64)
+    assert near(loud(b.run(m, m).0, 12000, 23000), loud(m, 12000, 23000), 0.01)
+    let c = Line.new([f.clone()], 64)
+    assert near(loud(c.run(m, opposite).0, 12000, 23000), loud(m, 12000, 23000) - 12.0, 0.1)
+}
+
+test "a dynamic band moves only when its part of the sound is loud" {
+    for spec in [0.0f64, 1.0] {
+        let f = Fx.fresh("eq").with("b1.on", 1.0).with("b1.hz", 2000.0).with("b1.range", -12.0).with("b1.threshold", -30.0).with("b1.spectral", spec)
+        let got: Vec<f64> = []
+        for amp in [0.003f64, 0.5] { let b = Line.new([f.clone()], 64); let x = sine(2000.0, amp, 48000); got.push(loud(b.run(x, x).0, 30000, 47000) - loud(x, 30000, 47000)) }
+        if !(got[0].abs() < 0.3 && got[1] < -10.0 && got[1] > -12.3) { dbg("$spec ${got[0]} ${got[1]}") }
+        assert got[0].abs() < 0.3 && got[1] < -10.0 && got[1] > -12.3
+        // Loud sound far away does not move it.
+        let b = Line.new([f.clone()], 64)
+        let x = sine(100.0, 0.5, 48000)
+        assert near(loud(b.run(x, x).0, 30000, 47000), loud(x, 30000, 47000), 0.2)
+    }
+}
+
+test "the maximizer never passes its ceiling, not even between samples" {
+    // Hits, hard edges and noise pushed 18 dB up.
+    let l = noise(0.5, 48000, 5)
+    for i in 0..48000u64 { l[i] = l[i] * (if i % 6000 < 900 { 1.0 } else { 0.15 }) + (if i / 27 % 2 == 0 { 0.2 } else { -0.2 }) }
+    let r = noise(0.5, 48000, 8)
+    let probe: Vec<f32> = Vec.filled(OVER_TABLE + 32, 0.0)
+    over_table(mut probe, 0)
+    for style in 0..9u64 {
+        for look in [0.1f64, 1.0, 5.0] {
+            let f = Fx.fresh("limit").with("gain", 18.0).with("ceiling", -1.0).with("style", style.to_f64()).with("look", look).with("link_fast", (style % 3).to_f64() / 2.0).with("clip", if look == 1.0 { 0.5 } else { 0.0 }).with("punch", if look == 5.0 { 0.6 } else { 0.0 })
+            let b = Line.new([f.clone()], 64)
+            let (x, y) = b.run(l, r)
+            let (top, real) = (std.f64.max(top_of(x), top_of(y)), std.f64.max(true_top(probe, x), true_top(probe, y)))
+            let (a, t) = (gain_to_db(top), gain_to_db(real))
+            if a > -0.99 || t > -0.8 { dbg("$style $look: samples $a real $t") }
+            assert a <= -0.99
+            assert t <= -0.8
+            assert loud(x, 24000, 47000) > loud(l, 24000, 47000) + 1.0
+        }
+    }
+}
+/// Highest value of the wave between samples, four times finer.
+fn true_top(probe: Vec<f32>, x: Vec<f32>) -> f64 {
+    let z = probe.clone()
+    let top: f32 = 0.0
+    for i in 0..x.len() {
+        z[OVER_TABLE + (i & 15)] = x[i]
+        let q = over_up(0, z, OVER_TABLE, i & 15)
+        for t in 0..4u64 { top = std.f32.max(top, q[t].abs()) }
+    }
+    top.to_f64()
+}
+
+test "every compressor style holds loud sound and lets quiet sound be" {
+    for style in 0..14u64 {
+        let f = Fx.fresh("comp").with("style", style.to_f64()).with("threshold", -24.0).with("ratio", 4.0).with("attack", 3.0).with("release", 200.0)
+        let got: Vec<f64> = []
+        for amp in [0.002f64, 0.5] { let b = Line.new([f.clone()], 64); let x = sine(500.0, amp, 96000); got.push(loud(b.run(x, x).0, 72000, 95000) - loud(x, 72000, 95000)) }
+        if style == 4 { assert got[0] > 5.0 && got[1].abs() < 0.5 } else if style == 5 { assert got[0] > 3.0 && got[1] < -6.0 } else { assert got[0].abs() < 0.3 && got[1] < -6.0 && got[1] > -18.0 }
+    }
+}
+
+test "another strip can drive a compressor" {
+    let f = Fx.fresh("comp").with("threshold", -30.0).with("ratio", 20.0).with("release", 40.0)
+    f.side = "x"
+    let b = Line.new([f.clone()], 64)
+    b.side = noise(0.5, 48000, 2)
+    for i in 24000..48000u64 { b.side[i] = 0.0 }
+    let x = sine(300.0, 0.05, 48000)
+    let y = b.run(x, x).0
+    assert loud(y, 12000, 23000) < loud(x, 12000, 23000) - 15.0
+    assert near(loud(y, 36000, 47000), loud(x, 36000, 47000), 0.3)
+}
+
+test "the gate closes under its threshold and opens over it" {
+    let f = Fx.fresh("gate").with("threshold", -30.0).with("range", 60.0)
+    let quiet = sine(400.0, 0.01, 48000)
+    let b = Line.new([f.clone()], 64)
+    assert loud(b.run(quiet, quiet).0, 30000, 47000) < loud(quiet, 30000, 47000) - 55.0
+    let high = sine(400.0, 0.2, 48000)
+    let c = Line.new([f.clone()], 64)
+    assert near(loud(c.run(high, high).0, 30000, 47000), loud(high, 30000, 47000), 0.1)
+}
+
+test "the de-esser lowers an s and not a vowel" {
+    let f = Fx.fresh("deess").with("threshold", -40.0).with("range", 12.0)
+    let s = sine(7500.0, 0.3, 48000)
+    let b = Line.new([f.clone()], 64)
+    let d = loud(b.run(s, s).0, 30000, 47000) - loud(s, 30000, 47000)
+    let vowel: Vec<f32> = []
+    let a = sine(250.0, 0.4, 48000)
+    for i in 0..48000u64 { vowel.push(a[i] + s[i] * 0.03) }
+    let c = Line.new([f.clone()], 64)
+    let e = part(c.run(vowel, vowel).0, 30000, 47000, 7500.0) - part(vowel, 30000, 47000, 7500.0)
+    assert d < -8.0 && d > -12.5 && e > -1.0
+}
+
+test "impact lifts the hit and leaves a steady note clean" {
+    let f = Fx.fresh("impact").with("b1", 1.0).with("b2", 1.0).with("b3", 1.0).with("b4", 1.0)
+    for hz in [50.0f64, 97.0, 220.0, 1000.0] {
+        let b = Line.new([f.clone()], 64)
+        let x = sine(hz, 0.3, 96000)
+        let y = b.run(x, x).0
+        assert part(y, 48000, 96000, hz * 3.0) < part(y, 48000, 96000, hz) - 60.0
+    }
+    // Two notes together make nothing between them.
+    let two = sine(220.0, 0.2, 96000)
+    let up = sine(440.0, 0.2, 96000)
+    for i in 0..96000u64 { two[i] += up[i] }
+    let e = Line.new([f.clone()], 64)
+    let mix = e.run(two, two).0
+    assert part(mix, 48000, 96000, 660.0) < part(mix, 48000, 96000, 440.0) - 60.0
+    // A note that starts every half second and fades.
+    let hit = sine(220.0, 0.5, 96000)
+    for i in 0..96000u64 { hit[i] = hit[i] * std.f32.exp(-(i % 24000).to_f32() / 4800.0) }
+    let c = Line.new([f.with("keep", 0.0)], 64)
+    let y = c.run(hit, hit).0
+    let (start, tail) = (loud(y, 72000, 72700) - loud(hit, 72000, 72700), loud(y, 88000, 95000) - loud(hit, 88000, 95000))
+    assert start > tail + 2.0
+}
+
+test "colour adds harmonics without folding them back" {
+    // 9 kHz: its fifth harmonic is over the top and must not come back at 3 kHz.
+    let f = Fx.fresh("sat").with("b1.style", 5.0).with("b1.drive", 18.0)
+    let x = sine(9000.0, 0.5, 48000)
+    let b = Line.new([f.clone()], 64)
+    let y = b.run(x, x).0
+    let (tone, back) = (part(y, 24000, 47000, 9000.0), part(y, 24000, 47000, 3000.0))
+    let low = sine(1000.0, 0.5, 48000)
+    let c = Line.new([f.clone()], 64)
+    let third = part(c.run(low, low).0, 24000, 47000, 3000.0)
+    let r = Line.new([f.with("fine", 0.0)], 64)
+    let raw = part(r.run(x, x).0, 24000, 47000, 3000.0)
+    assert back < tone - 60.0 && third > -40.0
+}
+
+test "the delay repeats on time and dies at the rate asked" {
+    let f = Fx.fresh("delay").with("sync", 0.0).with("time", 100.0).with("feed", 0.5).with("mix", 1.0).with("low", 20.0).with("high", 20000.0)
+    let x: Vec<f32> = Vec.filled(24000, 0.0)
+    for i in 0..480u64 { x[i] = (std.f64.sin(i.to_f64() * 0.13) * 0.3).to_f32() }
+    let b = Line.new([f.clone()], 64)
+    let y = b.run(x, x).0
+    let (e1, e2, e3) = (loud(y, 4800, 5280), loud(y, 9600, 10080), loud(y, 14400, 14880))
+    assert loud(y, 0, 4700) < -100.0
+    assert near(e1, loud(x, 0, 480), 0.3) && near(e2 - e1, -6.0, 0.4) && near(e3 - e2, -6.0, 0.4)
+}
+
+/// Loudness of the middle (1) or the sides (-1).
+fn half(x: Vec<f32>, y: Vec<f32>, by: f32) -> f64 { let d: Vec<f32> = [(x[i] + y[i] * by) * 0.5 for i in 0..x.len()]; loud(d, 12000, x.len()) }
+
+test "width goes from mono to more than the original, and mono sums stay the same" {
+    let (l, r) = (noise(0.3, 24000, 4), noise(0.3, 24000, 6))
+    let base = half(l, r, -1.0)
+    for w in [-1.0f64, 0.0, 1.0] {
+        let f = Fx.fresh("image")
+        for k in ["w1", "w2", "w3", "w4"] { f = f.with(k, w) }
+        let b = Line.new([f], 64)
+        let (x, y) = b.run(l, r)
+        let d = half(x, y, -1.0) - base
+        if w < 0.0 { assert d < -60.0 } else if w > 0.0 { assert d > 6.0 && d < 12.0 } else { assert d.abs() < 0.2 }
+        assert near(half(x, y, 1.0), half(l, r, 1.0), 0.1)
+    }
+}
+
+test "the spectral effects do their job" {
+    // A resonance over noise goes down and the noise stays.
+    let x = noise(0.1, 96000, 2)
+    let tone = sine(4000.0, 0.2, 96000)
+    for i in 0..96000u64 { x[i] = x[i] + tone[i] }
+    let b = Line.new([Fx.fresh("shaper").with("mode", 2.0)], 64)
+    let y = b.run(x, x).0
+    let d = part(y, 60000, 90000, 4000.0) - part(x, 60000, 90000, 4000.0)
+    // Steady noise goes down and a tone over it does not.
+    let hiss = noise(0.003, 192000, 2)
+    let c = Line.new([Fx.fresh("denoise").with("amount", 18.0)], 64)
+    let h = loud(c.run(hiss, hiss).0, 150000, 190000) - loud(hiss, 150000, 190000)
+    // Low end: the weak goes down, the strong stays.
+    let two = sine(60.0, 0.4, 96000)
+    let weak = sine(150.0, 0.03, 96000)
+    for i in 0..96000u64 { two[i] = two[i] + weak[i] }
+    let e = Line.new([Fx.fresh("lowend").with("contrast", 1.0)], 64)
+    let z = e.run(two, two).0
+    let (strong, faint) = (part(z, 60000, 90000, 60.0) - part(two, 60000, 90000, 60.0), part(z, 60000, 90000, 150.0) - part(two, 60000, 90000, 150.0))
+    assert d < -6.0 && h < -12.0 && strong > -1.0 && faint < -4.0
+}
+
+/// Highs against the middle.
+fn tilt(x: Vec<f32>) -> f64 {
+    let a = Line.new([Fx.fresh("filter").with("f1.type", 3.0).with("f1.hz", 8000.0)], 64)
+    let c = Line.new([Fx.fresh("filter").with("f1.type", 3.0).with("f1.hz", 800.0)], 64)
+    loud(a.run(x, x).0, 24000, 47000) - loud(c.run(x, x).0, 24000, 47000)
+}
+
+test "a sound learns the tone of another" {
+    let f = Fx.fresh("match").with("learn", 1.0)
+    let dull = noise(0.2, 48000, 2)
+    let s: f32 = 0.0
+    for i in 0..48000u64 { s += (dull[i] - s) * 0.2; dull[i] = s * 2.0 }
+    let bright = noise(0.2, 48000, 2)
+    let g = f.with("learn", 0.0).with("amount", 1.0)
+    for w in 0..2u64 {
+        let b = Line.new([f.clone()], 64)
+        let x = if w == 0 { dull.clone() } else { bright.clone() }
+        let _ = b.run(x, x)
+        for i in 0..32u64 { g.values[V0 + 5 + w * 32 + i] = b.show(0, 8 + i) }
+    }
+    let b = Line.new([g.clone()], 64)
+    let y = b.run(dull, dull).0
+    let (was, is_now, goal) = (tilt(dull), tilt(y), tilt(bright))
+    assert (is_now - goal).abs() < 1.5 && (was - goal).abs() > 6.0
+}
+
+test "strips whose effects hold the sound back meet in time with the rest" {
+    // Voz goes through an equaliser with a delay of 4096 and Guitarra goes straight: one is the other upside down.
+    let st = Studio.new(Session.starter("a", "a"))
+    for k in ["voz", "guitarra"] {
+        let i = st.session.mix.find(k).unwrap_or(0)
+        st.session.mix.strips[i].sends = []
+        st.session.mix.strips[i].out = if k == "voz" { "voces" } else { "master" }
+        st.session.mix.strips[i].monitor = false
+        st.session.mix.clips.push(Clip { id: k.clone(), strip: k.clone(), take: 1, file: k.clone(), start: 1000, frames: 20000 })
+    }
+    st.session.mix.strips[0].fx = [Fx { id: 50, state: 5000, ..Fx.fresh("eq").with("phase", 1.0) }]
+    st.transport.play = true
+    let x = noise(0.3, 20000, 4)
+    let media: Vec<f32> = []
+    for v in x { media.push(v) }
+    for v in x { media.push(0.0 - v) }
+    let refs: Vec<MediaRef> = [MediaRef { file: "voz", offset: 0, frames: 20000 }, MediaRef { file: "guitarra", offset: 20000, frames: 20000 }]
+    let p = build_plan(st.session, st.transport, ["master", "voces"], refs, 1)?
+    assert p.late == 4096
+    let r = Rig.new(64)
+    let (top, heard) = (0.0f64, 0.0f64)
+    for b in 0..450u64 {
+        assert r.block(p, media, []) == 0
+        if b > 10 { for i in 0..64u64 { top = std.f64.max(top, r.hw[i].to_f64().abs()); heard = std.f64.max(heard, r.taps[2 * 64 + i].to_f64().abs()) } }
+    }
+    assert heard > 0.1 && top < 0.0001
+}
+
+test "one strip ducks another through the plan, and a circle is refused" {
+    let st = Studio.new(Session.starter("a", "a"))
+    let r = ask(mut st, "1", op("fx_add", Args { targets: ["guitarra"], fx: "comp" }))
+    assert r.ok
+    for x in [("threshold", -50.0f64), ("ratio", 50.0f64)] { assert ask(mut st, "s${x.0}", op("fx_set", Args { targets: ["guitarra"], fx: "comp", param: x.0.clone(), value: .Some(x.1) })).ok }
+    assert ask(mut st, "2", op("fx_set", Args { targets: ["guitarra"], fx: "comp", param: "side", bus: "voz" })).ok
+    let g = st.session.mix.strips[1].slot
+    let quiet = Rig.new(64)
+    let p = plan_of(st, ["guitarra"])?
+    for b in 0..600u64 { let x = tone(2, 64, b * 64); for i in 0..64u64 { x[i] = 0.0 }; assert quiet.block(p, [], x) == 0 }
+    let loud_rig = Rig.new(64)
+    let _ = settle(mut loud_rig, p, 600)
+    assert loud_rig.meters[g * METER_SLOT + 2] > 0.9 && quiet.meters[g * METER_SLOT + 2] < 0.01
+    assert ask(mut st, "3", op("fx_add", Args { targets: ["voz"], fx: "gate" })).ok
+    assert ask(mut st, "4", op("fx_set", Args { targets: ["voz"], fx: "gate", param: "side", bus: "guitarra" })).code == "feedback"
+}
+
+test "the chain can hold two of a kind, change order and be written as text" {
+    let st = Studio.new(Session.starter("a", "a"))
+    for k in 0..3u64 { assert ask(mut st, "a$k", op("fx_add", Args { targets: ["voz"], fx: if k == 1 { "comp" } else { "eq" } })).ok }
+    let ids: Vec<u64> = [f.id for f in st.session.mix.strips[0].fx]
+    assert ids[0] != ids[2]
+    let r = ask(mut st, "b", op("fx_move", Args { targets: ["voz"], fx: "eq#${ids[2]}", pos: 0 }))
+    assert r.ok && r.changes.len() == 1 && st.session.mix.strips[0].fx[0].id == ids[2]
+    assert ask(mut st, "c", op("fx_remove", Args { targets: ["voz"], fx: "#${ids[0]}" })).ok && st.session.mix.strips[0].fx.len() == 2
+    assert ask(mut st, "d", op("chain_set", Args { targets: ["voces"], chain: ["eq b2.on=1 b2.gain=-3.25", "limit gain=4 style=2"] })).ok
+    let c = st.session.mix.strips[2].fx
+    assert c.len() == 2 && c[0].at("b2.gain") == -3.25 && c[1].at("style") == 2.0
+    assert Fx.read(fx_code(c[0])).unwrap_or(Fx.fresh("util")).values == c[0].values
+    assert ask(mut st, "e", op("chain_set", Args { targets: ["voces"], chain: ["eq b2.gain=900"] })).code == "bad_chain"
+}
+
+test "loudness is measured as the standard says" {
+    // A stereo sine of 997 Hz at -23 dBFS reads -23 LUFS.
+    for rate in [48000u64, 44100, 96000] {
+        let m = Loudness.new(rate)
+        let x: Vec<f32> = [(std.f64.sin(i.to_f64() * 997.0 * std.f64.TAU / rate.to_f64()) * db_to_gain(-23.0)).to_f32() for i in 0..rate * 5]
+        m.add(x, x)
+        let r = m.report()
+        assert near(r.whole, -23.0, 0.1) && near(r.short, -23.0, 0.1) && near(r.moment, -23.0, 0.1) && near(r.peak, -23.0, 0.1)
+    }
+    // Silence between does not count.
+    let m = Loudness.new(48000)
+    let x = sine(997.0, db_to_gain(-20.0), 240000)
+    m.add(x, x)
+    let none: Vec<f32> = Vec.filled(480000, 0.0)
+    m.add(none, none)
+    assert near(m.report().whole, -20.0, 0.25)
+    // A wave whose top falls between samples.
+    let p = Loudness.new(48000)
+    let y: Vec<f32> = [(std.f64.sin(i.to_f64() * std.f64.PI / 2.0 + std.f64.PI / 4.0) * 0.5).to_f32() for i in 0..48000]
+    p.add(y, y)
+    assert near(p.report().peak, -6.02, 0.15) && near(gain_to_db(top_of(y)), -9.03, 0.01)
+}
+
+test "every preset is understood by its effect" {
+    let n: u64 = 0
+    for k in FX_KINDS {
+        let all = fx_presets(k)
+        assert all.len() > 0
+        for p in all { let .Some(f) = Fx.read(p.1) else { dbg(p.1.clone()); assert false; return }; assert f.kind == k && p.0 != ""; n += 1 }
+    }
+    for c in chain_presets() { for t in c.1 { if Fx.read(t).is_none() { dbg(t.clone()); assert false } } }
+    assert n > 70
+}
+
+test "the assistant hears tone and proposes a chain" {
+    let x = noise(0.2, 48000 * 4, 7)
+    let y = noise(0.2, 48000 * 4, 8)
+    // White noise is far too bright for music.
+    let t = tone_of(x, y, 48000)
+    assert t.low < 0.3 && near((t.bands[10] - t.bands[25]).to_f64(), 0.0, 1.5)
+    let same = tone_of(x, x, 48000)
+    assert same.low > 0.999
+    let m = Loudness.new(48000)
+    m.add(x, y)
+    let (chain, why) = master_chain(t, m.report(), 0)
+    assert chain[0].kind == "eq" && chain[0].at("b6.gain") == -3.0 && chain[0].at("b2.gain") > 1.0
+    assert chain[1].kind == "image" && chain[chain.len() - 1].kind == "limit" && why.len() == chain.len()
+}

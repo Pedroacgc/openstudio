@@ -1,0 +1,572 @@
+/// Everything that follows the level: compressor, maximizer, multiband, de-esser, gate and impact.
+/// Runs on the audio thread. See `chain.blood` for the buffers.
+namespace bdaw
+
+/// Dynamics work out a gain every four samples and join them with lines.
+priv const STEP: u64 = 4
+
+/// Decibels over the threshold after rounding the corner.
+@inline
+priv fn over_knee(over: f32, knee: f32) -> f32 {
+    if over <= -knee * 0.5 { 0.0 } else if over >= knee * 0.5 { over } else { let x = over + knee * 0.5; x * x / (2.0 * knee) }
+}
+
+/// Holds the last 2^k samples of both channels at `at` and gives back those of `wait` samples ago.
+@inline
+priv fn hold_back(at: u64, len: u64, wait: u64, pos: u64, n: u64, mut z: [f32], mut w: [f32], from: u64) {
+    if wait == 0 { return }
+    for ch in 0..2u64 {
+        let b = at + ch * len
+        for i in 0..n {
+            let k = pos + i
+            z[b + (k & (len - 1))] = w[from + ch * n + i]
+            w[from + ch * n + i] = z[b + ((k + len - wait) & (len - 1))]
+        }
+    }
+}
+
+// ---- Compressor
+
+const COMP_LEN: u64 = 32 + 2 * 4096 + SPLIT_LEN + 64
+priv const CZ_RMS: u64 = 0
+priv const CZ_FAST: u64 = 2
+priv const CZ_SLOW: u64 = 4
+priv const CZ_GAIN: u64 = 6
+priv const CZ_HOLD: u64 = 8
+priv const CZ_AVG: u64 = 9
+priv const CZ_EAR: u64 = 10
+priv const CZ_BACK: u64 = 22
+priv const CZ_AT: u64 = 24
+priv const CZ_DC: u64 = 26
+
+/// How each style listens and lets go: window of its level in ms, whether it hears its own output,
+/// attack and release against the ones set, share of a second and slower release, extra knee, and how
+/// much its ratio grows with the level.
+priv const STYLES: [[f32; 7]; 14] = [
+    [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0], [0.6, 0.0, 0.8, 0.8, 0.5, 4.0, 0.0], [12.0, 0.0, 1.6, 1.6, 0.7, 12.0, 0.0], [1.5, 0.0, 1.8, 0.7, 0.2, 0.0, 0.0]
+    [5.0, 0.0, 1.0, 1.0, 0.0, 6.0, 0.0], [3.0, 0.0, 1.0, 1.0, 0.0, 6.0, 0.0], [10.0, 1.0, 1.5, 2.2, 0.8, 18.0, 0.7], [18.0, 1.0, 1.2, 1.5, 0.6, 14.0, 0.8]
+    [2.0, 1.0, 0.9, 1.0, 0.5, 3.0, 0.0], [10.0, 0.0, 2.5, 2.5, 0.85, 20.0, 0.5], [4.0, 0.0, 0.7, 0.9, 0.6, 10.0, 0.6], [20.0, 0.0, 1.5, 1.2, 0.6, 10.0, 0.0]
+    [6.0, 1.0, 1.0, 0.9, 0.3, 4.0, 0.0], [1.0, 0.0, 0.3, 1.0, 0.0, 0.0, 0.0]
+]
+
+fn run_comp(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let fresh = first_time(mut z, h)
+    let (thr, ratio, gain) = (v[a], v[a + 1], v[a + 4])
+    let style = v[a + 5].to_u64()
+    let s = STYLES[style]
+    let (knee, range) = (v[a + 6] + s[5], v[a + 7])
+    let look = std.f32.round(v[a + 8] * c.rate / 1000.0).to_u64()
+    // What drives it, in channels 4 and 5.
+    let ear = 4 * n
+    let from = v[a + 16].to_u64()
+    if from > 0 { for i in 0..n { let x = if from == 1 { (w[ear + i] + w[ear + n + i]) * 0.5 } else { (w[ear + i] - w[ear + n + i]) * 0.5 }; w[ear + i] = x; w[ear + n + i] = x } }
+    for ch in 0..2u64 {
+        let (p, q, m) = (ear + ch * n, ear + (ch + 1) * n, o + CZ_EAR + ch * 6)
+        if v[a + 17] > 20.5 { svf(svf_high(v[a + 17], c.rate, 0.7071), mut w, p, q, mut z, m) }
+        if v[a + 18] < 19900.0 { svf(svf_low(v[a + 18], c.rate, 0.7071), mut w, p, q, mut z, m + 2) }
+        if v[a + 20] != 0.0 { let g = from_db(v[a + 20]) - 1.0; let b = svf_band(v[a + 19], c.rate, 0.9); svf([b[0], b[1], 1.0, b[3] * g, 0.0], mut w, p, q, mut z, m + 4) }
+    }
+    let ear_gain = from_db(v[a + 21])
+    for i in 0..2 * n { w[ear + i] = w[ear + i] * ear_gain }
+    let pulse = v[a + 22].to_u64()
+    if pulse > 0 && c.beat > 1.0 {
+        // A short thump on every division of the beat drives it instead.
+        let len = c.beat / std.f32.pow(2.0, (pulse - 1).to_f32())
+        for i in 0..n { let t = c.pos.to_f64() + i.to_f64(); let d = (t - std.f64.floor(t / len.to_f64()) * len.to_f64()).to_f32(); let x = if c.play { std.f32.exp(-d / (c.rate * 0.03)) } else { 0.0 }; w[ear + i] = x; w[ear + n + i] = x }
+    }
+    let pos = z[o + CZ_AT].to_u64()
+    hold_back(o + 32, 4096, look, pos, n, mut z, mut w, 0)
+    z[o + CZ_AT] = ((pos + n) & 4095).to_f32()
+    let auto_gain = v[a + 12] > 0.5
+    if style == 5 { return comp_extreme(v, c, h, o, mut z, mut w) }
+    let up = style == 4
+    let slope = 1.0 - 1.0 / ratio
+    let makeup = gain + (if auto_gain && !up { -thr * slope * 0.45 } else { 0.0 })
+    let rms = if s[0] > 0.0 { pace(s[0], c.rate, STEP.to_f32()) } else { 1.0 }
+    let att = pace(v[a + 2] * s[2], c.rate, STEP.to_f32())
+    let rel = pace(v[a + 3] * s[3], c.rate, STEP.to_f32())
+    let (slow_in, slow_out) = (pace(v[a + 2] * 6.0 + 120.0, c.rate, STEP.to_f32()), pace(v[a + 3] * 4.0 + 100.0, c.rate, STEP.to_f32()))
+    let dual = if v[a + 11] > 0.5 { 0.9 } else { s[4] }
+    let auto = v[a + 10] > 0.5
+    let k_avg = pace(2500.0, c.rate, STEP.to_f32())
+    let hold = v[a + 9] * c.rate / 1000.0
+    let link = v[a + 15]
+    let colour = v[a + 13].to_u64()
+    let drive = from_db(v[a + 14])
+    if fresh { z[o + CZ_GAIN] = from_db(makeup); z[o + CZ_GAIN + 1] = z[o + CZ_GAIN]; z[o + CZ_AVG] = 0.0 }
+    let worst: f32 = 0.0
+    let i: u64 = 0
+    while i < n {
+        let e = std.num.min(n, i + STEP)
+        let d: [f32; 2] = [0.0; 2]
+        for ch in 0..2u64 {
+            let top: f32 = 0.0
+            for k in i..e { top = std.f32.max(top, w[ear + ch * n + k].abs()) }
+            // The styles that listen to their own output hear the gain they already applied.
+            let heard = if s[1] > 0.0 && !c.side { top * from_db(-0.5 * z[o + CZ_FAST + ch]) } else { top }
+            if s[0] > 0.0 { let p = z[o + CZ_RMS + ch]; z[o + CZ_RMS + ch] = p + (heard * heard - p) * rms; d[ch] = 0.5 * to_db(z[o + CZ_RMS + ch] * 2.0) } else { d[ch] = to_db(heard) }
+        }
+        let both = std.f32.max(d[0], d[1])
+        if auto {
+            if z[o + CZ_AVG] == 0.0 { z[o + CZ_AVG] = std.f32.max(-60.0, both) }
+            if both > -60.0 { z[o + CZ_AVG] += (both - z[o + CZ_AVG]) * k_avg }
+        }
+        for ch in 0..2u64 {
+            let lev = lerp(d[ch], both, link) - (if auto { z[o + CZ_AVG] + 12.0 } else { 0.0 })
+            let over = lev - thr
+            // Its own output is what crosses the threshold, so those styles ask for more to end up at the same ratio.
+            let want = if up { -std.f32.min(std.f32.min(range, 24.0), over_knee(-over, knee) * slope) * unit((lev + 75.0) / 15.0) } else {
+                let x = over_knee(over, knee)
+                std.f32.min(range, x * slope * (1.0 - s[6] * std.f32.exp(-x / 12.0)) * (if s[1] > 0.0 { 1.0 + slope * 0.6 } else { 1.0 }))
+            }
+            let q = z[o + CZ_FAST + ch]
+            let more = want.abs() > q.abs()
+            if more { z[o + CZ_HOLD] = hold } else if ch == 0 { z[o + CZ_HOLD] = std.f32.max(0.0, z[o + CZ_HOLD] - STEP.to_f32()) }
+            let f = if more { q + (want - q) * att } else if z[o + CZ_HOLD] > 0.0 { q } else { q + (want - q) * rel }
+            let sl = z[o + CZ_SLOW + ch]
+            let sm = sl + (want - sl) * (if want.abs() > sl.abs() { slow_in } else { slow_out })
+            z[o + CZ_FAST + ch] = f
+            z[o + CZ_SLOW + ch] = sm
+            let gr = if up { f } else { std.f32.max(f, sm * dual) }
+            if gr.abs() > worst.abs() { worst = gr }
+            let to = from_db(makeup - gr)
+            let g = z[o + CZ_GAIN + ch]
+            let step = (to - g) / (e - i).to_f32()
+            for k in i..e { g += step; w[ch * n + k] = w[ch * n + k] * g }
+            z[o + CZ_GAIN + ch] = g
+        }
+        i = e
+    }
+    if colour > 0 || style == 6 || style == 7 {
+        let kind = if colour > 0 { colour } else { 1 }
+        let d = drive * (if colour > 0 { 0.5 } else { 0.25 })
+        for i in 0..2 * n { w[i] = comp_colour(kind, w[i] * d) / d }
+        dc_out(o + CZ_DC, c, mut z, mut w)
+    }
+    if v[a + 23] > 0.5 { for i in 0..2 * n { w[i] = w[ear + i] } }
+    z[h + Z_SHOW] = worst
+    z[h + Z_SHOW + 1] = std.f32.max(-120.0, to_db(std.f32.max(peak(w[ear..ear + n]), peak(w[ear + n..ear + 2 * n]))))
+    worst
+}
+
+@inline
+priv fn comp_colour(kind: u64, x: f32) -> f32 {
+    match kind {
+        1 => { let y = x + 0.12 * x * x / (1.0 + x.abs()); soft(y) }
+        2 => { let y = x * 1.2; (y / (1.0 + y.abs() * (if y > 0.0 { 0.55 } else { 0.35 }))) / 1.2 }
+        _ => { let y = soft(x * 1.6) / 1.6; x * 0.55 + y * 0.45 + 0.03 * x * x * x / (1.0 + x * x) }
+    }
+}
+
+/// What one band of dynamics does.
+@derive(Copy)
+struct Squeeze { thr: f32, ratio: f32, range: f32, att: f32, rel: f32, knee: f32, gain: f32, link: f32, expand: bool, both: bool }
+
+/// Dynamics of one band at `w[at..]`, driven by the same place. Six memories at `m`. Returns the change in dB.
+priv fn squeeze(q: Squeeze, c: Now, at: u64, m: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let (att, rel) = (pace(q.att, c.rate, STEP.to_f32()), pace(q.rel, c.rate, STEP.to_f32()))
+    if z[m + 4] == 0.0 { z[m + 4] = from_db(q.gain); z[m + 5] = z[m + 4] }
+    let slope = 1.0 - 1.0 / q.ratio
+    let last: f32 = 0.0
+    let i: u64 = 0
+    while i < n {
+        let e = std.num.min(n, i + STEP)
+        let d: [f32; 2] = [0.0; 2]
+        for ch in 0..2u64 {
+            let top: f32 = 0.0
+            for k in i..e { top = std.f32.max(top, w[at + ch * n + k].abs()) }
+            d[ch] = to_db(top)
+        }
+        let both = std.f32.max(d[0], d[1])
+        for ch in 0..2u64 {
+            let lev = lerp(d[ch], both, q.link)
+            let over = lev - q.thr
+            let (hi, lo) = (over_knee(over, q.knee), over_knee(-over, q.knee) * unit((lev + 80.0) / 15.0))
+            let big = q.range.abs()
+            let want = if q.both { -std.f32.min(big, hi * slope) + std.f32.min(big, lo * slope) }
+                else if !q.expand { if q.range < 0.0 { -std.f32.min(big, hi * slope) } else { std.f32.min(big, lo * slope) } }
+                else if q.range < 0.0 { -std.f32.min(big, over_knee(-over, q.knee) * (q.ratio - 1.0)) } else { std.f32.min(big, hi * (q.ratio - 1.0)) }
+            let g0 = z[m + ch]
+            // For an expander that closes, opening is its attack.
+            let quick = if q.expand && q.range < 0.0 { want > g0 } else { want.abs() > g0.abs() }
+            let g = g0 + (want - g0) * (if quick { att } else { rel })
+            z[m + ch] = g
+            if g.abs() > last.abs() { last = g }
+            let to = from_db(g + q.gain)
+            let y = z[m + 4 + ch]
+            let step = (to - y) / (e - i).to_f32()
+            for k in i..e { y += step; w[at + ch * n + k] = w[at + ch * n + k] * y }
+            z[m + 4 + ch] = y
+        }
+        i = e
+    }
+    last
+}
+
+/// Three bands, each pushed down over the threshold and pulled up under it.
+priv fn comp_extreme(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let m = o + 32 + 2 * 4096
+    split([120.0, 2500.0, 0.0, 0.0, 0.0], 3, c.rate, n, mut z, m, mut w, 6 * n)
+    turn_dry([120.0, 2500.0, 0.0, 0.0, 0.0], 3, c, mut z, m, mut w)
+    for i in 0..2 * n { w[i] = 0.0 }
+    let worst: f32 = 0.0
+    for b in 0..3u64 {
+        let q = Squeeze { thr: v[a], ratio: v[a + 1], range: std.f32.min(30.0, v[a + 7]), att: v[a + 2], rel: v[a + 3], knee: v[a + 6], gain: v[a + 4], link: v[a + 15], expand: false, both: true }
+        let at = (6 + 2 * b) * n
+        let g = squeeze(q, c, at, m + SPLIT_LEN + b * 6, mut z, mut w)
+        z[h + Z_SHOW + 2 + b] = g
+        if g.abs() > worst.abs() { worst = g }
+        for i in 0..2 * n { w[i] += w[at + i] }
+    }
+    z[h + Z_SHOW] = -worst
+    -worst
+}
+
+fn run_multi(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let bands = std.num.max(1, std.num.min(6, v[a].to_u64()))
+    let hz: [f32; 5] = [0.0; 5]
+    for i in 0..5u64 { hz[i] = if i > 0 { std.f32.max(v[a + 1 + i], hz[i - 1] * 1.05) } else { v[a + 1] } }
+    split(hz, bands, c.rate, n, mut z, o, mut w, 6 * n)
+    turn_dry(hz, bands, c, mut z, o, mut w)
+    for i in 0..2 * n { w[i] = 0.0 }
+    let alone = false
+    for b in 0..bands { if v[a + 6 + b * 10] == 1.0 { alone = true } }
+    let most: f32 = 0.0
+    for b in 0..bands {
+        let p = a + 6 + b * 10
+        let at = (6 + 2 * b) * n
+        let state = v[p].to_u64()
+        let g: f32 = 0.0
+        if state != 3 { g = squeeze(Squeeze { expand: v[p + 1] > 0.5, thr: v[p + 2], ratio: v[p + 3], range: v[p + 4], att: v[p + 5], rel: v[p + 6], knee: v[p + 7], gain: v[p + 8], link: v[p + 9], both: false }, c, at, o + SPLIT_LEN + b * 6, mut z, mut w) }
+        z[h + Z_SHOW + b] = g
+        if g < most { most = g }
+        let heard = if alone { state == 1 } else { state != 2 }
+        if heard { for i in 0..2 * n { w[i] += w[at + i] } }
+    }
+    -most
+}
+
+// ---- De-esser and gate
+
+const GATE_LEN: u64 = 64 + SPLIT_LEN + 2 * 4096
+
+fn run_deess(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let (thr, range, lo, hi) = (v[a], v[a + 1], v[a + 2], std.f32.max(v[a + 3], v[a + 2] * 1.2))
+    let ear = 4 * n
+    let all = 6 * n
+    for i in 0..2 * n { w[all + i] = w[ear + i] }
+    for ch in 0..2u64 {
+        let (p, q, m) = (ear + ch * n, ear + (ch + 1) * n, o + 8 + ch * 8)
+        for k in 0..2u64 { svf(svf_high(lo, c.rate, 0.7071), mut w, p, q, mut z, m + k * 2); svf(svf_low(hi, c.rate, 0.7071), mut w, p, q, mut z, m + 4 + k * 2) }
+    }
+    let pos = z[o].to_u64()
+    hold_back(o + 64 + SPLIT_LEN, 4096, std.f32.round(v[a + 6] * c.rate / 1000.0).to_u64(), pos, n, mut z, mut w, 0)
+    z[o] = ((pos + n) & 4095).to_f32()
+    // The highs apart, so only they go down.
+    let high = 8 * n
+    let split_it = v[a + 5] < 0.5
+    if split_it {
+        split([lo, 0.0, 0.0, 0.0, 0.0], 2, c.rate, n, mut z, o + 64, mut w, 10 * n)
+        turn_dry([lo, 0.0, 0.0, 0.0, 0.0], 2, c, mut z, o + 64, mut w)
+        for i in 0..2 * n { w[i] = w[10 * n + i]; w[high + i] = w[12 * n + i] }
+    } else { for i in 0..2 * n { w[high + i] = w[i]; w[i] = 0.0 } }
+    let voice = v[a + 4] < 0.5
+    let (att, rel, slow) = (pace(0.6, c.rate, STEP.to_f32()), pace(45.0, c.rate, STEP.to_f32()), pace(8.0, c.rate, STEP.to_f32()))
+    let worst: f32 = 0.0
+    let i: u64 = 0
+    while i < n {
+        let e = std.num.min(n, i + STEP)
+        let want: [f32; 2] = [0.0; 2]
+        for ch in 0..2u64 {
+            let (x, y): (f32, f32) = (0.0, 0.0)
+            for k in i..e { x = std.f32.max(x, w[ear + ch * n + k].abs()); y = std.f32.max(y, w[all + ch * n + k].abs()) }
+            z[o + 1 + ch] = std.f32.max(x, z[o + 1 + ch] * (1.0 - slow))
+            z[o + 3 + ch] = std.f32.max(y, z[o + 3 + ch] * (1.0 - slow))
+            let d = to_db(z[o + 1 + ch])
+            // An "s" is nearly all highs; an open vowel with bright highs is not one.
+            let sure = if voice { unit((d - to_db(z[o + 3 + ch]) + 14.0) / 8.0) } else { 1.0 }
+            want[ch] = std.f32.min(range, over_knee(d - thr, 4.0) * 0.9) * sure
+        }
+        let both = std.f32.max(want[0], want[1])
+        for ch in 0..2u64 {
+            let to = lerp(want[ch], both, v[a + 7])
+            let g = z[o + 5 + ch]
+            let y = g + (to - g) * (if to > g { att } else { rel })
+            z[o + 5 + ch] = y
+            worst = std.f32.max(worst, y)
+            let (p, q) = (from_db(-g), from_db(-y))
+            let step = (q - p) / (e - i).to_f32()
+            for k in i..e { p += step; let x = w[high + ch * n + k]; if v[a + 8] > 0.5 { w[ch * n + k] = x * (1.0 - p) } else { w[ch * n + k] += x * p } }
+        }
+        i = e
+    }
+    z[h + Z_SHOW] = worst
+    worst
+}
+
+fn run_gate(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let style = v[a + 9].to_u64()
+    let thr = v[a]
+    // Clean opens softly, voice waits longer, guitar follows the decay, the expander is gentle, the last one ducks.
+    let ratio = if style == 4 { std.f32.min(v[a + 1], 4.0) } else { v[a + 1] }
+    let range = v[a + 2]
+    let att = pace(v[a + 3] * (if style == 1 { 1.6 } else { 1.0 }), c.rate, STEP.to_f32())
+    let rel = pace(v[a + 5] * (match style { 2 => 1.4, 3 => 1.8, _ => 1.0 }), c.rate, STEP.to_f32())
+    let hold = v[a + 4] * (if style == 2 { 1.5 } else { 1.0 }) * c.rate / 1000.0
+    let knee = v[a + 6] + (if style == 4 { 6.0 } else { 0.0 })
+    let ear = 4 * n
+    for ch in 0..2u64 {
+        let (p, q, m) = (ear + ch * n, ear + (ch + 1) * n, o + 16 + ch * 4)
+        if v[a + 11] > 20.5 { svf(svf_high(v[a + 11], c.rate, 0.7071), mut w, p, q, mut z, m) }
+        if v[a + 12] < 19900.0 { svf(svf_low(v[a + 12], c.rate, 0.7071), mut w, p, q, mut z, m + 2) }
+    }
+    let pos = z[o].to_u64()
+    hold_back(o + 64 + SPLIT_LEN, 4096, std.f32.round(v[a + 8] * c.rate / 1000.0).to_u64(), pos, n, mut z, mut w, 0)
+    z[o] = ((pos + n) & 4095).to_f32()
+    let fall = pace(12.0, c.rate, STEP.to_f32())
+    if first_time(mut z, h) { z[o + 6] = if style == 5 { 0.0 } else { range }; z[o + 7] = z[o + 6] }
+    let worst: f32 = 0.0
+    let i: u64 = 0
+    while i < n {
+        let e = std.num.min(n, i + STEP)
+        let d: [f32; 2] = [0.0; 2]
+        for ch in 0..2u64 {
+            let top: f32 = 0.0
+            for k in i..e { top = std.f32.max(top, w[ear + ch * n + k].abs()) }
+            z[o + 1 + ch] = std.f32.max(top, z[o + 1 + ch] * (1.0 - fall))
+            d[ch] = to_db(z[o + 1 + ch])
+        }
+        let both = std.f32.max(d[0], d[1])
+        for ch in 0..2u64 {
+            let lev = lerp(d[ch], both, v[a + 10])
+            // Once open it closes a little lower, so a sound right at the threshold does not flutter.
+            let open = z[o + 3 + ch] > 0.0
+            let under = thr - (if open { v[a + 7] } else { 0.0 }) - lev
+            let want = std.f32.min(range, over_knee(under, knee) * (ratio - 1.0))
+            if style == 5 { want = range - want }
+            if under < 0.0 { z[o + 3 + ch] = hold + 1.0 } else { z[o + 3 + ch] = std.f32.max(0.0, z[o + 3 + ch] - STEP.to_f32()) }
+            let g = z[o + 6 + ch]
+            let opening = if style == 5 { want > g } else { want < g }
+            if !opening && style != 5 && z[o + 3 + ch] > 0.0 { want = g }
+            let y = g + (want - g) * (if opening { att } else { rel })
+            z[o + 6 + ch] = y
+            worst = std.f32.max(worst, y)
+            let (p, q) = (from_db(-g), if y > 95.0 { 0.0 } else { from_db(-y) })
+            let step = (q - p) / (e - i).to_f32()
+            for k in i..e { p += step; w[ch * n + k] = w[ch * n + k] * p }
+        }
+        i = e
+    }
+    if v[a + 13] > 0.5 { for i in 0..2 * n { w[i] = w[ear + i] } }
+    z[h + Z_SHOW] = worst
+    worst
+}
+
+// ---- Impact: the difference between a quick and a slow level is the hit
+
+fn run_impact(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let hz: [f32; 5] = [v[a], std.f32.max(v[a + 1], v[a] * 1.05), std.f32.max(v[a + 2], v[a + 1] * 1.05), 0.0, 0.0]
+    split(hz, 4, c.rate, n, mut z, o, mut w, 6 * n)
+    turn_dry(hz, 4, c, mut z, o, mut w)
+    for i in 0..2 * n { w[i] = 0.0 }
+    let sync = v[a + 9].to_u64()
+    let ms = if sync > 0 && c.beat > 1.0 { c.beat * 1000.0 / c.rate / std.f32.pow(2.0, (sync - 1).to_f32()) } else { v[a + 8] }
+    let (quick, slow) = (pace(ms * 0.08, c.rate, STEP.to_f32()), pace(ms, c.rate, STEP.to_f32()))
+    let m = o + SPLIT_LEN
+    if first_time(mut z, h) { for i in 0..8u64 { z[m + 16 + i] = 1.0 } }
+    for b in 0..4u64 {
+        let at = (6 + 2 * b) * n
+        let amount = v[a + 3 + b] * v[a + 7]
+        let shown: f32 = 0.0
+        let i: u64 = 0
+        while i < n {
+            let e = std.num.min(n, i + STEP)
+            let top: f32 = 0.0
+            for k in i..e { top = std.f32.max(top, std.f32.max(w[at + k].abs(), w[at + n + k].abs())) }
+            // The peak is held for longer than half a low wave, or the gain would follow the wave itself.
+            let now = std.f32.max(-80.0, to_db(top))
+            z[m + 28 + b] += (e - i).to_f32()
+            if z[m + 28 + b] > c.rate * 0.014 { z[m + 32 + b] = z[m + 24 + b]; z[m + 24 + b] = now; z[m + 28 + b] = 0.0 }
+            if now > z[m + 24 + b] || z[m + 24 + b] == 0.0 { z[m + 24 + b] = now }
+            let d = if z[m + 32 + b] == 0.0 { z[m + 24 + b] } else { std.f32.max(z[m + 24 + b], z[m + 32 + b]) }
+            let (f, s) = (z[m + b], z[m + 4 + b])
+            if f == 0.0 { f = d; s = d }
+            f += (d - f) * (if d > f { 0.6 } else { quick })
+            s += (d - s) * (if d > s { slow * 1.5 } else { slow })
+            z[m + b] = f
+            z[m + 4 + b] = s
+            // More of what stands out when positive, less when negative. The tail moves the other way.
+            let to = std.f32.max(-12.0, std.f32.min(12.0, (f - s) * amount * 0.7)) * unit((f + 78.0) / 12.0)
+            // Keeping the volume takes back what this adds on average.
+            if v[a + 10] > 0.5 { z[m + 8 + b] += (to - z[m + 8 + b]) * pace(1200.0, c.rate, STEP.to_f32()); to -= z[m + 8 + b] }
+            let g = z[m + 16 + b]
+            let step = (from_db(to) - g) / (e - i).to_f32()
+            for k in i..e { g += step; w[at + k] = w[at + k] * g; w[at + n + k] = w[at + n + k] * g }
+            z[m + 16 + b] = g
+            shown = to
+            i = e
+        }
+        z[h + Z_SHOW + b] = shown
+        for i in 0..2 * n { w[i] += w[at + i] }
+    }
+    0.0
+}
+
+// ---- Maximizer
+
+/// Samples the detector of real peaks takes: half of its filter at the original rate.
+const PEAK_DELAY: u64 = 8
+priv const LR: u64 = 2048
+const LIMIT_LEN: u64 = 128 + OVER_TABLE + 8 * LR
+priv const LZ_AT: u64 = 0
+priv const LZ_FAST: u64 = 1
+priv const LZ_SLOW: u64 = 3
+priv const LZ_SUM: u64 = 5
+priv const LZ_HEAD: u64 = 7
+priv const LZ_TAIL: u64 = 9
+priv const LZ_ENV: u64 = 11
+priv const LZ_SEED: u64 = 15
+priv const LZ_NOISE: u64 = 16
+priv const LZ_DC: u64 = 20
+priv const LZ_UP: u64 = 24
+priv const LZ_LAST: u64 = 56
+
+/// Quick release in ms, share of the slow stage, and how much each style rounds before limiting.
+priv const LIMITS: [[f32; 3]; 9] = [[28.0, 0.75, 0.0], [70.0, 1.0, 0.0], [18.0, 0.35, 0.0], [35.0, 0.6, 0.0], [40.0, 0.8, 0.0], [8.0, 0.3, 0.25], [60.0, 0.9, 0.1], [140.0, 1.0, 0.0], [90.0, 0.9, 0.6]]
+
+/// The quickest gain that keeps every sample under the ceiling: the lowest one needed within the
+/// lookahead, let go slowly, then averaged over that same lookahead. The average of values that are
+/// all low enough is low enough, so the ceiling holds without a clipper.
+fn run_limit(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let tab = o + 128
+    let rings = tab + OVER_TABLE
+    if first_time(mut z, h) {
+        over_table(mut z, tab)
+        for i in 1..5u64 { z[o + i] = 1.0 }
+        for i in 0..2 * LR { z[rings + 2 * LR + i] = 1.0 }
+        z[o + LZ_LAST] = -1.0
+        z[o + LZ_SEED] = 1.0
+    }
+    let gain = from_db(v[a])
+    let style = v[a + 2].to_u64()
+    let set = LIMITS[style]
+    let real = v[a + 3] > 0.5
+    // Between samples the filter is right within a few hundredths of a decibel.
+    let top = from_db(v[a + 1] - (if real { 0.05 } else { 0.0 }))
+    let fixed = std.f32.round(5.0 * c.rate / 1000.0).to_u64()
+    let look = std.num.max(4, std.num.min(fixed, (v[a + 5] * c.rate / 1000.0).to_u64()))
+    // Whatever the lookahead, the sound comes out equally late, so moving the knob never shifts it.
+    let extra = fixed + 1 - look
+    if z[o + LZ_LAST] != look.to_f32() {
+        z[o + LZ_LAST] = look.to_f32()
+        for ch in 0..2u64 { z[o + LZ_HEAD + ch] = 0.0; z[o + LZ_TAIL + ch] = 0.0; for i in 0..LR { z[rings + (2 + ch) * LR + i] = z[o + LZ_FAST + ch] }; z[o + LZ_SUM + ch] = z[o + LZ_FAST + ch] * look.to_f32() }
+    }
+    let (fast, att, rel) = (pace(set[0], c.rate, 1.0), pace(v[a + 6], c.rate, 1.0), pace(v[a + 7], c.rate, 1.0))
+    if v[a + 12] > 0.5 { dc_out(o + LZ_DC, c, mut z, mut w) }
+    let (punch, clip) = (v[a + 10] + (if style == 3 { 0.4 } else { 0.0 }), std.f32.max(v[a + 11], set[2]))
+    let bits: f32 = match v[a + 13].to_u64() { 1 => 8388608.0, 2 => 524288.0, 3 => 32768.0, _ => 0.0 }
+    let at = z[o + LZ_AT].to_u64()
+    let (e1, e2) = (pace(1.0, c.rate, 1.0), pace(30.0, c.rate, 1.0))
+    let least: f32 = 1.0
+    let back = if v[a + 4] > 0.5 { 1.0 / gain } else { 1.0 }
+    for i in 0..n {
+        let p = at + i
+        let need: [f32; 2] = [1.0; 2]
+        let hit: f32 = 1.0
+        if punch > 0.0 {
+            // Lifts what rises quickly before the limiter takes it down again.
+            let x = std.f32.max(w[i].abs(), w[n + i].abs())
+            z[o + LZ_ENV] += (x - z[o + LZ_ENV]) * (if x > z[o + LZ_ENV] { e1 } else { e2 })
+            z[o + LZ_ENV + 1] += (x - z[o + LZ_ENV + 1]) * e2
+            hit = 1.0 + punch * std.f32.min(0.6, std.f32.max(0.0, z[o + LZ_ENV] / (z[o + LZ_ENV + 1] + 0.0001) - 1.2) * 0.25)
+        }
+        for ch in 0..2u64 {
+            let x = w[ch * n + i] * gain * hit
+            if clip > 0.0 {
+                // Rounds off only what sticks out over the ceiling, up to 6 dB of it.
+                let over = x.abs() - top
+                if over > 0.0 { let y = top + (over * (1.0 - clip) + top * 0.25 * soft(over / (top * 0.5)) * clip * 0.5); x = if x < 0.0 { -y } else { y } }
+            }
+            let b = rings + ch * LR
+            z[b + (p & (LR - 1))] = x
+            let y = z[b + ((p + LR - extra) & (LR - 1))]
+            let up = o + LZ_UP + ch * 16
+            z[up + (p & 15)] = y
+            let mid = z[up + ((p + 8) & 15)].abs()
+            if real { let q = over_up(tab, z, up, p & 15); for t in 0..4u64 { mid = std.f32.max(mid, q[t].abs()) } }
+            need[ch] = if mid > top { top / mid } else { 1.0 }
+        }
+        let both = std.f32.min(need[0], need[1])
+        for ch in 0..2u64 {
+            let r = lerp(need[ch], both, v[a + 8])
+            // The lowest of the last `look`: a queue that only keeps values that can still be the lowest.
+            let (dv, di) = (rings + (4 + ch) * LR, rings + (6 + ch) * LR)
+            let (head, tail) = (z[o + LZ_HEAD + ch].to_u64(), z[o + LZ_TAIL + ch].to_u64())
+            while tail != head && z[dv + ((tail + LR - 1) & (LR - 1))] >= r { tail = (tail + LR - 1) & (LR - 1) }
+            z[dv + tail] = r
+            z[di + tail] = (p & (LR - 1)).to_f32()
+            tail = (tail + 1) & (LR - 1)
+            while (p + LR - z[di + head].to_u64()) & (LR - 1) >= look { head = (head + 1) & (LR - 1) }
+            z[o + LZ_HEAD + ch] = head.to_f32()
+            z[o + LZ_TAIL + ch] = tail.to_f32()
+            let low = z[dv + head]
+            let f = z[o + LZ_FAST + ch]
+            z[o + LZ_FAST + ch] = std.f32.min(low, f + (low - f) * fast)
+            let s = z[o + LZ_SLOW + ch]
+            z[o + LZ_SLOW + ch] = s + (low - s) * (if low < s { att } else { rel })
+        }
+        let slow = std.f32.min(z[o + LZ_SLOW], z[o + LZ_SLOW + 1])
+        for ch in 0..2u64 {
+            let s = lerp(1.0, lerp(z[o + LZ_SLOW + ch], slow, v[a + 9]), set[1])
+            let g = std.f32.min(z[o + LZ_FAST + ch], s)
+            let b = rings + (2 + ch) * LR
+            let sum = z[o + LZ_SUM + ch] + g - z[b + ((p + LR - look) & (LR - 1))]
+            z[b + (p & (LR - 1))] = g
+            if p & (LR - 1) == 0 { sum = 0.0; for k in 0..look { sum += z[b + ((LR - k) & (LR - 1))] } }
+            z[o + LZ_SUM + ch] = sum
+            let y = sum / look.to_f32()
+            least = std.f32.min(least, y)
+            w[ch * n + i] = z[rings + ch * LR + ((p + LR - fixed - PEAK_DELAY) & (LR - 1))] * y * back
+        }
+    }
+    z[o + LZ_AT] = ((at + n) & (LR - 1)).to_f32()
+    if bits > 0.0 {
+        // Triangular noise of one step, and for the quiet shape the error of the last two samples.
+        let shaped = v[a + 14] > 0.5
+        let seed = z[o + LZ_SEED].to_u64().to_u32()
+        for ch in 0..2u64 {
+            let (n1, n2) = (z[o + LZ_NOISE + ch * 2], z[o + LZ_NOISE + ch * 2 + 1])
+            for i in 0..n {
+                seed = (seed.wrapping_mul(1140671485).wrapping_add(12820163)) & 0xFFFFFF
+                let r1 = seed.to_f32() / 16777216.0
+                seed = (seed.wrapping_mul(1140671485).wrapping_add(12820163)) & 0xFFFFFF
+                let r2 = seed.to_f32() / 16777216.0
+                let x = w[ch * n + i] * bits - (if shaped { 1.6 * n1 - 0.7 * n2 } else { 0.0 })
+                let y = std.f32.round(x + r1 - r2)
+                n2 = n1
+                n1 = y - x
+                w[ch * n + i] = y / bits
+            }
+            z[o + LZ_NOISE + ch * 2] = n1
+            z[o + LZ_NOISE + ch * 2 + 1] = n2
+        }
+        z[o + LZ_SEED] = seed.to_f32()
+    }
+    z[h + Z_SHOW] = -to_db(least)
+    -to_db(least)
+}

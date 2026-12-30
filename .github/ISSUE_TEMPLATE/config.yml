@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Seguridad / Security
+    url: https://github.com/Pedroacgc/openstudio/security/advisories/new
+    about: Repórtalo en privado. Please report it privately.

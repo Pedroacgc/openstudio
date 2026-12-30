@@ -1,0 +1,1064 @@
+/// The large window of an effect: its picture, which can be taken with the hand, and every control.
+/// One description of the handles (`handles_of`) serves the drawing and the mouse for all effects.
+namespace bdaw_app
+
+/// Points of the spectrum across the picture.
+priv const SPEC: u64 = 160
+priv const LOOK: u64 = 8192
+
+/// What the open window remembers and measures.
+pub struct Lens {
+    /// Number of the effect, or zero when closed.
+    id: u64 = 0
+    band: u64 = 0
+    /// Levels in dB before and after the effect, drawn with 4.5 dB per octave so music looks flat.
+    pre: Vec<f32> = []
+    post: Vec<f32> = []
+    /// Peak in, peak out and dB held back, one per picture.
+    trail: Vec<(f32, f32, f32)> = []
+    /// Last samples of both sides, to see the width.
+    dots: Vec<(f32, f32)> = []
+    shown: Vec<f32> = []
+    /// Sum of the equaliser, and the values it was drawn from.
+    curve: Vec<f32> = []
+    drawn: Vec<f64> = []
+    table: Vec<f32> = []
+    freeze: bool = false
+    /// The other state of the A/B comparison.
+    other: str = ""
+    /// Handle in the hand.
+    held: Option<u64> = .None
+    round: u64 = 0
+    /// The effect the engine keeps the sound of.
+    watched: u64 = 0
+}
+
+/// A place that can be dragged. Its x is a frequency and its y a value, whichever it has.
+struct Handle {
+    label: str
+    hz: f64 = 0.0
+    /// 0 at the top and 1 at the bottom.
+    y: f32 = 0.5
+    px: Option<u64> = .None
+    py: Option<u64> = .None
+    lo: f64 = 0.0
+    hi: f64 = 0.0
+    /// 0 a point, 1 a line from top to bottom, 2 a line from side to side.
+    form: u64 = 0
+    band: u64 = 0
+}
+
+priv fn hz_at(x: f32) -> f64 { 20.0 * std.f64.pow(1000.0, x.to_f64()) }
+priv fn at_hz(hz: f64) -> f32 { ui.clamp01((std.f64.ln(hz / 20.0) / std.f64.ln(1000.0)).to_f32()) }
+
+pub fn Desk.where_fx(d: Desk, id: u64) -> Option<(u64, u64)> {
+    if id == 0 { return .None }
+    for i in 0..d.s.mix.strips.len() { if d.s.mix.strips[i].fx.find_index({ f => f.id == id }) is .Some(k) { return .Some((i, k)) } }
+    .None
+}
+priv fn fx_ref(f: bdaw.Fx) -> str { "${f.kind}#${f.id}" }
+priv fn param_ix(ps: Vec<bdaw.Param>, key: str) -> Option<u64> { ps.find_index({ p => p.key == key }) }
+
+/// What a vertical drag over a band changes, by effect.
+priv fn band_param(kind: str, b: u64) -> str { match kind { "multi" => "b$b.gain", "sat" => "b$b.drive", "excite" => "b$b.amount", "image" => "w$b", "impact" => "b$b", _ => "" } }
+priv fn band_count(f: bdaw.Fx) -> u64 { match f.kind { "multi" | "sat" | "excite" | "image" => f.at("bands").to_u64(), "impact" => 4, "filter" => 2, _ => 0 } }
+/// How many dB the equaliser shows up and down.
+priv fn eq_view(f: bdaw.Fx) -> f64 {
+    let top = 12.0
+    for b in 0..bdaw.EQ_BANDS { let k = bdaw.EQ_AT + b * bdaw.EQ_F; if f.values[k] > 0.5 { top = std.f64.max(top, std.f64.max(f.values[k + bdaw.E_GAIN].abs(), (f.values[k + bdaw.E_GAIN] + f.values[k + bdaw.E_RANGE]).abs())) } }
+    if top <= 12.0 { 15.0 } else { 33.0 }
+}
+priv fn has_gain(shape: f64) -> bool { shape == 0.0 || shape == 1.0 || shape == 3.0 || shape == 7.0 || shape == 8.0 }
+
+priv fn handles_of(f: bdaw.Fx) -> Vec<Handle> {
+    let out: Vec<Handle> = []
+    let ps = bdaw.fx_params(f.kind)
+    if f.kind == "eq" {
+        let top = eq_view(f)
+        for b in 0..bdaw.EQ_BANDS {
+            let k = bdaw.EQ_AT + b * bdaw.EQ_F
+            if f.values[k] < 0.5 { continue }
+            let g = has_gain(f.values[k + bdaw.E_SHAPE])
+            out.push(Handle { label: "${b + 1}", hz: f.values[k + bdaw.E_HZ], y: if g { place(f.values[k + bdaw.E_GAIN], -top, top) } else { 0.5 }, px: .Some(k + bdaw.E_HZ), py: if g { .Some(k + bdaw.E_GAIN) } else { .None }, lo: -top, hi: top, band: b })
+        }
+        return out
+    }
+    if f.kind == "filter" {
+        for b in 0..2u64 { if f.at("f${b + 1}.type") > 0.0 { let r = param_ix(ps, "f${b + 1}.res"); out.push(Handle { label: "${b + 1}", hz: f.at("f${b + 1}.hz"), y: place(f.at("f${b + 1}.res"), 0.5, 20.0), px: param_ix(ps, "f${b + 1}.hz"), py: r, lo: 0.5, hi: 20.0, band: b }) } }
+        return out
+    }
+    let n = band_count(f)
+    if n > 0 {
+        let from = 20.0f64
+        for b in 0..n {
+            let to = if b + 1 < n { f.at("x${b + 1}") } else { 20000.0 }
+            if b + 1 < n { out.push(Handle { label: "", hz: to, px: param_ix(ps, "x${b + 1}"), form: 1, band: b }) }
+            let key = band_param(f.kind, b + 1)
+            if param_ix(ps, key) is .Some(i) { out.push(Handle { label: "${b + 1}", hz: std.f64.sqrt(from * std.f64.max(from * 1.05, to)), y: place(f.values[i], ps[i].lo, ps[i].hi), py: .Some(i), lo: ps[i].lo, hi: ps[i].hi, band: b }) }
+            from = to
+        }
+        return out
+    }
+    match f.kind {
+        "comp" | "limit" | "deess" | "gate" => {
+            let key = if f.kind == "limit" { "ceiling" } else { "threshold" }
+            let lo = if f.kind == "gate" { -80.0 } else { -60.0 }
+            out.push(Handle { label: if f.kind == "limit" { "Techo" } else { "Umbral" }, y: place(f.at(key), lo, 0.0), py: param_ix(ps, key), lo, hi: 0.0, form: 2 })
+        }
+        "shaper" | "lowend" | "match" => {
+            out.push(Handle { label: "Desde", hz: f.at("low"), px: param_ix(ps, "low"), form: 1 })
+            out.push(Handle { label: "Hasta", hz: f.at("high"), px: param_ix(ps, "high"), form: 1 })
+        }
+        "reverb" => {
+            out.push(Handle { label: "G", hz: f.at("low_hz"), y: place(std.f64.ln(f.at("low_time")), -1.4, 1.4), px: param_ix(ps, "low_hz"), py: param_ix(ps, "low_time"), lo: -1.4, hi: 1.4 })
+            out.push(Handle { label: "A", hz: f.at("high_hz"), y: place(std.f64.ln(f.at("high_time")), -1.4, 1.4), px: param_ix(ps, "high_hz"), py: param_ix(ps, "high_time"), lo: -1.4, hi: 1.4 })
+        }
+        _ => {}
+    }
+    out
+}
+/// Height of a value in a view from `lo` to `hi`, with room at the edges.
+priv fn place(x: f64, lo: f64, hi: f64) -> f32 { ui.clamp01((1.0 - (x - lo) / (hi - lo)).to_f32()) }
+
+/// The handle under the hand: points first, then lines.
+priv fn grab_at(hs: Vec<Handle>, x: f32, y: f32, w: f32, h: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let near: f32 = 16.0
+    for i in 0..hs.len() {
+        if hs[i].form != 0 { continue }
+        let (dx, dy) = ((at_hz(hs[i].hz) - x) * w, (hs[i].y - y) * h)
+        let far = std.f32.sqrt(dx * dx + dy * dy)
+        if far < near { near = far; best = .Some(i) }
+    }
+    if best.is_some() { return best }
+    near = 9.0
+    for i in 0..hs.len() {
+        let far = if hs[i].form == 1 { std.f32.abs((at_hz(hs[i].hz) - x) * w) } else if hs[i].form == 2 { std.f32.abs((hs[i].y - y) * h) } else { 99.0f32 }
+        if far < near { near = far; best = .Some(i) }
+    }
+    best
+}
+
+/// What dragging handle `h` to a place sets.
+priv fn dragged(f: bdaw.Fx, h: Handle, x: f32, y: f32) -> Vec<(str, f64)> {
+    let ps = bdaw.fx_params(f.kind)
+    let out: Vec<(str, f64)> = []
+    if h.px is .Some(i) { let hz = std.f64.round(hz_at(x)); out.push((ps[i].key.clone(), std.f64.min(ps[i].hi, std.f64.max(ps[i].lo, hz)))) }
+    if h.py is .Some(i) {
+        let v = h.hi - y.to_f64() * (h.hi - h.lo)
+        if f.kind == "reverb" { v = std.f64.exp(v) }
+        // The middle is easy to find.
+        if h.lo < 0.0 && h.hi > 0.0 && f.kind != "reverb" && (v / h.hi).abs() < 0.03 { v = 0.0 }
+        let q = if ps[i].unit == "%" || ps[i].unit == "x" { 100.0 } else { 10.0 }
+        out.push((ps[i].key.clone(), std.f64.min(ps[i].hi, std.f64.max(ps[i].lo, std.f64.round(v * q) / q))))
+    }
+    out
+}
+
+/// A new band where the hand touched: a cut at the ends, a shelf next to them and a bell elsewhere.
+priv fn new_band(f: bdaw.Fx, x: f32, y: f32) -> Option<(u64, Vec<(str, f64)>)> {
+    for b in 0..bdaw.EQ_BANDS {
+        if f.values[bdaw.EQ_AT + b * bdaw.EQ_F] > 0.5 { continue }
+        let hz = std.f64.round(hz_at(x))
+        let top = eq_view(f)
+        let g = std.f64.round((top - y.to_f64() * 2.0 * top) * 10.0) / 10.0
+        let shape = if hz < 45.0 { 2.0f64 } else if hz < 110.0 { 1.0 } else if hz > 14000.0 { 4.0 } else if hz > 9000.0 { 3.0 } else { 0.0 }
+        let k = "b${b + 1}"
+        let set: Vec<(str, f64)> = [("$k.on", 1.0), ("$k.shape", shape), ("$k.hz", hz), ("$k.gain", if has_gain(shape) { g } else { 0.0 }), ("$k.q", 1.0), ("$k.slope", if shape == 2.0 || shape == 4.0 { 2.0 } else { 1.0 }), ("$k.place", 0.0), ("$k.range", 0.0), ("$k.threshold", 0.0), ("$k.attack", 0.5), ("$k.release", 0.5), ("$k.spectral", 0.0), ("$k.density", 0.5)]
+        return .Some((b, set))
+    }
+    .None
+}
+
+/// Reads from the engine what the open window draws.
+pub fn Desk.measure(mut d: Desk) needs { Audio } {
+    let .Some(p) = d.where_fx(d.lens.id) else { d.lens.id = 0; return }
+    let f = d.s.mix.strips[p.0].fx[p.1].clone()
+    if d.lens.table.len() == 0 {
+        d.lens.table = Vec.filled(2 * LOOK, 0.0)
+        bdaw.fft_plan(LOOK, mut d.lens.table)
+        d.lens.pre = Vec.filled(SPEC, -120.0)
+        d.lens.post = Vec.filled(SPEC, -120.0)
+        d.lens.shown = Vec.filled(bdaw.SHOWN, 0.0)
+    }
+    if f.kind == "eq" && d.lens.drawn != f.values {
+        let c: Vec<f32> = []
+        let g = bdaw.Fx { on: true, ..f.clone() }
+        for i in 0..SPEC + 1 { c.push(bdaw.eq_db(d.s.rate, g, std.f64.min(d.s.rate.to_f64() * 0.49, hz_at(i.to_f32() / SPEC.to_f32()))).to_f32()) }
+        d.lens.curve = c
+        d.lens.drawn = f.values.clone()
+    }
+    Audio.peek(bdaw.fx_state(f) + bdaw.Z_SHOW, mut d.lens.shown)
+    d.lens.round += 1
+    let all: Vec<f32> = Vec.filled(bdaw.WATCH_LEN, 0.0)
+    if d.lens.freeze { return }
+    Audio.peek(bdaw.WATCH_AT, mut all)
+    let mask = bdaw.WATCH - 1
+    let end = all[0].to_u64() + bdaw.WATCH
+    let (top_in, top_out): (f32, f32) = (0.0, 0.0)
+    let recent = d.s.rate / 60
+    for i in 1..recent + 1 {
+        let k = 16 + ((end - i) & mask)
+        top_in = std.f32.max(top_in, std.f32.max(all[k].abs(), all[k + bdaw.WATCH].abs()))
+        top_out = std.f32.max(top_out, std.f32.max(all[k + 2 * bdaw.WATCH].abs(), all[k + 3 * bdaw.WATCH].abs()))
+    }
+    let held: f32 = match f.kind { "comp" | "gate" | "deess" | "limit" => d.lens.shown[0], _ => 0.0 }
+    d.lens.trail.push((top_in, top_out, held))
+    if d.lens.trail.len() > 200 { let _ = (try d.lens.trail.remove(0)).ok() }
+    d.lens.dots.clear()
+    for i in 1..241u64 { let k = 16 + 2 * bdaw.WATCH + ((end - i * 4) & mask); d.lens.dots.push((all[k], all[k + bdaw.WATCH])) }
+    // Half of the pictures are enough for the spectrum.
+    if d.lens.round % 2 == 0 { return }
+    let z: Vec<f32> = Vec.filled(2 * LOOK, 0.0)
+    for part in 0..2u64 {
+        let from = 16 + part * 2 * bdaw.WATCH
+        for i in 0..LOOK {
+            let k = (end - LOOK + i) & mask
+            let w = 0.5 - 0.5 * std.f32.cos(6.2831853 * i.to_f32() / LOOK.to_f32())
+            z[i] = all[from + k] * w
+            z[LOOK + i] = all[from + bdaw.WATCH + k] * w
+        }
+        let ys = bdaw.spectrum(LOOK, mut z, d.lens.table, d.s.rate, SPEC)
+        for i in 0..SPEC {
+            let was = if part == 0 { d.lens.pre[i] } else { d.lens.post[i] }
+            let to = if ys[i] > was { was + (ys[i] - was) * 0.7 } else { was + (ys[i] - was) * 0.14 }
+            if part == 0 { d.lens.pre[i] = to } else { d.lens.post[i] = to }
+        }
+    }
+}
+
+/// Icon of an effect.
+priv fn icon_fx(kind: str) -> Icon {
+    match kind {
+        "eq" => .Equal, "comp" => .Squeeze, "limit" => .Ceiling, "multi" => .Bands, "deess" => .Ess, "gate" => .Gate, "sat" => .Drive, "delay" => .Echo, "reverb" => .Room, "filter" => .Sweep
+        "excite" => .Spark, "image" => .Wide, "impact" => .Hit, "lowend" => .Low, "shaper" => .Smooth, "stable" => .Balance, "match" => .Twin, "rebal" => .Parts, "tape" | "reel" => .Tape, "vinteq" => .Tube, "mod" => .Swirl
+        "util" => .Inspect, "au" => .Chip, _ => .Hush
+    }
+}
+priv fn fx_hue(kind: str) -> u32 { match bdaw.fx_family(kind) { "Tono" => 0x5F9FE0, "Dinámica" => 0xD9AC55, "Color" => 0xE27D66, "Espacio" => 0xA184DB, "Plugins" => 0xD87AA3, _ => 0x4DB8A4 } }
+
+/// Every effect, by family, with one line on what it is for.
+priv fn draw_browser(d: Desk, keys: Vec<Short>, strip: u64, mut v: ui.View<Msg>) {
+    let thin = v.vp().w < 760.0
+    let w = std.f32.min(v.vp().w - 20.0, 1010.0)
+    let h = std.f32.min(v.vp().h - 40.0, 640.0)
+    let cols: u64 = if w > 900.0 { 3 } else if w > 560.0 { 2 } else { 1 }
+    let cell = (w - 32.0 - (cols - 1).to_f32() * 8.0) / cols.to_f32()
+    shade(d, keys, mut v, "browser", w, h, { mut v =>
+        v.row("h", ui.Box { h: .Fixed { pt: 50.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            v.text("t", if thin { "Agregar efecto" } else { "Agregar un efecto a ${d.s.mix.strips[strip].name}" }, words(mut v, 16.0, INK, ui.FACE_SEMIBOLD))
+            v.space()
+            if d.catalog.len() > 0 {
+                v.row("tabs", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(2.0), style: track_of(mut v) }) { mut v =>
+                seg(mut v, "ours", "Propios", "Los efectos de OpenStudio", !d.others, 84.0, 26.0, .Others { on: false })
+                seg(mut v, "others", if thin { "Plugins" } else { "Plugins (${d.catalog.len()})" }, "Los plugins Audio Unit instalados en esta computadora", d.others, if thin { 74.0 } else { 100.0 }, 26.0, .Others { on: true })
+                }
+            }
+            bare(mut v, "x", .Close, "Cerrar (Esc)", INK, 28.0, .Shut)
+        }
+        v.scroll("list", ui.Box { h: .Fill }) { mut v => v.col("in", ui.Box { gap: 14.0, pad: ui.Insets { left: 16.0, top: 2.0, right: 16.0, bottom: 18.0 } }) { mut v =>
+            if d.others && d.catalog.len() > 0 { draw_catalog(d, strip, cols, cell, mut v); return }
+            v.col("chains", ui.Box { gap: 7.0 }) { mut v =>
+                section(mut v, "Cadenas listas (cambian todos los efectos del canal)")
+                let all = bdaw.chain_presets()
+                for r in 0..(all.len() + cols - 1) / cols { v.row_ix(r, ui.Box { gap: 8.0 }) { mut v =>
+                    for k in r * cols..std.num.min(all.len(), (r + 1) * cols) { v.row_ix(k, ui.Box { w: .Hug }) { mut v => knob(mut v, "c", all[k].0, "Poner la cadena ${all[k].0}", false, CAP, cell, 30.0, .Chain { strip, n: k }) } }
+                } }
+            }
+            for fam in ["Tono", "Dinámica", "Color", "Espacio", "Reparar y ajustar"] {
+                let kinds: Vec<str> = []
+                for k in bdaw.FX_KINDS { if bdaw.fx_family(k) == fam { kinds.push(k.clone()) } }
+                v.col(fam, ui.Box { gap: 7.0 }) { mut v =>
+                    section(mut v, fam)
+                    for r in 0..(kinds.len() + cols - 1) / cols { v.row_ix(r, ui.Box { gap: 8.0 }) { mut v =>
+                        for q in r * cols..std.num.min(kinds.len(), (r + 1) * cols) {
+                            let k = kinds[q].clone()
+                            v.row_ix(q, ui.Box { w: .Fixed { pt: cell }, h: .Fixed { pt: 54.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0x202225)), hover_bg: .Some(rgb(0x303337)) }) }) { mut v =>
+                                v.on_click(.NewFx { strip, kind: k.clone() })
+                                v.describe_label("Agregar ${bdaw.fx_name(k)}: ${bdaw.fx_about(k)}")
+                                tile(mut v, icon_fx(k), fx_hue(k), 36.0)
+                                v.col("t", ui.Box { gap: 1.0 }) { mut v =>
+                                    v.text("n", bdaw.fx_name(k), words(mut v, 13.0, INK, ui.FACE_SEMIBOLD))
+                                    v.text_box("a", bdaw.fx_about(k), .Fixed { pt: cell - 68.0 }, .Fixed { pt: 28.0 }, words(mut v, 10.5, DIM, ui.FACE_REGULAR))
+                                }
+                            }
+                        }
+                    } }
+                }
+            }
+        } }
+    })
+}
+
+/// Plugins of other makers, the ones this computer has.
+priv fn draw_catalog(d: Desk, strip: u64, cols: u64, cell: f32, mut v: ui.View<Msg>) {
+    if d.catalog.len() == 0 { return }
+    v.col("plugs", ui.Box { gap: 7.0 }) { mut v =>
+        section(mut v, "Plugins Audio Unit de esta computadora (${d.catalog.len()})")
+        for r in 0..(d.catalog.len() + cols - 1) / cols { v.row_ix(r, ui.Box { gap: 8.0 }) { mut v =>
+            for q in r * cols..std.num.min(d.catalog.len(), (r + 1) * cols) {
+                let p = d.catalog[q].clone()
+                v.row_ix(q, ui.Box { w: .Fixed { pt: cell }, h: .Fixed { pt: 42.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0x202225)), hover_bg: .Some(rgb(0x303337)) }) }) { mut v =>
+                    v.on_click(.NewFx { strip, kind: p.id.clone() })
+                    v.describe_label("Agregar ${p.name}, de ${p.maker}")
+                    icon(mut v, "i", .Chip, 18.0, 22.0, 26.0, rgb(fx_hue("au")))
+                    v.col("t", ui.Box { gap: 1.0 }) { mut v =>
+                        v.text_box("n", p.name, .Fixed { pt: cell - 58.0 }, .Fixed { pt: 16.0 }, words(mut v, 13.0, INK, ui.FACE_SEMIBOLD))
+                        v.text_box("a", "${p.maker} ${p.version}", .Fixed { pt: cell - 58.0 }, .Fixed { pt: 13.0 }, words(mut v, 10.5, DIM, ui.FACE_REGULAR))
+                    }
+                }
+            }
+        } }
+    }
+}
+
+/// How a plugin is doing, and the way to its own window.
+priv fn draw_plug_bar(d: Desk, f: bdaw.Fx, w: f32, mut v: ui.View<Msg>) {
+    let at = d.plugs.find_index { p => p.0 == f.id }
+    let (st, says, late) = if at is .Some(q) { (d.plugs[q].1, d.plugs[q].2.clone(), d.plugs[q].3) } else { (PLUG_LOADING, "Abriendo", 0u64) }
+    let hue = if st == PLUG_READY { 0x45C486 } else if st == PLUG_LOADING { 0xD9AC55 } else { 0xF0605A }
+    let ms = std.f64.round(late.to_f64() * 10000.0 / d.s.rate.to_f64()) / 10.0
+    let narrow = w < 560.0
+    v.row("plug", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        if st > PLUG_READY { knob(mut v, "again", "Abrir otra vez", "Volver a cargar este plugin con sus ajustes", false, CAP, 118.0, 28.0, .PlugAgain { id: f.id }) }
+        else { knob(mut v, "win", "Abrir su ventana", "Los controles propios de ${f.label()}", false, CAP, 128.0, 28.0, .PlugWindow { id: f.id }) }
+        v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { radius: 4.0, bg: .Some(rgb(hue)) }) })
+        v.text_box("s", if st == PLUG_READY { if narrow { "$says, $ms ms" } else { "$says. Atrasa $ms ms, ya emparejados con las demás pistas" } } else if st > PLUG_READY && !narrow { "$says. El canal suena sin él" } else { says }, .Fill, .Fixed { pt: 16.0 }, words(mut v, 12.0, if st > PLUG_READY { hue } else { DIM }, ui.FACE_MEDIUM))
+    }
+}
+
+/// A card over everything else. Outside of it nothing can be clicked, except to close.
+priv fn shade(d: Desk, keys: Vec<Short>, mut v: ui.View<Msg>, key: str, w: f32, h: f32, inside: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x000000).with_alpha(0.35)) }) }) { mut v =>
+        if d.naming.is_none() { bind_keys(d, keys, mut v) }
+        v.rect("back", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Shut)
+        v.decorative()
+        v.col("mid", ui.Box { w: .Fixed { pt: v.vp().w }, h: .Hug, align: .Center, pad: ui.Insets { left: 0.0, top: std.f32.max(6.0, (v.vp().h - h) * 0.6), right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, bg: .Some(rgb(0x191A1C)), radius: 13.0, border_w: 1.0, border: .Some(rgb(0x3D4045)), shadow_blur: 44.0, shadow_dy: 18.0, shadow_alpha: 0.65 }) }) { mut v => inside(mut v) }
+        }
+    }
+}
+
+/// A run of controls that go together.
+struct Group { name: str, at: Vec<u64>, w: f32, more: bool = false }
+
+priv fn cell_w(p: bdaw.Param) -> f32 {
+    let most: u64 = 0
+    if p.unit == "pick" { for x in p.names { most = std.num.max(most, x.len()) } }
+    std.f32.max(if p.unit == "pick" { std.f32.min(118.0, 18.0 + most.to_f32() * 6.2) } else { 58.0 }, std.f32.max(58.0, p.label.len().to_f32() * 5.4 + 6.0))
+}
+
+/// The controls in rows that fit in `room` points.
+priv fn rows_of(f: bdaw.Fx, band: u64, room: f32) -> Vec<Vec<Group>> {
+    let ps = bdaw.fx_params(f.kind)
+    let groups: Vec<Group> = []
+    for i in 0..ps.len() {
+        let g = ps[i].group.clone()
+        if g == "Salida" || (f.kind == "match" && (g == "Mezcla" || g == "Referencia")) || ps[i].key == "learn" { continue }
+        if (g.starts_with("Banda ") || g.starts_with("Filtro ")) && g != "Banda ${band + 1}" && g != "Filtro ${band + 1}" { continue }
+        if g.starts_with("Banda ") && f.kind == "eq" && f.values[bdaw.EQ_AT + band * bdaw.EQ_F] < 0.5 { continue }
+        let w = cell_w(ps[i])
+        let last = groups.len()
+        if last > 0 { if groups[last - 1].name == g && groups[last - 1].w + w + 4.0 <= room { groups[last - 1].at.push(i); groups[last - 1].w += w + 4.0; continue } }
+        let more = last > 0 && groups[last - 1].name == g
+        groups.push(Group { name: g, at: [i], w: w + 18.0, more })
+    }
+    // What is being edited goes first.
+    let front: Vec<Group> = []
+    let back: Vec<Group> = []
+    for g in move groups { if g.name.starts_with("Banda ") || g.name.starts_with("Filtro ") { front.push(move g) } else { back.push(move g) } }
+    let end = Group { name: "Salida", at: [0, 1, 2, 3, 4], w: 18.0 }
+    for i in 0..5u64 { end.w += cell_w(ps[i]) + 4.0 }
+    back.push(move end)
+    for g in move back { front.push(move g) }
+    let out: Vec<Vec<Group>> = []
+    let used: f32 = 0.0
+    for g in move front {
+        if out.len() == 0 || used + g.w + 8.0 > room { let line: Vec<Group> = []; out.push(move line); used = 0.0 }
+        used += g.w + 8.0
+        let k = out.len() - 1
+        out[k].push(move g)
+    }
+    out
+}
+
+/// What follows the name of a choice.
+fn unit_of(p: bdaw.Param) -> str {
+    if p.unit != "pick" { return "" }
+    if p.key.ends_with("slope") || p.key == "cal" { " dB" } else if p.group == "Pasivo" { " Hz" } else if p.key == "speed" || p.group == "Cinta" { " ips" } else if p.key == "width" { "″" } else { "" }
+}
+
+priv fn draw_param(d: Desk, i: u64, f: bdaw.Fx, p: bdaw.Param, k: u64, tint: u32, mut v: ui.View<Msg>) {
+    let id = f.id
+    let x = f.values[k]
+    let w = cell_w(p)
+    v.col_ix(k, ui.Box { w: .Fixed { pt: w }, align: .Center, gap: 3.0 }) { mut v =>
+        v.stack("l", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 13.0 } }) { mut v => let _ = v.paint_text(p.label, ui.PaintText { at: ui.Rect { x: 0.0, y: 0.0, w, h: 13.0 }, color: rgb(DIM), font: face_mid(10.0, ui.FACE_REGULAR) }) }
+        if p.unit == "on" {
+            v.spacer("s", .Hug, .Fixed { pt: 7.0 })
+            v.stack("on", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 24.0 } }) { mut v =>
+                let on = x > 0.5
+                let _ = v.paint_rect(block(1.0, 3.0, 32.0, 18.0, rgb(if on { tint } else { 0x3B3E43 }), 9.0))
+                let _ = v.paint_rect(block(if on { 17.0 } else { 3.0 }, 5.0, 14.0, 14.0, rgb(0xF6F7F8), 7.0))
+                v.on_click(.SetFx { id, param: p.key.clone(), value: 1.0 - x })
+                v.describe_label("${p.label}: ${if on { "sí" } else { "no" }}")
+            }
+        } else if p.unit == "pick" {
+            v.spacer("s", .Hug, .Fixed { pt: 7.0 })
+            v.stack("pick", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 24.0 }, style: body(mut v, false, tint, 6.0) }) { mut v =>
+                let _ = v.paint_text("${p.names[x.to_u64()]}${unit_of(p)}", ui.PaintText { at: ui.Rect { x: 3.0, y: 5.0, w: w - 6.0, h: 14.0 }, color: rgb(INK), font: face_mid(if w > 90.0 { 11.0 } else { 10.0 }, ui.FACE_MEDIUM) })
+                v.on_input_masked(ui.InputMask.of(.Down), { move ev => if ev.kind is .Down { button, clicks } { ui.Reply<Msg>.Send(if p.names.len() == 2 { Msg.SetFx { id, param: p.key.clone(), value: 1.0 - x } } else { Msg.Menu { aim: .Choice { id, param: k }, x: ev.rect.x, y: ev.rect.y + 26.0 } }) } else { ui.Reply<Msg>.Pass } })
+                v.describe_label("${p.label}: ${p.names[x.to_u64()]}. Clic para elegir")
+            }
+        } else {
+            turner(mut v, d, "d", 38.0, at_of(p, x), if p.lo < 0.0 && p.hi > 0.0 { at_of(p, 0.0) } else { 0.0 }, at_of(p, p.start), tint, f.on, "${p.label}: ${param_words(p, x)}. Dos clics lo regresan", { t => Msg.Turn { strip: i, id, param: k, t } })
+            v.stack("v", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 13.0 } }) { mut v => let _ = v.paint_text(param_words(p, x), ui.PaintText { at: ui.Rect { x: 0.0, y: 0.0, w, h: 13.0 }, color: rgb(INK), font: face_mid(10.5, ui.FACE_TABULAR_MONO) }) }
+        }
+    }
+}
+
+/// One effect of the channel in the row under the title, to go from one to the next.
+priv fn draw_plugin(d: Desk, keys: Vec<Short>, i: u64, k: u64, mut v: ui.View<Msg>) {
+    let s = d.s.mix.strips[i]
+    let f = s.fx[k]
+    let tint = fx_hue(f.kind)
+    let (w, h, gh) = plugin_room(d, f, v.vp().w, v.vp().h)
+    let thin = w < 700.0
+    let ps = bdaw.fx_params(f.kind)
+    let rows = rows_of(f, d.lens.band, w - 24.0)
+    let bands = f.kind == "eq" || band_count(f) > 0
+    let gw = w - 24.0
+    shade(d, keys, mut v, "plugin", w, h, { mut v =>
+        v.row("h", ui.Box { h: .Fixed { pt: 50.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            tap(mut v, "on", .Power, if f.on { "Apagar ${f.label()}" } else { "Encender ${f.label()}" }, f.on, tint, DIM, 30.0, 28.0, .FxOn { id: f.id, on: !f.on })
+            icon(mut v, "i", icon_fx(f.kind), 22.0, 26.0, 28.0, rgb(tint))
+            v.text("n", f.label(), words(mut v, 16.0, INK, ui.FACE_SEMIBOLD))
+            if !thin { v.text("s", "en ${s.name}", words(mut v, 12.0, DIM, ui.FACE_REGULAR)) }
+            v.space()
+            if s.fx.len() > 1 {
+                bare(mut v, "prev", .Left, "Efecto anterior del canal", INK, 26.0, .OpenFx { id: s.fx[(k + s.fx.len() - 1) % s.fx.len()].id })
+                if !thin { v.text("at", "${k + 1} de ${s.fx.len()}", words(mut v, 11.0, DIM, ui.FACE_REGULAR)) }
+                bare(mut v, "next", .Right, "Efecto siguiente del canal", INK, 26.0, .OpenFx { id: s.fx[(k + 1) % s.fx.len()].id })
+            }
+            if !thin && (f.kind == "comp" || f.kind == "gate" || f.kind == "multi" || f.kind == "deess") {
+                let who = if f.side == "" { "Él mismo" } else { name_in(d.s.mix, f.side) }
+                menu_knob(mut v, "side", "Lo dispara: $who", "Qué canal dispara este efecto", 150.0, .Drivers { id: f.id })
+            }
+            menu_knob(mut v, "presets", "Ajustes", "Puntos de partida para ${f.label()}", 76.0, .Presets { id: f.id })
+            if !thin { knob(mut v, "ab", if d.lens.other == "" { "Comparar" } else { "Cambiar A/B" }, if d.lens.other == "" { "Guarda cómo está para comparar con lo que hagas después" } else { "Cambia entre las dos versiones" }, false, tint, 90.0, 28.0, .Swap { id: f.id }) }
+            tap(mut v, "hold", .Freeze, "Congelar la imagen del sonido", d.lens.freeze, tint, INK, 30.0, 28.0, .Freeze)
+            bare(mut v, "x", .Close, "Cerrar (Esc)", INK, 28.0, .OpenFx { id: 0 })
+        }
+        v.row("g", ui.Box { h: .Fixed { pt: gh }, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => if f.kind == "reel" && d.deck.state == 1 { draw_deck(d, i, f, gw, gh, mut v) } else { draw_picture(d, i, f, gw, gh, tint, mut v) } }
+        if f.kind == "au" { draw_plug_bar(d, f, gw, mut v) }
+        if bands { draw_bands(d, i, f, gw, tint, mut v) }
+        if f.kind == "match" { draw_learn(d, i, f, gw, tint, mut v) }
+        v.scroll("p", ui.Box { h: .Fill }) { mut v => v.col("in", ui.Box { gap: 8.0, pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 10.0 } }) { mut v =>
+            for r in 0..rows.len() { v.row_ix(r, ui.Box { gap: 8.0 }) { mut v =>
+                for q in 0..rows[r].len() {
+                    let g = rows[r][q]
+                    v.col_ix(q, ui.Box { w: .Fixed { pt: g.w }, h: .Fixed { pt: 100.0 }, gap: 6.0, pad: ui.Insets { left: 9.0, top: 7.0, right: 5.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0x202225)) }) }) { mut v =>
+                        v.text_box("t", if g.more { "" } else { g.name.clone() }, .Fill, .Fixed { pt: 13.0 }, words(mut v, 10.5, if g.name.starts_with("Banda ") { tint } else { 0x7F8388 }, ui.FACE_SEMIBOLD))
+                        v.row("c", ui.Box { gap: 4.0 }) { mut v => for x in g.at { draw_param(d, i, f, ps[x], x, tint, mut v) } }
+                    }
+                }
+            } }
+        } }
+    })
+}
+
+priv fn menu_knob(mut v: ui.View<Msg>, key: str, label: str, says: str, w: f32, aim: Aim) {
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 }, style: body(mut v, false, CAP, 6.0) }) { mut v =>
+        let _ = v.paint_text(label, ui.PaintText { at: ui.Rect { x: 4.0, y: 7.0, w: w - 8.0, h: 15.0 }, color: rgb(INK), font: face_mid(11.5, ui.FACE_SEMIBOLD) })
+        v.on_input_masked(ui.InputMask.of(.Down), { move ev => if ev.kind is .Down { button, clicks } { ui.Reply<Msg>.Send(.Menu { aim: aim.clone(), x: ev.rect.x, y: ev.rect.y + 32.0 }) } else { ui.Reply<Msg>.Pass } })
+        v.describe_label(says)
+    }
+}
+
+/// The bands of the effect as numbers to choose from.
+priv fn draw_bands(d: Desk, i: u64, f: bdaw.Fx, w: f32, tint: u32, mut v: ui.View<Msg>) {
+    v.row("bands", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 5.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        if f.kind == "eq" {
+            let any = false
+            for b in 0..bdaw.EQ_BANDS {
+                if f.values[bdaw.EQ_AT + b * bdaw.EQ_F] < 0.5 { continue }
+                any = true
+                if w > 700.0 || d.lens.band == b { v.row_ix(b, ui.Box { w: .Hug }) { mut v => knob(mut v, "b", "${b + 1}", "Editar la banda ${b + 1}", d.lens.band == b, band_hue(b), 28.0, 24.0, .Band { n: b }) } }
+            }
+            let live = f.values[bdaw.EQ_AT + d.lens.band * bdaw.EQ_F] > 0.5
+            if live { bare(mut v, "del", .Trash, "Quitar la banda ${d.lens.band + 1}", INK, 24.0, .SetFx { id: f.id, param: "b${d.lens.band + 1}.on", value: 0.0 }) }
+            v.text_box("say", if any { "Dos clics agregan una banda. La rueda cambia el ancho y Mayús con arrastre da rango dinámico" } else { "Haz dos clics en la gráfica para agregar una banda" }, .Fill, .Fixed { pt: 14.0 }, words(mut v, 10.5, DIM, ui.FACE_REGULAR))
+        } else {
+            for b in 0..band_count(f) { v.row_ix(b, ui.Box { w: .Hug }) { mut v => knob(mut v, "b", if f.kind == "filter" { "Filtro ${b + 1}" } else { "Banda ${b + 1}" }, "Editar la banda ${b + 1}", d.lens.band == b, tint, 72.0, 24.0, .Band { n: b }) } }
+            if w > 700.0 { v.text_box("say", if f.kind == "filter" { "Arrastra los puntos: a los lados el tono, hacia arriba la resonancia" } else { "Arrastra las líneas para mover los cortes y los puntos para cambiar cada banda" }, .Fill, .Fixed { pt: 14.0 }, words(mut v, 10.5, DIM, ui.FACE_REGULAR)) }
+        }
+    }
+}
+priv fn band_hue(b: u64) -> u32 { TINTS[(b * 5 + 1) % TINTS.len()] }
+
+priv fn draw_learn(d: Desk, i: u64, f: bdaw.Fx, w: f32, tint: u32, mut v: ui.View<Msg>) {
+    let learning = f.at("learn") > 0.5
+    let (own, other) = (f.at("a1") != 0.0, f.at("r1") != 0.0)
+    v.row("learn", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        knob(mut v, "own", if learning { "Terminar (${d.lens.shown[0].to_u64()} s)" } else { "1. Aprender esta mezcla" }, "Reproduce y deja que escuche unos segundos", learning, tint, 160.0, 26.0, .Learn { id: f.id, on: !learning })
+        knob(mut v, "ref", "2. Elegir referencia…", "Un archivo de audio cuyo tono quieres", false, tint, 150.0, 26.0, .Reference { id: f.id })
+        if w > 620.0 { v.text_box("say", if d.doing != "" { d.doing.clone() } else { "Mezcla: ${if own { "lista" } else { "falta" }}. Referencia: ${if other { "lista" } else { "falta" }}" }, .Fill, .Fixed { pt: 14.0 }, words(mut v, 11.0, if own && other { GREEN } else { AMBER }, ui.FACE_REGULAR)) }
+    }
+}
+
+/// The picture and what the hand does on it.
+priv fn draw_picture(d: Desk, i: u64, f: bdaw.Fx, w: f32, h: f32, tint: u32, mut v: ui.View<Msg>) {
+    let hs = handles_of(f)
+    let id = f.id
+    let square = f.kind == "comp" || f.kind == "gate" || f.kind == "image" || f.kind == "util"
+    let side = if square && w > 560.0 { std.f32.min(h, 230.0) } else { 0.0 }
+    let gw = if side > 0.0 { w - side - 8.0 } else { w }
+    let ink = rgb(if f.on { tint } else { 0x55585D })
+    v.stack("pic", ui.Box { w: .Fixed { pt: gw }, h: .Fixed { pt: h }, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: rgb(0x0B0C0D), to: rgb(0x111214), vertical: true }), radius: 9.0, border_w: 1.0, border: .Some(rgb(LINE)), clip_children: true }) }) { mut v =>
+        match f.kind {
+            "comp" | "limit" | "deess" | "gate" => draw_trail(d, f, gw, h, ink, mut v)
+            "delay" => draw_echoes(d, f, gw, h, ink, mut v)
+            "mod" => draw_swing(f, gw, h, ink, mut v)
+            "reverb" => draw_decay(f, gw, h, ink, mut v)
+            _ => draw_spectrum(d, f, gw, h, tint, ink, mut v)
+        }
+        // Marks go under the children of a box, so what must be on top has a box of its own.
+        v.stack("over", ui.Box { w: .Fixed { pt: gw }, h: .Fixed { pt: h } }) { mut v => for q in 0..hs.len() { draw_handle(d, f, hs[q], gw, h, d.lens.held == .Some(q), tint, mut v) } }
+        v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel), { move ev =>
+            let (x, y) = (ui.clamp01(ev.x / gw), ui.clamp01(ev.y / h))
+            match ev.kind {
+                .Down { button, clicks } => ui.Reply<Msg>.Send(.Touch { id, x, y, w: gw, h, clicks: clicks.to_u64(), right: button is .Right })
+                .Move => if d.lens.held.is_some() { ui.Reply<Msg>.Send(.Slide { id, x, y, dynamic: ev.mods.shift }) } else { ui.Reply<Msg>.Pass }
+                .Up { button } => if d.lens.held.is_some() { ui.Reply<Msg>.Send(.Release) } else { ui.Reply<Msg>.Pass }
+                .Cancel => if d.lens.held.is_some() { ui.Reply<Msg>.Send(.Release) } else { ui.Reply<Msg>.Pass }
+                .Wheel { dx, dy, precise } => if f.kind == "eq" { ui.Reply<Msg>.Send(.Widen { id, by: std.f32.exp(-dy * (if precise { 0.01 } else { 0.1 })) }) } else { ui.Reply<Msg>.Pass }
+                _ => ui.Reply<Msg>.Pass
+            }
+        })
+        v.describe_label("Gráfica de ${f.label()}")
+    }
+    if side > 0.0 {
+        v.spacer("gap", .Fixed { pt: 8.0 }, .Hug)
+        v.stack("side", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(rgb(0x0B0C0D)), radius: 9.0, border_w: 1.0, border: .Some(rgb(LINE)), clip_children: true }) }) { mut v =>
+            if f.kind == "comp" || f.kind == "gate" { draw_transfer(d, f, side, h, ink, mut v) } else { draw_width(d, side, h, ink, mut v) }
+        }
+    }
+}
+
+priv fn note(mut v: ui.View<Msg>, text: str, x: f32, y: f32, w: f32, ink: u32) {
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect { x, y, w, h: 12.0 }, color: rgb(ink), font: face(9.5, ui.FACE_REGULAR) })
+}
+
+priv fn draw_handle(d: Desk, f: bdaw.Fx, q: Handle, w: f32, h: f32, held: bool, tint: u32, mut v: ui.View<Msg>) {
+    let x = at_hz(std.f64.max(20.0, q.hz)) * w
+    let y = std.f32.max(8.0, std.f32.min(h - 8.0, q.y * h))
+    if q.form == 1 {
+        let _ = v.paint_rect(block(x - 0.75, 0.0, 1.5, h, rgb(if held { INK } else { 0x7F8388 }), 0.0))
+        let _ = v.paint_rect(block(x - 4.0, h - 22.0, 8.0, 14.0, rgb(if held { INK } else { 0x9A9EA3 }), 3.0))
+        if q.label != "" { note(mut v, q.label, x + 5.0, 6.0, 60.0, DIM) }
+        return
+    }
+    if q.form == 2 {
+        let _ = v.paint_rect(block(0.0, y - 0.75, w, 1.5, rgb(tint), 0.0))
+        let _ = v.paint_rect(block(6.0, y - 8.0, 52.0, 16.0, rgb(tint), 4.0))
+        let _ = v.paint_text(q.label, ui.PaintText { at: ui.Rect { x: 6.0, y: y - 6.0, w: 52.0, h: 13.0 }, color: rgb(0x14110B), font: face_mid(10.0, ui.FACE_SEMIBOLD) })
+        return
+    }
+    let mine = d.lens.band == q.band && (f.kind == "eq" || band_count(f) > 0)
+    let hue = if f.kind == "eq" { band_hue(q.band) } else { tint }
+    if f.kind == "eq" {
+        // The reach of its dynamics, and where they have it now.
+        let k = bdaw.EQ_AT + q.band * bdaw.EQ_F
+        let range = f.values[k + bdaw.E_RANGE]
+        if range != 0.0 {
+            let far = place(f.values[k + bdaw.E_GAIN] + range, q.lo, q.hi) * h
+            let _ = v.paint_rect(block(x - 1.0, std.f32.min(y, far), 2.0, std.f32.abs(far - y), rgb(hue).with_alpha(0.55), 1.0))
+            let _ = v.paint_rect(block(x - 6.0, far - 1.0, 12.0, 2.0, rgb(hue), 1.0))
+            let now = place(f.values[k + bdaw.E_GAIN] + d.lens.shown[q.band].to_f64(), q.lo, q.hi) * h
+            let _ = v.paint_rect(block(x - 3.0, std.f32.min(y, now), 6.0, std.f32.abs(now - y), rgb(hue), 2.0))
+        }
+    }
+    let r: f32 = if mine { 10.0 } else { 8.0 }
+    if mine { let _ = v.paint_rect(block(x - r - 3.0, y - r - 3.0, 2.0 * r + 6.0, 2.0 * r + 6.0, rgb(hue).with_alpha(0.28), r + 3.0)) }
+    let _ = v.paint_rect(block(x - r, y - r, 2.0 * r, 2.0 * r, rgb(if f.on { hue } else { 0x55585D }), r))
+    let _ = v.paint_text(q.label, ui.PaintText { at: ui.Rect { x: x - 12.0, y: y - 6.5, w: 24.0, h: 13.0 }, color: rgb(0x14110B), font: face_mid(10.0, ui.FACE_SEMIBOLD) })
+}
+
+/// Level of the picture for a spectrum value: from -100 at the bottom to -10 at the top.
+priv fn spec_y(db: f32, h: f32) -> f32 { h * ui.clamp01((-10.0 - db) / 90.0) }
+
+priv fn draw_spectrum(d: Desk, f: bdaw.Fx, w: f32, h: f32, tint: u32, ink: ui.Color, mut v: ui.View<Msg>) {
+    for hz in [30.0f64, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0] {
+        let x = at_hz(hz) * w
+        let _ = v.paint_rect(block(x, 0.0, 1.0, h, rgb(0x1C1E20), 0.0))
+        note(mut v, if hz >= 1000.0 { "${(hz / 1000.0).to_u64()}k" } else { "${hz.to_u64()}" }, x + 3.0, h - 14.0, 26.0, 0x6E7277)
+    }
+    let top = if f.kind == "eq" { eq_view(f).to_f32() } else if f.kind == "filter" { 24.0 } else { 12.0f32 }
+    for k in 1..6u64 {
+        let y = h * k.to_f32() / 6.0
+        let db = top - 2.0 * top * k.to_f32() / 6.0
+        let _ = v.paint_rect(block(0.0, y, w, 1.0, rgb(if k == 3 { 0x33363A } else { 0x1C1E20 }), 0.0))
+        note(mut v, "${if db > 0.1 { "+" } else { "" }}${std.f32.round(db).to_i64()}", w - 24.0, y - 13.0, 22.0, 0x6E7277)
+    }
+    if d.lens.pre.len() == SPEC {
+        let cw = w / SPEC.to_f32()
+        for i in 0..SPEC {
+            let y = spec_y(d.lens.post[i], h)
+            if y < h - 1.0 { let _ = v.paint_rect(block(i.to_f32() * cw, y, cw, h - y, rgb(tint).with_alpha(0.09), 0.0)) }
+        }
+    }
+    if f.kind == "eq" {
+        if f.values[bdaw.EQ_AT + d.lens.band * bdaw.EQ_F] > 0.5 {
+            // The chosen band on its own.
+            let g = bdaw.Fx { on: true, ..f.clone() }
+            for q in 0..SPEC {
+                let db = bdaw.eq_band_db(d.s.rate, g, d.lens.band, std.f64.min(d.s.rate.to_f64() * 0.49, hz_at((q.to_f32() + 0.5) / SPEC.to_f32())), 0.0).to_f32()
+                let y = h * ui.clamp01(0.5 - db / (2.0 * top))
+                let _ = v.paint_rect(block(q.to_f32() * w / SPEC.to_f32(), std.f32.min(y, h / 2.0), w / SPEC.to_f32(), std.f32.abs(y - h / 2.0), rgb(band_hue(d.lens.band)).with_alpha(0.16), 0.0))
+            }
+        }
+    }
+    // Bands that hold back or add, live.
+    let n = band_count(f)
+    let from: f32 = 0.0
+    for b in 0..n {
+        let to = if b + 1 < n { at_hz(f.at("x${b + 1}")) * w } else { w }
+        if d.lens.band == b { let _ = v.paint_rect(block(from, 0.0, to - from, h, rgb(tint).with_alpha(0.06), 0.0)) }
+        if f.kind == "multi" || f.kind == "impact" {
+            let db = std.f32.max(-12.0, std.f32.min(12.0, d.lens.shown[if f.kind == "multi" { b } else { b }]))
+            let y = h * (0.5 - db / 24.0)
+            let _ = v.paint_rect(block(from + 2.0, std.f32.min(y, h / 2.0), std.f32.max(0.0, to - from - 4.0), std.f32.abs(y - h / 2.0), rgb(if db < 0.0 { AMBER } else { GREEN }).with_alpha(0.35), 2.0))
+        }
+        from = to
+    }
+    if d.lens.pre.len() == SPEC {
+        trace(mut v, "pre", d.lens.pre, w, h, rgb(0x9A9EA3).with_alpha(0.55), 1.0)
+        trace(mut v, "post", d.lens.post, w, h, rgb(tint).with_alpha(0.75), 1.3)
+    }
+    match f.kind {
+        "eq" => {
+            if d.lens.curve.len() > 0 {
+                v.canvas_static("sum", ui.Size.new(w, h), { mut c =>
+                    let was = ui.canvas.Pt.new(0.0, 0.0)
+                    for q in 0..d.lens.curve.len() {
+                        let p = ui.canvas.Pt.new(q.to_f32() / SPEC.to_f32() * w, std.f32.max(-4.0, std.f32.min(h + 4.0, h * (0.5 - d.lens.curve[q] / (2.0 * top)))))
+                        if q > 0 && !((was.y < 0.0 && p.y < 0.0) || (was.y > h && p.y > h)) { c.line(was, p, ui.canvas.StrokeStyle { width: 2.4, ink: rgb(if f.on { INK } else { 0x7F8388 }), caps: ui.CAP_ROUND }) }
+                        was = p
+                    }
+                })
+            }
+        }
+        "filter" => {
+            let g = bdaw.Fx.fresh("eq")
+            for b in 0..2u64 {
+                let kind = f.at("f${b + 1}.type").to_u64()
+                if kind == 0 { continue }
+                let live = d.lens.shown[b].to_f64()
+                let k = "b${b + 1}"
+                g = g.with("$k.on", 1.0).with("$k.shape", [0.0f64, 4.0, 2.0, 6.0, 5.0, 0.0][kind]).with("$k.hz", if live > 15.0 { live } else { f.at("f${b + 1}.hz") }).with("$k.q", std.f64.min(40.0, f.at("f${b + 1}.res"))).with("$k.gain", f.at("f${b + 1}.gain")).with("$k.slope", [1.0f64, 3.0, 6.0][f.at("f${b + 1}.slope").to_u64()])
+            }
+            v.canvas_static("sum", ui.Size.new(w, h), { mut c =>
+                let was = ui.canvas.Pt.new(0.0, 0.0)
+                for q in 0..121u64 {
+                    let db = bdaw.eq_db(d.s.rate, g, std.f64.min(d.s.rate.to_f64() * 0.49, hz_at(q.to_f32() / 120.0))).to_f32()
+                    let p = ui.canvas.Pt.new(q.to_f32() / 120.0 * w, std.f32.max(-4.0, std.f32.min(h + 4.0, h * (0.5 - db / 48.0))))
+                    if q > 0 { c.line(was, p, ui.canvas.StrokeStyle { width: 2.4, ink: rgb(if f.on { INK } else { 0x7F8388 }), caps: ui.CAP_ROUND }) }
+                    was = p
+                }
+            })
+        }
+        "shaper" | "stable" | "match" | "rebal" | "lowend" | "denoise" => if d.lens.shown.len() > 0 && !(f.kind == "match" && f.at("learn") > 0.5) {
+            // What it does now to each part of the spectrum.
+            v.canvas_static("sum", ui.Size.new(w, h), { mut c =>
+                let was = ui.canvas.Pt.new(0.0, 0.0)
+                for q in 0..32u64 {
+                    let db = std.f32.max(-13.0, std.f32.min(13.0, d.lens.shown[8 + q]))
+                    let p = ui.canvas.Pt.new(at_hz(bdaw.band32(q).to_f64()) * w, h * (0.5 - db / 24.0))
+                    if q > 0 { c.line(was, p, ui.canvas.StrokeStyle { width: 2.6, ink: rgb(if f.on { INK } else { 0x7F8388 }), caps: ui.CAP_ROUND }) }
+                    was = p
+                }
+            })
+        }
+        _ => {}
+    }
+}
+
+/// A spectrum as a line.
+priv fn trace(mut v: ui.View<Msg>, key: str, ys: Vec<f32>, w: f32, h: f32, ink: ui.Color, wide: f32) {
+    v.canvas_static(key, ui.Size.new(w, h), { mut c =>
+        let was = ui.canvas.Pt.new(0.0, h)
+        for i in 0..ys.len() {
+            let p = ui.canvas.Pt.new((i.to_f32() + 0.5) * w / SPEC.to_f32(), spec_y(ys[i], h))
+            if i > 0 && (was.y < h - 1.0 || p.y < h - 1.0) { c.line(was, p, ui.canvas.StrokeStyle { width: wide, ink, caps: ui.CAP_ROUND }) }
+            was = p
+        }
+    })
+}
+
+/// The last seconds: how loud it came, how loud it left and how much was held back.
+priv fn draw_trail(d: Desk, f: bdaw.Fx, w: f32, h: f32, ink: ui.Color, mut v: ui.View<Msg>) {
+    let lo: f64 = if f.kind == "gate" { -80.0 } else { -60.0 }
+    for k in 1..6u64 { let db = lo * k.to_f64() / 6.0; let y = place(db, lo, 0.0) * h; let _ = v.paint_rect(block(0.0, y, w, 1.0, rgb(0x1C1E20), 0.0)); note(mut v, "${std.f64.round(db).to_i64()}", w - 24.0, y - 13.0, 22.0, 0x6E7277) }
+    let n = d.lens.trail.len()
+    let cw = w / 200.0
+    for i in 0..n {
+        let x = w - (n - i).to_f32() * cw
+        let t = d.lens.trail[i]
+        let (a, b) = (place(bdaw.gain_to_db(t.0.to_f64()), lo, 0.0) * h, place(bdaw.gain_to_db(t.1.to_f64()), lo, 0.0) * h)
+        let _ = v.paint_rect(block(x, a, cw, h - a, rgb(0x9A9EA3).with_alpha(0.06), 0.0))
+        let _ = v.paint_rect(block(x, b, cw, h - b, ink.with_alpha(0.06), 0.0))
+        let down = std.f32.min(1.0, t.2.abs() / 24.0) * h * 0.6
+        if down > 0.5 { let _ = v.paint_rect(block(x, 0.0, cw, down, rgb(RED).with_alpha(0.12), 0.0)) }
+    }
+    let now = if n > 0 { d.lens.trail[n - 1].2 } else { 0.0 }
+    let _ = v.paint_text(if now > 0.05 { "Baja ${decimals(now.to_f64(), 10.0)} dB" } else { "Sin bajar" }, ui.PaintText { at: ui.Rect { x: 70.0, y: 9.0, w: 160.0, h: 18.0 }, color: rgb(if now > 0.05 { INK } else { DIM }), font: face(14.0, ui.FACE_SEMIBOLD) })
+}
+
+/// How loud it leaves for how loud it comes, and where the sound is now.
+priv fn draw_transfer(d: Desk, f: bdaw.Fx, w: f32, h: f32, ink: ui.Color, mut v: ui.View<Msg>) {
+    let lo: f64 = if f.kind == "gate" { -80.0 } else { -60.0 }
+    let (thr, ratio) = (f.at("threshold"), f.at("ratio"))
+    let knee = std.f64.max(0.01, f.at("knee"))
+    let range = f.at("range")
+    let gate = f.kind == "gate"
+    let lift = if gate { 0.0 } else { f.at("gain") }
+    let n = d.lens.trail.len()
+    if n > 0 {
+        let t = d.lens.trail[n - 1]
+        let x = (1.0 - place(bdaw.gain_to_db(t.0.to_f64()), lo, 0.0)) * w
+        let y = place(bdaw.gain_to_db(t.1.to_f64()), lo, 0.0) * h
+        let _ = v.paint_rect(block(x - 4.0, y - 4.0, 8.0, 8.0, rgb(INK), 4.0))
+    }
+    note(mut v, "Entra", w - 34.0, h - 15.0, 34.0, 0x6E7277)
+    note(mut v, "Sale", 6.0, 6.0, 34.0, 0x6E7277)
+    v.canvas_static("c", ui.Size.new(w, h), { mut c =>
+        c.line(ui.canvas.Pt.new(0.0, h), ui.canvas.Pt.new(w, 0.0), ui.canvas.StrokeStyle { width: 1.0, ink: rgb(0x33363A) })
+        let was = ui.canvas.Pt.new(0.0, h)
+        for q in 0..61u64 {
+            let x = lo * (1.0 - q.to_f64() / 60.0)
+            let over = if gate { thr - x } else { x - thr }
+            // The knee is the usual parabola.
+            let part = if over <= -knee / 2.0 { 0.0 } else if over >= knee / 2.0 { over } else { (over + knee / 2.0) * (over + knee / 2.0) / (2.0 * knee) }
+            let cut = std.f64.min(range, part * (if gate { ratio - 1.0 } else { 1.0 - 1.0 / ratio }))
+            let p = ui.canvas.Pt.new(q.to_f32() / 60.0 * w, place(x - cut + lift, lo, 0.0) * h)
+            if q > 0 { c.line(was, p, ui.canvas.StrokeStyle { width: 2.4, ink, caps: ui.CAP_ROUND }) }
+            was = p
+        }
+    })
+}
+
+/// The stereo picture: a line up is mono, a cloud is wide, a line across cancels in mono.
+priv fn draw_width(d: Desk, w: f32, h: f32, ink: ui.Color, mut v: ui.View<Msg>) {
+    let r = std.f32.min(w, h - 26.0) / 2.0 - 8.0
+    let (cx, cy) = (w / 2.0, (h - 26.0) / 2.0 + 2.0)
+    let (top, lr, ll, rr): (f32, f32, f32, f32) = (0.02, 0.0, 0.0, 0.0)
+    for p in d.lens.dots { top = std.f32.max(top, std.f32.max(p.0.abs(), p.1.abs())); lr += p.0 * p.1; ll += p.0 * p.0; rr += p.1 * p.1 }
+    for p in d.lens.dots {
+        let x = cx + (p.1 - p.0) * 0.707 / top * r * 0.95
+        let y = cy - (p.0 + p.1) * 0.707 / top * r * 0.7
+        let _ = v.paint_rect(block(x - 1.2, y - 1.2, 2.4, 2.4, ink.with_alpha(0.75), 1.2))
+    }
+    let same = if ll * rr > 0.0 { lr / std.f32.sqrt(ll * rr) } else { 1.0 }
+    let _ = v.paint_rect(block(12.0, h - 16.0, w - 24.0, 5.0, rgb(0x26282B), 2.5))
+    let x = 12.0 + (w - 24.0) * (same + 1.0) / 2.0
+    let _ = v.paint_rect(block(x - 3.0, h - 19.0, 6.0, 11.0, rgb(if same < 0.0 { RED } else { GREEN }), 3.0))
+    note(mut v, "L", 6.0, 5.0, 12.0, 0x6E7277)
+    note(mut v, "R", w - 14.0, 5.0, 12.0, 0x6E7277)
+    v.canvas_static("c", ui.Size.new(w, h), { mut c =>
+        let st = ui.canvas.StrokeStyle { width: 1.0, ink: rgb(0x33363A) }
+        c.line(ui.canvas.Pt.new(cx - r * 0.707, cy - r * 0.707), ui.canvas.Pt.new(cx + r * 0.707, cy + r * 0.707), st)
+        c.line(ui.canvas.Pt.new(cx + r * 0.707, cy - r * 0.707), ui.canvas.Pt.new(cx - r * 0.707, cy + r * 0.707), st)
+        c.arc(ui.canvas.Pt.new(cx, cy), r, 0.0, std.f32.TAU, st)
+    })
+}
+
+/// Every repetition where it falls, up for the left and down for the right.
+priv fn draw_echoes(d: Desk, f: bdaw.Fx, w: f32, h: f32, ink: ui.Color, mut v: ui.View<Msg>) {
+    let beat = 60000.0 / d.s.mix.bpm
+    let ms = match f.at("sync").to_u64() { 0 => f.at("time"), 1 => beat * 4.0, 2 => beat * 2.0, 3 => beat, 4 => beat / 2.0, 5 => beat / 4.0, 6 => beat * 1.5, 7 => beat * 0.75, 8 => beat * 2.0 / 3.0, _ => beat / 3.0 }
+    let span = 4000.0f64
+    let _ = v.paint_rect(block(0.0, h / 2.0, w, 1.0, rgb(0x33363A), 0.0))
+    for s in 1..4u64 { let x = w * s.to_f32() / 4.0; let _ = v.paint_rect(block(x, 0.0, 1.0, h, rgb(0x1C1E20), 0.0)); note(mut v, "$s s", x + 4.0, h - 15.0, 30.0, 0x6E7277) }
+    let skew = f.at("skew")
+    let bounce = f.at("bounce").to_u64()
+    let feed = f.at("feed")
+    for ch in 0..2u64 {
+        let own = ms * (if ch == 0 { 1.0 - std.f64.max(0.0, skew) * 0.5 } else { 1.0 + std.f64.min(0.0, skew) * 0.5 })
+        for k in 0..64u64 {
+            let at = own * k.to_f64()
+            if at > span { break }
+            if bounce > 0 && k > 0 && (k + ch) % 2 != (if bounce == 1 { 1 } else { 0 }) { continue }
+            let size = if k == 0 { 1.0 } else { std.f64.min(1.0, std.f64.pow(feed, (k - 1).to_f64())) * std.f64.max(0.15, f.at("mix")) * 1.3 }
+            let tall = std.f32.min(0.46, size.to_f32() * 0.42) * h
+            if tall < 1.0 { break }
+            let x = (at / span).to_f32() * (w - 20.0) + 10.0
+            let _ = v.paint_rect(block(x - 2.5, if ch == 0 { h / 2.0 - tall } else { h / 2.0 + 1.0 }, 5.0, tall, if k == 0 { rgb(CAP) } else { ink }, 2.0))
+        }
+    }
+    note(mut v, "Izquierda", 8.0, 6.0, 60.0, DIM)
+    note(mut v, "Derecha", 8.0, h - 15.0, 60.0, DIM)
+    note(mut v, "Cada ${std.f64.round(ms).to_u64()} ms", w - 90.0, 6.0, 86.0, INK)
+}
+
+priv fn draw_swing(f: bdaw.Fx, w: f32, h: f32, ink: ui.Color, mut v: ui.View<Msg>) {
+    let _ = v.paint_rect(block(0.0, h / 2.0, w, 1.0, rgb(0x33363A), 0.0))
+    let deep = f.at("depth").to_f32()
+    let turn = f.at("spread").to_f32() / 360.0
+    note(mut v, "Color: izquierda. Claro: derecha", 8.0, 6.0, 200.0, DIM)
+    v.canvas_static("c", ui.Size.new(w, h), { mut c =>
+        for ch in 0..2u64 {
+            let was = ui.canvas.Pt.new(0.0, 0.0)
+            for q in 0..101u64 {
+                let t = q.to_f32() / 100.0 * 2.0 + (if ch == 1 { turn } else { 0.0 })
+                let p = ui.canvas.Pt.new(q.to_f32() / 100.0 * w, h / 2.0 - std.f32.sin(t * std.f32.TAU) * deep * h * 0.42)
+                if q > 0 { c.line(was, p, ui.canvas.StrokeStyle { width: 2.4, ink: if ch == 0 { ink } else { rgb(CAP).with_alpha(0.7) }, caps: ui.CAP_ROUND }) }
+                was = p
+            }
+        }
+    })
+}
+
+/// How long each frequency takes to die, and the shape of the tail.
+priv fn draw_decay(f: bdaw.Fx, w: f32, h: f32, ink: ui.Color, mut v: ui.View<Msg>) {
+    let secs = f.at("time").to_f32()
+    for q in 0..90u64 {
+        let t = q.to_f32() / 90.0 * 4.0
+        let tall = h * 0.86 * std.f32.max(0.0, 1.0 - t / std.f32.max(0.1, secs))
+        let _ = v.paint_rect(block(q.to_f32() * w / 90.0 + 1.0, h - tall, w / 90.0 - 2.0, tall, ink.with_alpha(0.16), 1.0))
+    }
+    for hz in [100.0f64, 1000.0, 10000.0] { let x = at_hz(hz) * w; let _ = v.paint_rect(block(x, 0.0, 1.0, h, rgb(0x1C1E20), 0.0)); note(mut v, if hz >= 1000.0 { "${(hz / 1000.0).to_u64()}k" } else { "100" }, x + 3.0, h - 14.0, 26.0, 0x6E7277) }
+    let _ = v.paint_rect(block(0.0, h / 2.0, w, 1.0, rgb(0x33363A), 0.0))
+    let (lt, lh, ht, hh) = (std.f64.ln(f.at("low_time")), f.at("low_hz"), std.f64.ln(f.at("high_time")), f.at("high_hz"))
+    note(mut v, "Línea: duración por tono. Barras: la cola en 4 segundos", 8.0, 6.0, 300.0, DIM)
+    v.canvas_static("c", ui.Size.new(w, h), { mut c =>
+        let was = ui.canvas.Pt.new(0.0, 0.0)
+        for q in 0..101u64 {
+            let hz = hz_at(q.to_f32() / 100.0)
+            let y = lt / (1.0 + std.f64.pow(hz / lh, 2.0)) + ht / (1.0 + std.f64.pow(hh / hz, 2.0))
+            let p = ui.canvas.Pt.new(q.to_f32() / 100.0 * w, place(y, -1.4, 1.4) * h)
+            if q > 0 { c.line(was, p, ui.canvas.StrokeStyle { width: 2.4, ink, caps: ui.CAP_ROUND }) }
+            was = p
+        }
+    })
+}
+
+/// Which choices a parameter of an effect has.
+pub fn Desk.choices(d: Desk, id: u64, param: u64) -> Vec<str> {
+    let .Some(p) = d.where_fx(id) else { return [] }
+    let ps = bdaw.fx_params(d.s.mix.strips[p.0].fx[p.1].kind)
+    if param < ps.len() { ps[param].names.clone() } else { [] }
+}
+/// Starting points for an effect: ours, then the ones the person saved.
+pub fn Desk.presets_of(d: Desk, id: u64) -> Vec<(str, str, bool)> {
+    let .Some(p) = d.where_fx(id) else { return [] }
+    let kind = d.s.mix.strips[p.0].fx[p.1].kind.clone()
+    let out: Vec<(str, str, bool)> = [("Como nuevo", kind.clone(), false)]
+    for x in bdaw.fx_presets(kind) { out.push((x.0.clone(), x.1.clone(), false)) }
+    for x in d.own { if x.1 == kind || x.1.starts_with("$kind ") { out.push((x.0.clone(), x.1.clone(), true)) } }
+    out
+}
+
+pub fn Desk.open_fx(mut d: Desk, id: u64) {
+    if d.lens.id == id { return }
+    d.lens.id = id
+    d.lens.other = ""
+    d.lens.held = .None
+    d.deck = Deck { state: d.deck.state, zero: d.deck.zero }
+    d.lens.trail = []
+    d.lens.drawn = []
+    d.lens.band = 0
+    d.browse = ""
+    if d.where_fx(id) is .Some(p) {
+        d.pick = d.s.mix.strips[p.0].id.clone()
+        let f = d.s.mix.strips[p.0].fx[p.1].clone()
+        // Start on a band that is in use.
+        if f.kind == "eq" { for b in 0..bdaw.EQ_BANDS { if f.values[bdaw.EQ_AT + b * bdaw.EQ_F] > 0.5 { d.lens.band = b; break } } }
+    }
+}
+
+/// Sets values of one effect as one change.
+fn Desk.set_fx(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, id: u64, set: Vec<(str, f64)>, gesture: str) needs { Audio } {
+    let .Some(p) = d.where_fx(id) else { return }
+    let to = d.s.mix.strips[p.0].id.clone()
+    let fx = fx_ref(d.s.mix.strips[p.0].fx[p.1])
+    let ops: Vec<bdaw.Op> = []
+    for x in set { ops.push(bdaw.Op { name: "fx_set", arguments: bdaw.Args { targets: [to.clone()], fx: fx.clone(), param: x.0.clone(), value: .Some(x.1) } }) }
+    if ops.len() > 0 { d.ops(live, ops, gesture) }
+}
+priv fn Desk.fx_op(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, name: str, id: u64, move a: bdaw.Args) needs { Audio } {
+    let .Some(p) = d.where_fx(id) else { return }
+    let full = bdaw.Args { targets: [d.s.mix.strips[p.0].id.clone()], fx: fx_ref(d.s.mix.strips[p.0].fx[p.1]), ..a }
+    d.op(live, name, full, "")
+}
+fn Desk.the_fx(d: Desk, id: u64) -> Option<bdaw.Fx> { if d.where_fx(id) is .Some(p) { .Some(d.s.mix.strips[p.0].fx[p.1].clone()) } else { .None } }
+
+/// The delete key while the equaliser is open removes the chosen band, never a region behind it.
+pub fn Desk.drop_band(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, gesture: str) needs { Audio } {
+    let .Some(f) = d.the_fx(d.lens.id) else { return }
+    if f.kind == "eq" && f.values[bdaw.EQ_AT + d.lens.band * bdaw.EQ_F] > 0.5 { let (id, b) = (f.id, d.lens.band); d.set_fx(live, id, [("b${b + 1}.on", 0.0)], "") }
+}
+
+/// What the messages about effects do.
+pub fn Desk.act_fx(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, msg: Msg, g: str) needs { Audio, std.sys.Random } {
+    match msg {
+        .Turn { strip, id, param, t } => if d.the_fx(id) is .Some(f) { let p = bdaw.fx_params(f.kind); d.set_fx(live, id, [(p[param].key.clone(), value_of(p[param], t))], g) }
+        .SetFx { id, param, value } => d.set_fx(live, id, [(param.clone(), value)], "")
+        .FxOn { id, on } => d.fx_op(live, "fx_set", id, bdaw.Args { on: .Some(on) })
+        .FxOff { id } => { d.fx_op(live, "fx_remove", id, bdaw.Args {}); if d.lens.id == id { d.open_fx(0) } }
+        .FxMove { id, down } => if d.where_fx(id) is .Some(p) { if down || p.1 > 0 { d.fx_op(live, "fx_move", id, bdaw.Args { pos: if down { p.1 + 1 } else { p.1 - 1 } }) } }
+        .NewFx { strip, kind } => {
+            let to = d.s.mix.strips[strip].id.clone()
+            let had: Vec<u64> = [x.id for x in d.s.mix.strips[strip].fx]
+            let label = if d.catalog.find_index({ p => p.id == kind }) is .Some(q) { d.catalog[q].name.clone() } else { "" }
+            d.op(live, "fx_add", bdaw.Args { targets: [to.clone()], fx: kind.clone(), label }, "")
+            d.look(live, door)
+            let new: u64 = 0
+            if d.s.mix.find(to) is .Some(i) { for x in d.s.mix.strips[i].fx { if !had.contains(x.id) { new = x.id } } }
+            if new > 0 { d.open_fx(new) }
+            // The window of a plugin opens by itself the first time, as soon as it is ready.
+            if new > 0 && bdaw.is_plug(kind) { std.sync.Shared.with_mutex(live, { mut c => if !c.show_plug(new) { c.asked_plugs.push(new) } }) }
+        }
+        .Others { on } => d.others = on
+        .PlugWindow { id } => { let _ = std.sync.Shared.with_mutex(live, { mut c => c.show_plug(id) }) }
+        .PlugAgain { id } => { let _ = std.sync.Shared.with_mutex(live, { mut c => c.retry_plug(id) }) }
+        .Chain { strip, n } => {
+            let to = d.s.mix.strips[strip].id.clone()
+            d.op(live, "chain_set", bdaw.Args { targets: [to.clone()], chain: bdaw.chain_presets()[n].1.clone() }, "")
+            d.pick = to
+            d.browse = ""
+            if d.said == "" { d.said = "Cadena puesta. Cmd Z la quita"; d.said_at = Audio.now() }
+        }
+        .Browse { strip } => { d.pick = d.s.mix.strips[strip].id.clone(); d.browse = d.pick.clone() }
+        .OpenFx { id } => d.open_fx(id)
+        .DeckOver { .. } | .DeckDown { .. } | .DeckMove { .. } | .DeckWheel { .. } | .DeckUp => d.act_deck(live, msg, g)
+        .Band { n } => d.lens.band = n
+        .Freeze => d.lens.freeze = !d.lens.freeze
+        .Touch { id, x, y, w, h, clicks, right } => if d.the_fx(id) is .Some(f) {
+            let hs = handles_of(f)
+            let hit = grab_at(hs, x, y, w, h)
+            if hit is .Some(k) {
+                d.lens.band = hs[k].band
+                if right {
+                    if f.kind == "eq" { d.menu = .Some((Aim.Choice { id, param: bdaw.EQ_AT + hs[k].band * bdaw.EQ_F + bdaw.E_SHAPE }, v_left(d, x, w), 140.0 + y * h)) }
+                } else if clicks == 2 {
+                    // Back to rest.
+                    if hs[k].py is .Some(q) { let p = bdaw.fx_params(f.kind); d.set_fx(live, id, [(p[q].key.clone(), p[q].start)], "") }
+                } else { d.lens.held = .Some(k) }
+            } else if f.kind == "eq" && clicks == 2 && !right {
+                if new_band(f, x, y) is .Some(b) { d.set_fx(live, id, b.1, ""); d.lens.band = b.0 }
+            } else if !right {
+                // Anywhere in a band chooses it.
+                let n = band_count(f)
+                if n > 1 && f.kind != "filter" { let b: u64 = 0; for k in 1..n { if hz_at(x) > f.at("x$k") { b = k } }; d.lens.band = b }
+            }
+        }
+        .Slide { id, x, y, dynamic } => if d.the_fx(id) is .Some(f) {
+            let hs = handles_of(f)
+            if d.lens.held is .Some(k) { if k < hs.len() {
+                let set = dragged(f, hs[k], x, y)
+                if dynamic && f.kind == "eq" && set.len() > 1 {
+                    let b = hs[k].band
+                    let range = std.f64.min(30.0, std.f64.max(-30.0, set[1].1 - f.values[bdaw.EQ_AT + b * bdaw.EQ_F + bdaw.E_GAIN]))
+                    set = [("b${b + 1}.range", std.f64.round(range * 10.0) / 10.0)]
+                }
+                d.set_fx(live, id, set, g)
+            } }
+        }
+        .Release => { d.lens.held = .None; d.drag += 1; if d.rides.len() > 0 { d.op(live, "auto_let", bdaw.Args {}, "") } }
+        .Widen { id, by } => if d.the_fx(id) is .Some(f) {
+            let k = bdaw.EQ_AT + d.lens.band * bdaw.EQ_F
+            if f.values[k] > 0.5 { let p = bdaw.fx_params(f.kind)[k + bdaw.E_Q].clone(); d.set_fx(live, id, [(p.key.clone(), std.f64.min(p.hi, std.f64.max(p.lo, std.f64.round(f.values[k + bdaw.E_Q] * by.to_f64() * 1000.0) / 1000.0)))], g) }
+        }
+        .Swap { id } => if d.the_fx(id) is .Some(f) {
+            let now = bdaw.fx_code(f)
+            if d.lens.other == "" { d.lens.other = now; d.said = "Guardado como A. Lo que cambies ahora es B"; d.said_at = Audio.now() }
+            else { let to = d.lens.other.clone(); d.lens.other = now; d.fx_op(live, "fx_load", id, bdaw.Args { chain: [to] }) }
+        }
+        .Load { id, code } => if d.the_fx(id) is .Some(f) { if bdaw.Fx.read(code) is .Some(to) {
+            // What it has learned about this song is not part of a starting point.
+            if f.kind == "match" { for k in 0..to.values.len() { let q = bdaw.fx_params("match")[k].group.clone(); if q == "Mezcla" || q == "Referencia" { to.values[k] = f.values[k] } } }
+            d.fx_op(live, "fx_load", id, bdaw.Args { chain: [bdaw.fx_code(to)] })
+        } }
+        .Driver { id, strip } => d.fx_op(live, "fx_set", id, bdaw.Args { param: "side", bus: strip.clone() })
+        .Learn { id, on } => if d.where_fx(id) is .Some(p) {
+            if on { d.set_fx(live, id, [("learn", 1.0)], ""); if !d.tr.play { d.op(live, "play_set", bdaw.Args { on: .Some(true) }, "") }; return }
+            let f = d.s.mix.strips[p.0].fx[p.1].clone()
+            if d.lens.shown[0] < 1.0 { d.set_fx(live, id, [("learn", 0.0)], ""); d.said = "No escuchó suficiente. Reproduce la canción mientras aprende"; d.said_at = Audio.now(); return }
+            let strip = d.s.mix.strips[p.0].id.clone()
+            let bands = d.lens.shown[8..40].to_vec()
+            d.said = std.sync.Shared.with_mutex(live, { mut c => c.set_tone(strip, f, "a", bands) })
+            d.said_at = Audio.now()
+        }
+        .Reference { id } => if d.where_fx(id) is .Some(p) { let strip = d.s.mix.strips[p.0].id.clone(); std.sync.Shared.with_mutex(live, { mut c => c.jobs.push(Job { kind: "reference", strip: strip.clone() }) }) }
+        _ => {}
+    }
+}
+/// Left edge for a menu over the picture.
+priv fn v_left(d: Desk, x: f32, w: f32) -> f32 { let _ = d; 40.0 + x * w }
+
+/// Loudness against the goal, the assistant, and files in and out.
+priv fn draw_master(d: Desk, w: f32, mut v: ui.View<Msg>) {
+    let r = d.loud
+    let say = words(mut v, 12.0, DIM, ui.FACE_REGULAR)
+    v.col("mastering", ui.Box { w: .Fixed { pt: w }, gap: 10.0 }) { mut v =>
+        v.row("h", ui.Box { w: .Fixed { pt: w }, align: .Center }) { mut v => v.text("t", "Masterizar", words(mut v, 14.0, INK, ui.FACE_SEMIBOLD)); v.space(); bare(mut v, "x", .Close, "Cerrar", INK, 24.0, .Mastering) }
+        v.stack("loud", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 118.0 }, style: v.style(ui.Style { bg: .Some(rgb(WELL)), radius: 9.0 }) }) { mut v =>
+            let cell = w / 3.0
+            let heard = r.whole > -69.0
+            for k in 0..3u64 {
+                let x = if k == 0 { r.moment } else if k == 1 { r.short } else { r.whole }
+                let _ = v.paint_text(lufs_words(x), ui.PaintText { at: ui.Rect { x: k.to_f32() * cell, y: 12.0, w: cell, h: 24.0 }, color: rgb(if k == 2 && heard { if x > d.goal + 1.0 { AMBER } else { GREEN } } else { INK }), font: face_mid(19.0, ui.FACE_TABULAR_MONO) })
+                let _ = v.paint_text(["Momento", "3 segundos", "Toda"][k], ui.PaintText { at: ui.Rect { x: k.to_f32() * cell, y: 38.0, w: cell, h: 12.0 }, color: rgb(DIM), font: face_mid(9.5, ui.FACE_REGULAR) })
+            }
+            // From -36 to 0 LUFS, with the goal marked.
+            let _ = v.paint_rect(block(12.0, 60.0, w - 24.0, 8.0, rgb(0x26282B), 4.0))
+            let _ = v.paint_rect(block(12.0, 60.0, std.f32.max(0.0, gauge(r.short, w) - 12.0), 8.0, rgb(if r.short > d.goal + 2.0 { AMBER } else { GREEN }), 4.0))
+            let _ = v.paint_rect(block(gauge(d.goal, w) - 1.0, 56.0, 2.0, 16.0, rgb(INK), 1.0))
+            let _ = v.paint_text("Pico real ${if r.peak > -100.0 { "${db_words(r.peak)} dB" } else { "—" }}   Rango ${decimals(r.range, 10.0)} LU", ui.PaintText { at: ui.Rect { x: 12.0, y: 80.0, w: w - 24.0, h: 14.0 }, color: rgb(if r.peak > -0.1 { RED } else { INK }), font: face(11.0, ui.FACE_REGULAR) })
+            let _ = v.paint_text("LUFS. La raya blanca es la meta: ${decimals(d.goal, 10.0)}", ui.PaintText { at: ui.Rect { x: 12.0, y: 97.0, w: w - 24.0, h: 13.0 }, color: rgb(DIM), font: face(10.0, ui.FACE_REGULAR) })
+        }
+        knob(mut v, "reset", "Medir desde aquí", "Olvida lo medido y empieza otra vez", false, GREEN, w, 26.0, .LoudReset)
+        section(mut v, "¿Para dónde es?")
+        v.col("goals", ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets.all(2.0), style: track_of(mut v) }) { mut v =>
+            for k in 0..bdaw.goals().len() {
+                let q = bdaw.goals()[k]
+                v.row_ix(k, ui.Box {}) { mut v => seg(mut v, "g", "${q.label}, ${decimals(q.lufs, 10.0)} LUFS", q.about, d.goal == q.lufs, w - 4.0, 26.0, .Goal { goal: q.lufs, tone: d.tone }) }
+            }
+        }
+        section(mut v, "¿Cómo debe sonar?")
+        v.row("tone", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(2.0), style: track_of(mut v) }) { mut v =>
+            for k in 0..4u64 { v.row_ix(k, ui.Box { w: .Hug }) { mut v => seg(mut v, "t", ["Neutro", "Cálido", "Brillante", "Moderno"][k], "Tono ${["neutro", "cálido", "brillante", "moderno"][k]}", d.tone == k, (w - 4.0) / 4.0, 26.0, .Goal { goal: d.goal, tone: k }) } }
+        }
+        knob(mut v, "go", if d.doing != "" { "${d.doing}, ${(d.done * 100.0).to_u64()}%" } else { "Escuchar y proponer" }, "Escucha toda la mezcla y propone una cadena de masterización. Tú decides si se aplica", true, GREEN, w, 34.0, .Master)
+        v.text_box("why", "Prepara los efectos de la salida principal y te los enseña antes de aplicarlos.", .Fixed { pt: w }, .Fixed { pt: 32.0 }, say)
+        section(mut v, "Exportar")
+        v.row("what", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(2.0), style: track_of(mut v) }) { mut v =>
+            seg(mut v, "mix", "La mezcla", "Un archivo con todo, como sale por la salida principal", !d.apart, (w - 4.0) / 2.0, 26.0, .Apart { on: false })
+            seg(mut v, "each", "Cada pista", "Un archivo por pista y por bus, con sus efectos y su volumen, todos del mismo largo", d.apart, (w - 4.0) / 2.0, 26.0, .Apart { on: true })
+        }
+        v.row("format", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 30.0 }, pad: ui.Insets.all(2.0), style: track_of(mut v) }) { mut v =>
+            for k in 0..FORMATS.len() { v.row_ix(k, ui.Box { w: .Hug }) { mut v => seg(mut v, "f", FORMATS[k].0, FORMATS[k].3, d.format == k, (w - 4.0) / 5.0, 26.0, .Format { n: k }) } }
+        }
+        if d.s.cues.cycle.on { knob(mut v, "part", if d.part { "Solo el ciclo" } else { "Toda la canción" }, "Exportar toda la canción o solo el tramo del ciclo", d.part, AMBER, w, 26.0, .Part { on: !d.part }) }
+        knob(mut v, "export", if d.apart { "Exportar cada pista" } else { "Exportar la mezcla" }, "Guarda en la carpeta mezclas de la sesión", false, GREEN, w, 30.0, .Export)
+        section(mut v, "Traer audio")
+        knob(mut v, "import", "Elegir un archivo…", "Trae un archivo de audio a pistas nuevas", false, GREEN, w, 28.0, .Import)
+        section(mut v, "Efectos de la salida principal")
+        if d.s.mix.find("master") is .Some(i) {
+            let s = d.s.mix.strips[i]
+            for k in 0..s.fx.len() { v.row_ix(100 + k, ui.Box {}) { mut v => draw_link(d, s, k, w, mut v) } }
+            knob(mut v, "add", "Agregar efecto", "Agregar un efecto a la salida principal", false, GREEN, w, 28.0, .Browse { strip: i })
+        }
+    }
+}
+/// What it says, its name, bits, and what it is for.
+pub const FORMATS: [(str, str, u64, str); 5] = [
+    ("WAV 16", "wav", 16, "WAV de 16 bits, para CD")
+    ("WAV 24", "wav", 24, "WAV de 24 bits, para entregar")
+    ("WAV 32", "wav", 32, "WAV de punto flotante, para seguir trabajando")
+    ("FLAC", "flac", 24, "FLAC de 24 bits: igual que el WAV y pesa menos")
+    ("AAC", "aac", 24, "AAC de 256 kbps, para mandar por mensaje")
+]
+priv fn gauge(x: f64, w: f32) -> f32 { 12.0 + (w - 24.0) * ui.clamp01(((x + 36.0) / 36.0).to_f32()) }
+priv fn lufs_words(x: f64) -> str { if x < -69.0 { "—" } else { decimals(x, 10.0) } }

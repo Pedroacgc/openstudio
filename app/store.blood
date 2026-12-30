@@ -1,0 +1,243 @@
+/// A session folder: `session.json` plus one WAV per recorded channel and one journal per take in
+/// `audio/`. Samples reach the disk before the journal that vouches for them.
+namespace bdaw_app
+
+@derive(std.Json, Eq, Show)
+pub struct Gap { pub pos: u64, pub frames: u64 }
+
+@derive(std.Json, Eq, Show)
+pub struct TakeChannel {
+    pub strip: str, pub input: u64, pub file: str
+    /// The input of the right side of a stereo track, or zero.
+    pub right: u64 = 0
+}
+
+pub fn TakeChannel.sides(c: TakeChannel) -> u64 { if c.right > 0 { 2 } else { 1 } }
+
+@derive(std.Json, Eq, Show)
+pub struct TakeLog {
+    pub take: u64
+    pub start: u64
+    pub rate: u64
+    /// Frames known to be on disk.
+    pub frames: u64 = 0
+    /// Input the computer could not keep. The file holds silence there so the rest stays in time.
+    pub gaps: Vec<Gap> = []
+    pub channels: Vec<TakeChannel> = []
+    pub done: bool = false
+    pub recovered: bool = false
+    /// Samples between what the person heard and what they played: effects, driver and hardware.
+    pub late: u64 = 0
+    /// Samples recorded during the count, before the music. They stay in the file.
+    pub lead: u64 = 0
+    /// Cycle and punch as they were. They cannot change while a take runs.
+    pub cues: bdaw.Cues = bdaw.Cues {}
+}
+
+pub fn log_path(dir: str, take: u64) -> str { "$dir/audio/toma-${take}.json" }
+
+/// A take being written. Bytes wait here for at most a quarter of a second.
+pub struct Writer {
+    pub log: TakeLog
+    waiting: Vec<Vec<u8>>
+    held: u64 = 0
+    /// Loudest sample of every 512 since the window last took them, for each channel.
+    pub peaks: Vec<Vec<f32>> = []
+    top: Vec<f32> = []
+    in_top: u64 = 0
+    begun: bool = false
+    pub failed: Option<str> = .None
+}
+
+pub fn Writer.begin(dir: str, move log: TakeLog) -> Writer needs { std.sys.Fs } {
+    let waiting: Vec<Vec<u8>> = []
+    for _c in log.channels { waiting.push([]) }
+    let w = Writer { log, waiting }
+    for _c in w.log.channels { w.peaks.push([]); w.top.push(0.0) }
+    try { w.create(dir)? } catch { std.sys.IoError { path, .. } => w.failed = .Some("No se pudo crear $path") }
+    w
+}
+
+priv fn Writer.create(w: Writer, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for c in w.log.channels {
+        // Refuses to replace a file that already exists.
+        let fd = std.sys.Fs.open("$dir/${c.file}", .CreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bdaw.wav_header(w.log.rate, c.sides(), 0))?
+    }
+    std.sys.Fs.write_durable(log_path(dir, w.log.take), std.json.encode(w.log), .Ordered)?
+}
+
+/// Adds one captured chunk: interleaved samples of every hardware input.
+pub fn Writer.add(mut w: Writer, xs: [f32], pos: u64, frames: u64, lost: u64, inputs: u64) {
+    let counting = pos == COUNTING
+    if lost > 0 {
+        w.log.gaps.push(Gap { pos: if counting { 0 } else { pos - std.num.min(pos, lost) }, frames: lost })
+        for i in 0..w.waiting.len() {
+            let quiet: Vec<f32> = Vec.filled(lost * w.log.channels[i].sides(), 0.0)
+            bdaw.push_samples(mut w.waiting[i], quiet)
+        }
+    }
+    if counting { w.log.lead += lost + frames } else if !w.begun { w.begun = true; w.log.start = pos }
+    // The outline on screen starts with the music.
+    for q in if counting { lost + frames } else { 0 }..lost + frames {
+        for i in 0..w.top.len() {
+            let ch = w.log.channels[i].input
+            if q >= lost && ch > 0 && ch <= inputs { w.top[i] = std.f32.max(w.top[i], xs[(q - lost) * inputs + ch - 1].abs()) }
+            let two = w.log.channels[i].right
+            if q >= lost && two > 0 && two <= inputs { w.top[i] = std.f32.max(w.top[i], xs[(q - lost) * inputs + two - 1].abs()) }
+        }
+        w.in_top += 1
+        if w.in_top == WAVE_STEP { for i in 0..w.top.len() { w.peaks[i].push(w.top[i]); w.top[i] = 0.0 }; w.in_top = 0 }
+    }
+    let one: Vec<f32> = Vec.with_capacity(frames)
+    for i in 0..w.waiting.len() {
+        one.clear()
+        let ch = w.log.channels[i].input
+        let two = w.log.channels[i].right
+        for k in 0..frames {
+            one.push(if ch > 0 && ch <= inputs { xs[k * inputs + ch - 1] } else { 0.0 })
+            if two > 0 { one.push(if two <= inputs { xs[k * inputs + two - 1] } else { 0.0 }) }
+        }
+        bdaw.push_samples(mut w.waiting[i], one)
+    }
+    w.held += frames + lost
+}
+
+pub fn Writer.due(w: Writer) -> bool { w.held * 4 >= w.log.rate }
+
+/// Writes what is waiting, orders it before the header and the journal, and returns whether the
+/// take is still safe on disk.
+pub fn Writer.flush(mut w: Writer, dir: str, done: bool) -> bool needs { std.sys.Fs } {
+    if w.failed.is_some() { return false }
+    let total = w.log.frames + w.held
+    let bad = try {
+        for i in 0..w.waiting.len() {
+            let fd = std.sys.Fs.open("$dir/${w.log.channels[i].file}", .ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let _ = std.sys.Fs.write_at(fd, bdaw.WAV_HEADER + w.log.frames * 4 * w.log.channels[i].sides(), w.waiting[i])?
+            std.sys.Fs.sync(fd, if done { .Stable } else { .Ordered })?
+            let _ = std.sys.Fs.write_at(fd, 0, bdaw.wav_header(w.log.rate, w.log.channels[i].sides(), total))?
+        }
+        let next = TakeLog { frames: total, done, ..w.log.clone() }
+        std.sys.Fs.write_durable(log_path(dir, w.log.take), std.json.encode(next), if done { .Stable } else { .Ordered })?
+        ""
+    } catch { std.sys.IoError { .. } => "no se pudo escribir en el disco" }
+    if bad != "" { w.failed = .Some(bad); return false }
+    w.log.frames = total
+    w.log.done = done
+    w.held = 0
+    for i in 0..w.waiting.len() { w.waiting[i].clear() }
+    true
+}
+
+/// What a take leaves: every pass to choose from, and the regions that are heard. With a cycle that is
+/// the last pass that was played whole, or the only one there is.
+pub fn clips_of(log: TakeLog, frames: u64) -> (Vec<bdaw.Clip>, Vec<bdaw.Clip>) {
+    let (takes, heard): (Vec<bdaw.Clip>, Vec<bdaw.Clip>) = ([], [])
+    let all = bdaw.passes(log.start, frames, log.lead, log.late, log.cues)
+    if all.len() == 0 { return (takes, heard) }
+    let best = all.len() - 1
+    if !all[best].whole && best > 0 { best -= 1 }
+    for c in log.channels {
+        for k in 0..all.len() {
+            let one = bdaw.Clip {
+                id: if all.len() == 1 { "toma-${log.take}-${c.strip}" } else { "toma-${log.take}-${c.strip}-${k + 1}" }
+                strip: c.strip.clone(), take: log.take, file: c.file.clone(), start: all[k].start
+                offset: all[k].offset, frames: all[k].frames, whole: frames, lap: if all.len() == 1 { 0 } else { k + 1 }
+            }
+            if k == best { heard.push(bdaw.Clip { id: "clip-${log.take}-${c.strip}", ..one.clone() }) }
+            takes.push(move one)
+        }
+    }
+    (takes, heard)
+}
+
+/// Whole frames of `file` on disk, whatever its header says.
+pub fn frames_on_disk(path: str) -> u64 needs { std.sys.Fs } {
+    try {
+        let size = std.sys.Fs.lstat(path)?.len
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let head = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_at(fd, 0, bdaw.WAV_HEADER, mut head)?
+        if bdaw.wav_info(head, size) is .Some(i) { i.frames } else { 0 }
+    } catch { std.sys.IoError { .. } => 0 }
+}
+
+pub fn save_session(dir: str, s: bdaw.Session) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$dir/session.json"
+    if std.sys.Fs.exists(path)? {
+        // The last good version stays beside the new one.
+        std.sys.Fs.write_atomic("$dir/session.anterior.json", std.sys.Fs.read(path)?)?
+    }
+    std.sys.Fs.write_durable(path, std.json.encode(s), .Stable)?
+}
+
+pub struct Opened { pub session: bdaw.Session, pub notes: Vec<str> }
+
+/// Opens or creates a session folder and brings back takes that a crash left unfinished.
+pub fn open_session(dir: str, name: str, rate: u64) -> Opened needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$dir/audio")?
+    let notes: Vec<str> = []
+    let found: Option<bdaw.Session> = .None
+    let bad: Vec<str> = []
+    for f in ["session.json", "session.anterior.json"] {
+        if found.is_some() || !std.sys.Fs.exists("$dir/$f")? { continue }
+        let text = std.sys.Fs.read_text("$dir/$f") ?? ""
+        match (try std.json.decode<bdaw.Session>(text)) {
+            .Ok(s) => { if f != "session.json" { notes.push("Se abrió la copia anterior de la sesión") }; found = .Some(s) }
+            .Err(_) => bad.push(f.clone())
+        }
+    }
+    if found.is_none() && bad.len() > 0 { fail std.sys.io_of(std.os.EINVAL, "$dir/session.json") }
+    // Set aside, or the next save would copy it over the good version.
+    for f in bad {
+        let n: u64 = 1
+        while std.sys.Fs.exists("$dir/$f.danado-$n")? { n += 1 }
+        std.sys.Fs.rename("$dir/$f", "$dir/$f.danado-$n")?
+        notes.push("$f está dañado. Se conservó como $f.danado-$n")
+    }
+    let s = if move found is .Some(x) { x } else {
+        let fresh = bdaw.Session.starter(name, name)
+        fresh.rate = rate
+        fresh
+    }
+    s.upgrade()
+    // Sessions from before regions could be deleted do not carry the list.
+    for c in s.mix.clips { if !s.files.contains(c.file) { s.files.push(c.file.clone()) } }
+    for e in std.sys.Fs.list("$dir/audio")? {
+        if !e.name.ends_with(".json") { continue }
+        let text = std.sys.Fs.read_text("$dir/audio/${e.name}") ?? ""
+        let .Ok(log) = (try std.json.decode<TakeLog>(text)) else { notes.push("${e.name} no se pudo leer"); continue }
+        s.next_take = std.num.max(s.next_take, log.take + 1)
+        let known = true
+        for c in log.channels { if !s.files.contains(c.file) { known = false } }
+        if known && log.done { continue }
+        let frames = std.u64.MAX
+        for c in log.channels { frames = std.num.min(frames, frames_on_disk("$dir/${c.file}")) }
+        if log.channels.len() == 0 { frames = 0 }
+        if !known && frames > 0 {
+            let (takes, heard) = clips_of(log, frames)
+            let fresh: (Vec<bdaw.Clip>, Vec<bdaw.Clip>) = ([c.clone() for c in takes if !s.files.contains(c.file)], [c.clone() for c in heard if !s.files.contains(c.file)])
+            if fresh.0.len() > 0 {
+                for c in fresh.0 { if !s.files.contains(c.file) { s.files.push(c.file.clone()) }; s.mix.takes.push(c.clone()) }
+                for c in fresh.1 { s.mix.clips.push(c.clone()) }
+                s.revision += 1
+                let tenths = (frames - std.num.min(frames, log.lead)) * 10 / log.rate
+                notes.push("Toma ${log.take} recuperada: ${tenths / 10}.${tenths % 10} s")
+            }
+        }
+        if !log.done {
+            // Fix the headers too, so any other program reads the whole take.
+            for c in log.channels {
+                let fd = std.sys.Fs.open("$dir/${c.file}", .ReadWrite)?
+                defer std.sys.Fs.close_quiet(move fd)
+                let _ = std.sys.Fs.write_at(fd, 0, bdaw.wav_header(log.rate, c.sides(), frames))?
+            }
+            let closed = TakeLog { frames, done: true, recovered: true, ..log.clone() }
+            std.sys.Fs.write_durable("$dir/audio/${e.name}", std.json.encode(closed), .Stable)?
+        }
+    }
+    Opened { session: s, notes }
+}
