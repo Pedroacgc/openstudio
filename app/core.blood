@@ -66,6 +66,9 @@ pub struct Core {
     /// Plugins of this computer, the ones in use, and effects whose window somebody waits for.
     pub catalog: Vec<Plug> = []
     pub racks: Vec<Rack> = []
+    /// The last pad a hand touched: its effect and a number that is never the same twice in a row.
+    pub touched: [u64; 2] = [0; 2]
+    pub touches: u64 = 0
     pub asked_plugs: Vec<u64> = []
     /// Grows whenever a plugin changes how it is.
     pub seen_plugs: u64 = 0
@@ -87,6 +90,7 @@ pub fn Core.publish(mut c: Core) needs { Audio } {
     let block = if st[ST_BLOCK] == 0 { 4096 } else { st[ST_BLOCK] }
     let s = c.studio.sounding()
     c.place_plugs(mut s, block)
+    c.place_touch(mut s)
     match (try bdaw.plan_for(s, c.studio.transport, c.taps, c.media, c.seq, block, c.watch)) {
         .Ok(p) => { for u in p.uses { Audio.wire(u.0, u.1) }; c.late = p.ints[bdaw.H_LATE]; if Audio.publish(p.ints, p.floats) != 0 { c.notes.push("El plan no cupo en el motor") } }
         .Err(_) => c.notes.push("No se pudo preparar la mezcla")

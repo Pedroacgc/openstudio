@@ -126,6 +126,7 @@ priv fn hands(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: st
     d.look(live, door)
     if d.sel.len() != 1 || d.sel[0] == id || d.region(d.sel[0]).start != 60 * sec { bad.push("copiar y pegar") }
     for x in d.wound(live, door) { bad.push(x.clone()) }
+    for x in d.drummed(live, door) { bad.push(x.clone()) }
     for x in d.keyed(live, door) { bad.push(x.clone()) }
     d.act(live, door, .Rename { aim: .Strip { strip: 0 } })
     d.act(live, door, .Typed { text: " Coro alto " })
@@ -359,3 +360,74 @@ priv fn Desk.keyed(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, doo
     while d.s.mix.clips.len() > mine { d.act(live, door, .Undo); d.look(live, door) }
     bad
 }
+
+/// Golpe 16 on the first track, played and written with the hand.
+fn Desk.drummed(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>) -> Vec<str> needs { Audio, std.sys.Random } {
+    let bad: Vec<str> = []
+    let state = d.deck.state
+    d.act(live, door, .NewFx { strip: 0, kind: "golpe" })
+    d.look(live, door)
+    let id = d.lens.id
+    if d.the_fx(id) is .None { bad.push("poner Golpe 16"); return bad }
+    d.deck.state = 1
+    d.deck.flat = false
+    let (w, h): (f32, f32) = (1156.0, 576.0)
+    // Every pad sounds alone with the song stopped, and stays chosen.
+    for p in [0u64, 7, 15] {
+        d.press_beat(live, door, id, p, w, h, 0.0, 0.0)
+        d.settle(live, door)
+        if d.lens.band != p { bad.push("elegir el pad ${p + 1}") }
+        if d.shown_at(bdaw.G_LIT + p) <= 0.0 { bad.push("tocar el pad ${p + 1}") }
+    }
+    d.press_beat(live, door, id, 16 + 4, w, h, 0.0, 0.0)
+    if d.beat_cell(id, 0, 15, 4) != 2 { bad.push("prender un paso") }
+    d.press_beat(live, door, id, 16 + 4, w, h, 0.0, 0.0)
+    if d.beat_cell(id, 0, 15, 4) != 0 { bad.push("apagar un paso") }
+    d.press_beat(live, door, id, 16 + 6, w, h, 0.0, -20.0)
+    if d.beat_cell(id, 0, 15, 6) != 3 { bad.push("subir la fuerza de un paso") }
+    let all = beat_dials()
+    for i in 0..all.len() {
+        let key = beat_key(i, 15)
+        let was = match d.the_fx(id) { .Some(f) => f.at(key), .None => 0.0 }
+        d.press_beat(live, door, id, 42 + i, w, h, 0.0, -60.0)
+        if d.the_fx(id) is .Some(f) { if f.at(key) == was { bad.push("mover $key en Golpe 16") } }
+    }
+    // Copy to another pattern and clear it.
+    d.act(live, door, .Beat { id, act: 1, n: 0 })
+    d.press_beat(live, door, id, 32 + 3, w, h, 0.0, 0.0)
+    d.act(live, door, .Beat { id, act: 2, n: 3 })
+    d.look(live, door)
+    if d.beat_cell(id, 3, 15, 6) != 3 { bad.push("pegar un patrón") }
+    d.act(live, door, .Beat { id, act: 3, n: 3 })
+    d.look(live, door)
+    if d.beat_cell(id, 3, 15, 6) != 0 { bad.push("borrar un patrón") }
+    // In the grid, sideways paints and the letter silences.
+    d.act(live, door, .Beat { id, act: 5, n: 1 })
+    d.press_beat(live, door, id, 100 + 2 * 16, w, h, 3.0 * (w - 186.0) / 16.0, 0.0)
+    if d.beat_cell(id, 3, 2, 0) != 2 || d.beat_cell(id, 3, 2, 3) != 2 { bad.push("pintar pasos en la rejilla") }
+    d.press_beat(live, door, id, 400 + 2, w, h, 0.0, 0.0)
+    if d.the_fx(id) is .Some(f) { if f.at("p3.mute") != 1.0 { bad.push("callar un pad") } }
+    // What is played while the song runs stays written.
+    d.act(live, door, .Beat { id, act: 3, n: 3 })
+    d.act(live, door, .Beat { id, act: 4, n: 0 })
+    d.act(live, door, .Play)
+    d.settle(live, door)
+    d.press_beat(live, door, id, 1, w, h, 0.0, 0.0)
+    d.look(live, door)
+    if d.the_fx(id) is .Some(f) { if f.empty_pattern(3) { bad.push("escribir lo que se toca") } }
+    d.act(live, door, .Play)
+    d.settle(live, door)
+    d.deck.state = state
+    d.act(live, door, .FxOff { id })
+    d.look(live, door)
+    bad
+}
+/// Presses a control, moves the hand that many points and lets go.
+fn Desk.press_beat(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, id: u64, n: u64, w: f32, h: f32, dx: f32, dy: f32) needs { Audio, std.sys.Random } {
+    let p = beat_spot(d.deck, n, w, h)
+    d.act(live, door, .DeckDown { id, x: p.0, y: p.1, w, h, twice: false })
+    if dx != 0.0 || dy != 0.0 { for k in 1..13u64 { let t = k.to_f32() / 12.0; d.act(live, door, .DeckMove { strip: 0, id, x: p.0 + dx * t / w, y: p.1 + dy * t / h, fine: false, h }) } }
+    d.act(live, door, .DeckUp)
+    d.look(live, door)
+}
+fn Desk.beat_cell(d: Desk, id: u64, pattern: u64, pad: u64, step: u64) -> u64 { if d.the_fx(id) is .Some(f) { f.cell(pattern, pad, step) } else { 99 } }

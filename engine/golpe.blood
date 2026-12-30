@@ -266,6 +266,15 @@ priv fn song_of(pattern: u64, choice: u64) -> (u64, u64) { let many = 1u64 << st
 @inline
 fn step_len(beat: u64, choice: u64) -> u64 { match choice { 0 => beat, 1 => beat / 2, 2 => beat / 4, 3 => beat / 8, 4 => beat / 3, _ => beat / 6 } }
 
+/// The pattern and the step nearest to a place of the song, where something played by hand belongs.
+pub fn Fx.nearest_step(f: Fx, rate: u64, bpm: f64, pos: u64) -> (u64, u64) {
+    let step = std.num.max(1, step_len(std.f64.round(rate.to_f64() * 60.0 / bpm * 65536.0).to_u64(), f.values[G_RATE].to_u64()))
+    let steps = f.values[G_STEPS].to_u64() + 1
+    let k = ((pos << 16) + step / 2) / step
+    let (many, first) = f.song()
+    (first + k / steps % many, k % steps)
+}
+
 /// Name of what a pad sounds like now.
 pub fn Fx.pad_name(f: Fx, pad: u64) -> str {
     let own = f.values[G_PADS + pad * G_PAD + D_KIT].to_u64()

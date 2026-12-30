@@ -321,8 +321,27 @@ test "every control of the tape machine is found where it is drawn, from any sid
     for q in all { assert ps.find_index({ p => p.key == q.key }) is .Some(_) }
 }
 
-test "the shapes of the tape machine are whole: every triangle has points, and they face somewhere" {
-    for s in bdaw_app.deck_shapes() {
+test "every pad, step and knob of the drum machine is found where it is drawn, solid and flat" {
+    for y in [-0.6f32, -0.1, 0.6] { for p in [-0.1f32, 0.27, 0.8] { for size in [(1156.0f32, 576.0f32), (360.0, 190.0), (700.0, 420.0)] {
+        let k = bdaw_app.Deck { yaw: y, pitch: p, state: 1 }
+        for q in bdaw_app.beat_places() {
+            let at = bdaw_app.beat_spot(k, q.0, size.0, size.1)
+            assert at.0 > 0.0 && at.0 < 1.0 && at.1 > 0.0 && at.1 < 1.0
+            assert bdaw_app.beat_at(k, at.0, at.1, size.0, size.1) == .Some(q.0)
+        }
+        assert bdaw_app.beat_at(k, 0.5, 0.005, size.0, size.1) is .None
+        let flat = bdaw_app.Deck { flat: true, state: 1 }
+        for n in 0..16u64 { for m in [n, 100 + n * 16 + n, 400 + n] {
+            let at = bdaw_app.beat_spot(flat, m, size.0, size.1)
+            assert bdaw_app.beat_at(flat, at.0, at.1, size.0, size.1) == .Some(m)
+        } }
+    } } }
+    let ps = bdaw.fx_params("golpe")
+    for n in 0..bdaw_app.beat_dials().len() { for pad in 0..16u64 { let key = bdaw_app.beat_key(n, pad); assert ps.find_index({ p => p.key == key }) is .Some(_) } }
+}
+
+test "the shapes of the machines are whole: every triangle has points, and they face somewhere" {
+    for s in bdaw_app.all_shapes() {
         let n = (s.1.v.len() / 8).to_u32()
         assert s.1.v.len() % 8 == 0 && s.1.ix.len() % 3 == 0 && s.1.ix.len() > 0
         for k in s.1.ix { assert k < n }

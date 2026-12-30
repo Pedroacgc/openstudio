@@ -6,7 +6,7 @@
 #import <Metal/Metal.h>
 #include <stdatomic.h>
 
-enum { MESHES = 64, PRINTS = 16, OUTS = 4, ITEM = 32, FRAME = 128, SHADOW = 2048, SAMPLES = 4 };
+enum { MESHES = 64, PRINTS = 40, OUTS = 4, ITEM = 32, FRAME = 128, SHADOW = 2048, SAMPLES = 4 };
 
 static NSString *const CODE = @
 "#include <metal_stdlib>\n"
