@@ -707,6 +707,8 @@ priv fn edit(mut m: Mix, mut next_id: u64, op: Op, rate: u64) fails { Refused } 
                     let .Some(f) = Fx.read(t) else { fail no("bad_chain", "No se entiende $t. ${fx_help(t.split(" ")[0])}") }
                     let _ = put_fx(mut m, mut next_id, i, move f, 9999, rate)?
                 }
+                // What decides how you listen is not part of a chain: another chain leaves it there.
+                if a.chain.len() > 0 && m.strips[i].fx.find_index({ x => x.kind == "umbral" }).is_none() { for f in old { if f.kind == "umbral" { let _ = put_fx(mut m, mut next_id, i, f.clone(), 9999, rate)? } } }
                 // What was there and stays the same keeps its number, so windows on it stay open.
                 for f in old { for e in 0..m.strips[i].fx.len() { if m.strips[i].fx[e].kind == f.kind && m.strips[i].fx.find_index({ x => x.id == f.id }).is_none() && e < old.len() && old[e].id == f.id { m.strips[i].fx[e].id = f.id; m.strips[i].fx[e].side = f.side.clone() } } }
             }

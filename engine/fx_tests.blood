@@ -78,7 +78,7 @@ test "an effect that is off, or heard at zero, only delays by what it says" {
         for how in 0..2u64 {
             let f = Fx.fresh(k)
             if how == 0 { f.on = false } else { f.values[V_BLEND] = 0.0 }
-            let split_kind = k == "multi" || k == "sat" || k == "excite" || k == "image" || k == "impact" || k == "deess"
+            let split_kind = k == "multi" || k == "sat" || k == "excite" || k == "image" || k == "impact" || k == "deess" || k == "trio"
             if how == 1 && split_kind { continue }
             let b = Line.new([f.clone()], 64)
             let (x, y) = b.run(l, r)

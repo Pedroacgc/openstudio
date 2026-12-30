@@ -26,6 +26,13 @@ La referencia fueron los manuales y reseñas públicas de FabFilter y iZotope, y
 | Ozone: Impact, Low End Focus, Bass Control | Impacto, Graves | Golpe por 4 bandas, contraste de graves | |
 | Ozone: Vintage Tape, EQ, Limiter, Compressor | Cinta, EQ de bulbos, estilos del Maximizador y del Compresor | Color y curvas de ese tipo | No imitan un aparato en particular |
 | Máquinas de cinta en general (Studer A800 de UAD, VTM, T-RackS, CHOW) | Carrete | Memoria magnética (Jiles y Atherton), 4 cintas, 4 velocidades, 3 anchos, calibración, NAB o IEC, polarización, golpe grave, pérdidas de la cabeza, cruce, soplido, vaivén, temblor, desgaste y freno | Eco entre cabezas, cintas de marca. No imita la máquina de nadie |
+| Ecualizadores pasivos con bulbos, en general | Bulbo | Subir y bajar graves a la vez, agudos con ancho, recorte, etapa de bulbos y transformador | No imita un aparato en particular |
+| Compresores de transistor, en general | Relámpago | Umbral fijo, 4 razones y «todo», ataque desde 20 µs, disparo sin graves | No imita un aparato en particular |
+| Compresores ópticos, en general | Luciérnaga | Celda con memoria: suelta rápido al principio y lento después, más lento tras un tramo largo | No imita un aparato en particular |
+| Compresores de mezcla, en general | Pegamento | Pasos de ataque y soltar, soltar automático, disparo sin graves, nivel automático | No imita un aparato en particular |
+| Multibanda, imagen y limitador de rack | Trío, Horizonte, Techo | Tres bandas con solo y apagado; ancho por zonas con cuidado de mono; limitador de pico real con tres estilos y dither | |
+| Medidor de sonoridad | Testigo | LUFS de toda la canción, de 3 s y del momento, rango, pico real, correlación y medio minuto de historia | |
+| Control de monitores | Umbral | Volumen, bajito, silencio, mono, sin rack al mismo volumen, tres tipos de bocina | La ganancia de entrada y oírse siguen en cada pista |
 | Ozone: Master Rebalance, Stem EQ | Rebalance | Voz, bajo y batería, aproximado por posición, tono y golpe | Separación real con un modelo entrenado |
 | Ozone: Master Assistant | Masterizar | Escucha toda la mezcla, prepara ecualizador, compresor, maximizador y lo que haga falta, prueba el resultado y lo propone | Aprender de referencias en un paso, metas con modelo |
 | Ozone: Unlimiter, Codec Preview, Audiolens | | | No existe |
@@ -58,6 +65,14 @@ La referencia fueron los manuales y reseñas públicas de FabFilter y iZotope, y
 | Carrete en una pista, bloque de 128 a 48 kHz | 54 µs, 2 % del tiempo. La Cinta sencilla usa 27 µs |
 | Dibujar Carrete en 2312x1232 | 3.4 ms de tarjeta gráfica y 0.03 ms de procesador por cuadro. Abrirlo la primera vez toma 0.2 s |
 | Carrete con la ventana abierta y sonido simulado, 28 s | 0 bloques tarde y 0 reservas de memoria. En corridas cortas a veces hubo de 1 a 3 bloques tarde al abrir la ventana |
+| Relámpago, 6 dB más de entrada, por razón | Salen 1.52, 0.77, 0.52, 0.32 y 0.32 dB más |
+| Relámpago, armónicos falsos | De -119 a -142 dB |
+| Bulbo, segundo armónico a 0 VU | -39 dB |
+| Luciérnaga, lo que sigue bajando 60 ms y 1 s después | 44 y 26 % tras un golpe corto; 48 y 39 % tras uno largo |
+| Testigo contra el medidor de Masterizar | Mismos valores |
+| Los nueve equipos juntos, bloque de 128 a 48 kHz | 142 µs de mediana, 5 % del tiempo |
+| Dibujar el rack en 2312x1200 | 3 a 5 ms de tarjeta gráfica y 0.15 ms de procesador por cuadro. Abrirlo la primera vez toma 0.2 s |
+| Los nueve con la ventana abierta y sonido simulado, 8 corridas de 13 a 45 s | De 0 a 4 bloques tarde por corrida. El hilo simulado no es de tiempo real; en dos corridas medidas aparte el cálculo nunca pasó de 0.52 ms de 2.67. Falta probarlo con una interfaz real |
 
 ## Límites
 
