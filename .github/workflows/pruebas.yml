@@ -13,6 +13,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  mejoras:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 tools/version_tests.py
+      - name: Revisar la lista de mejoras
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 tools/version.py revisar $BASE
+
   pruebas:
     runs-on: macos-15
     timeout-minutes: 30

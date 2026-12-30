@@ -1,8 +1,8 @@
-<img src="site/icono.svg" width="88" alt="OpenStudio logo: four keys, red, orange, yellow and cream">
+<img src="site/icono.svg" width="88" alt="OpenStudio logo: four keys, orange, turquoise, yellow and blue">
 
 # OpenStudio
 
-[Español](README.md) · [Website](https://openstudio.fronios.dev) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+[Español](README.md) · [Website](https://openstudio.fronios.dev) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
 
 An open source recording studio (DAW) that you can change to fit the way you work. It records, edits, mixes and masters, and it is written in [Blood](https://github.com/anomalyco/blood).
 

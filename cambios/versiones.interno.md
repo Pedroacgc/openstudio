@@ -1,0 +1,1 @@
+- Las versiones se numeran y se publican solas, con su lista de cambios.
