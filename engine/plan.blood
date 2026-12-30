@@ -286,6 +286,7 @@ pub fn plan_for(s: Session, t: Transport, taps: Vec<str>, media: Vec<MediaRef>, 
         gains[f + 2] = rr.to_f32()
         gains[f + 3] = if m.audible(x) { 1.0 } else { 0.0 }
         recs[r + S_LATE] = outs[i]
+        recs[r + S_BEFORE] = ins[i]
         for w in [("db", W_GAIN), ("pan", W_PAN), ("mute", W_MUTE)] { if x.rides(w.0) { lanes.push((w.1, 0, i, x.lane(w.0) ?? 0, 0)) } }
     }
     head[H_SENDS] = send_gains.len()
@@ -298,10 +299,20 @@ pub fn plan_for(s: Session, t: Transport, taps: Vec<str>, media: Vec<MediaRef>, 
     for i in order {
         let x = m.strips[i]
         if x.fx.len() == 0 { continue }
+        // Umbral is on its own, after everything that is measured or saved.
+        let door = if x.hw == 1 { x.fx.find_index({ f => f.kind == "umbral" }) } else { Option<u64>.None }
+        if door is .Some(k) {
+            head[H_DOOR] = floats.len()
+            head[H_DOOR_LATE] = outs[i] - ins[i]
+            floats.push(1.0)
+            push_fx(mut floats, x.fx[k], s.rate, [0, 0, 0, 0, 0])
+            uses.push((fx_state(x.fx[k]), fx_size(x.fx[k], s.rate)))
+        }
         recs[x.slot * S_LEN + S_FX] = floats.len()
-        floats.push(x.fx.len().to_f32())
+        floats.push((x.fx.len() - (if door is .Some(_) { 1 } else { 0 })).to_f32())
         let at = ins[i]
         for f in x.fx {
+            if x.hw == 1 && f.kind == "umbral" { continue }
             let (side, side_len, wait) = if m.find(f.side) is .Some(d) { (rings[d].0, rings[d].1, if at > outs[d] { at - outs[d] } else { 0 }) } else { (0u64, 0u64, 0u64) }
             let lat = fx_latency(f, s.rate)
             for l in 0..x.lanes.len() {
@@ -359,15 +370,17 @@ pub fn plan_for(s: Session, t: Transport, taps: Vec<str>, media: Vec<MediaRef>, 
 priv fn fx_count(f: Fx) -> u64 {
     let count = f.values.len()
     if f.kind == "eq" { while count > EQ_AT && f.values[count - EQ_F + E_ON] < 0.5 { count -= EQ_F } }
+    if beat_box(f.kind) { while count > G_CELLS && f.values[count - 1] == 0.0 { count -= 1 } }
     count
 }
 
-/// Writes the record of one effect. Bands of an equaliser after the last one in use are left out.
+/// Writes the record of one effect. Bands of an equaliser after the last one in use are left out, and empty patterns.
 priv fn push_fx(mut out: Vec<f32>, f: Fx, rate: u64, more: [u64; 5]) {
     let kind = FX_KINDS.find_index { k => k == f.kind } ?? (if f.kind == "au" { K_PLUG } else { K_UTIL })
     let count = fx_count(f)
     for x in [R_HEAD + count, kind, if f.on { 1 } else { 0 }, f.state, f.id % 1048576 + 1, fx_size(f, rate)] { out.push(x.to_f32()) }
     for x in more { out.push(x.to_f32()) }
+    out.push(if beat_box(f.kind) { f.door.to_f32() } else { 0.0 })
     for i in 0..count { out.push(f.values[i].to_f32()) }
 }
 /// Where the memory of an effect starts in the state.

@@ -63,11 +63,8 @@ pub fn Loudness.add(mut m: Loudness, l: [f32], r: [f32]) {
             }
             m.sum += x * x
             m.tab[OVER_TABLE + ch * 16 + (m.pos & 15)] = raw
-            // Between samples it can only be higher where samples are already high.
-            if raw.abs() > m.top * 0.5 || m.pos % 4 == 0 {
-                let u = over_up(0, m.tab, OVER_TABLE + ch * 16, m.pos & 15)
-                for t in 0..4u64 { m.top = std.f32.max(m.top, u[t].abs()) }
-            }
+            let u = over_up(0, m.tab, OVER_TABLE + ch * 16, m.pos & 15)
+            for t in 0..4u64 { m.top = std.f32.max(m.top, u[t].abs()) }
             m.top = std.f32.max(m.top, raw.abs())
         }
         m.pos += 1

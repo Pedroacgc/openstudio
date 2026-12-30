@@ -1,0 +1,97 @@
+/// Pictures of the rack without a window, how long they take, and what each machine costs the engine.
+///   blood build bdaw_app.rack_bench.main -o build/rack_bench
+///   build/rack_bench pictures DIR     one picture of each machine and one of the whole cabinet
+///   build/rack_bench                  times
+namespace bdaw_app.rack_bench
+
+priv fn show(name: str, mut t: Vec<u64>) needs { std.sys.Stdio } {
+    t.sort()
+    bdaw_app.say("$name: mediana ${t[t.len() / 2] / 1000} µs, p99 ${t[t.len() * 99 / 100] / 1000} µs, peor ${t[t.len() - 1] / 1000} µs")
+}
+
+/// Made-up readings that look like music going by.
+priv fn pretend(mut d: bdaw_app.Desk) {
+    d.lens.dots = []
+    for i in 0..240u64 { let t = i.to_f32() * 0.37; let a = std.f32.sin(t * 1.7) * 0.4; let b = std.f32.sin(t * 5.3) * 0.16; d.lens.dots.push((a + b, a - b * std.f32.cos(t))) }
+    for v in 0..d.rack.live.len() {
+        d.rack.live[v].past = []
+        for i in 0..120u64 { d.rack.live[v].past.push(-17.0 + 5.0 * std.f32.sin(i.to_f32() * 0.11) + 1.6 * std.f32.sin(i.to_f32() * 0.71)) }
+    }
+}
+
+priv fn draw(mut d: bdaw_app.Desk, w: u32, h: u32) -> (u64, u64) needs { bdaw_app.Audio, bdaw_app.Solid } {
+    let from = bdaw_app.Audio.now()
+    let fx = d.s.mix.strips[0].fx.clone()
+    let (items, near, drawn, kinds) = bdaw_app.rack_scene(d, fx, w.to_f32(), h.to_f32())
+    let _ = d.ink_rack(kinds)
+    let _ = d.send_rack(drawn)
+    let frame = bdaw_app.frame_numbers(bdaw_app.rack_camera(d.rack, w.to_f32(), h.to_f32()), w.to_f32(), h.to_f32(), 0.0, 1.0, near)
+    let made = bdaw_app.Audio.now() - from
+    let _ = bdaw_app.Solid.draw(w, h, frame, items, 1)
+    (made, bdaw_app.Solid.took())
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let a = std.os.args()
+    let n: u64 = 128
+    provide { bdaw_app.Audio, bdaw_app.Solid } {
+        let _ = bdaw_app.Audio.init(0)
+        let d = bdaw_app.Desk.new("http://127.0.0.1:1/")
+        d.s.mix.strips = [bdaw.Strip { id: "master", name: "m", kind: "master", slot: 0, hw: 1 }]
+        for i in 0..bdaw.RACK.len() { d.s.mix.strips[0].fx.push(bdaw.Fx { id: i + 1, on: true, ..(bdaw.Fx.read(bdaw.fx_presets(bdaw.RACK[i])[0].1) ?? bdaw.Fx.fresh(bdaw.RACK[i])) }) }
+        d.tr.play = true
+        d.lens.id = 1
+        let t0 = bdaw_app.Audio.now()
+        if !d.build_rack() { bdaw_app.say("Esta computadora no puede dibujar en 3D"); return 1 }
+        let t1 = bdaw_app.Audio.now()
+        let _ = d.ink_rack(bdaw.RACK.to_vec())
+        bdaw_app.say("Formas ${(t1 - t0) / 1000} µs, letreros ${(bdaw_app.Audio.now() - t1) / 1000} µs")
+        let pictures = a.len() > 1
+        for k in 0..bdaw.RACK.len() + 1 {
+            d.lens.id = if k < bdaw.RACK.len() { k + 1 } else { 1 }
+            d.rack.all = k == bdaw.RACK.len()
+            let (w, h): (u32, u32) = (2312, 1200)
+            let fx = d.s.mix.strips[0].fx.clone()
+            let (cpu, gpu): (Vec<u64>, Vec<u64>) = ([], [])
+            let count: u64 = if pictures { 90 } else { 200 }
+            for i in 0..count {
+                let was = bdaw_app.Audio.now()
+                d.roll_rack(fx, i * 16_666_666 + 1 + k * 10_000_000_000, w.to_f32(), h.to_f32())
+                pretend(mut d)
+                bdaw_app.rack_pretend(mut d)
+                let rolled = bdaw_app.Audio.now() - was
+                if pictures && i + 1 < count { continue }
+                let t = draw(mut d, w, h)
+                if i > 20 { cpu.push(rolled + t.0); gpu.push(t.1) }
+            }
+            let name = if k < bdaw.RACK.len() { bdaw.RACK[k].clone() } else { "rack" }
+            if pictures { let ok = bdaw_app.Solid.save(std.bytes.of_str("${a[1]}/$name.png")); bdaw_app.say("$name: $ok") }
+            else { show("$name, describir (procesador)", mut cpu); show("$name, dibujar (tarjeta gráfica)", mut gpu) }
+        }
+        if pictures { return 0 }
+    }
+    // Each machine alone on the main output with noise, ten seconds in blocks of 128, against nothing; then all of them.
+    let media: Vec<f32> = []
+    let seed: u32 = 1
+    for _k in 0..48000 * 10u64 { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); media.push(((seed >> 8).to_f32() / 8388608.0 - 1.0) * 0.3) }
+    let kinds: Vec<str> = [""]
+    for k in bdaw.RACK { kinds.push(k.clone()) }
+    kinds.push("todos")
+    provide { bdaw_app.Audio } { for kind in kinds {
+        let s = bdaw.Session.starter("bench", "bench")
+        s.mix.strips = [bdaw.Strip { id: "master", name: "m", kind: "master", slot: 0, hw: 1 }, bdaw.Strip { id: "t", name: "t", kind: "track", slot: 1, out: "master" }]
+        for i in 0..bdaw.RACK.len() { if kind == "todos" || kind == bdaw.RACK[i] { s.mix.strips[0].fx.push(bdaw.Fx { id: i + 1, state: s.mix.strips[0].fx.len() * 40, ..(bdaw.Fx.read(bdaw.fx_presets(bdaw.RACK[i])[0].1) ?? bdaw.Fx.fresh(bdaw.RACK[i])) }) } }
+        s.mix.clips = [bdaw.Clip { id: "c", strip: "t", take: 1, file: "f", start: 0, frames: media.len() }]
+        let .Ok(p) = (try bdaw.build_plan(s, bdaw.Transport { play: true }, ["master"], [bdaw.MediaRef { file: "f", offset: 0, frames: media.len() }], 1)) else { bdaw_app.say("sin plan: $kind"); return 1 }
+        let (transport, state, scratch, work, meters, hw, taps): (Vec<u64>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) = (Vec.filled(bdaw.T_LEN, 0), Vec.filled(bdaw.state_len(), 0.0), Vec.filled(bdaw.scratch_len(n), 0.0), Vec.filled(bdaw.work_len(n), 0.0), Vec.filled(bdaw.meter_len(), 0.0), Vec.filled(2 * n, 0.0), Vec.filled(bdaw.TAPS * 2 * n, 0.0))
+        let input: Vec<f32> = Vec.filled(2 * n, 0.0)
+        let t: Vec<u64> = []
+        for _k in 0..media.len() / n - 1 {
+            let was = bdaw_app.Audio.now()
+            let _ = bdaw.render_block(p.ints, p.floats, media, input, n, mut transport, mut state, mut scratch, mut work, mut meters, mut hw, mut taps)
+            t.push(bdaw_app.Audio.now() - was)
+        }
+        show(if kind == "" { "Motor, sin equipos" } else if kind == "todos" { "Motor, los nueve" } else { "Motor, con ${bdaw.fx_name(kind)}" }, mut t)
+    } }
+    0
+}

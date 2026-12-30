@@ -41,6 +41,16 @@ pub struct Deck {
     wide: u32 = 0
     tall: u32 = 0
     again: u64 = 0
+    /// Of the drum machine: the light of each pad, what its screen and pads say, and whether playing the
+    /// pads writes them down, the grid is on show, and which pattern is ready to paste.
+    lamps: Vec<f32> = []
+    printed: Vec<str> = []
+    write: bool = false
+    flat: bool = false
+    copied: Option<u64> = .None
+    /// What a hand is painting on the steps: mark, first step and pattern, and the size of the picture.
+    paint: [u64; 3] = [0; 3]
+    span: [f32; 2] = [1.0; 2]
     /// Time of the processor to describe a picture, in ns.
     cost: u64 = 0
 }
@@ -279,7 +289,7 @@ fn on_needles(k: Deck, x: f32, y: f32, w: f32, h: f32) -> bool {
 priv fn pack(share: f32) -> f32 { let (lo, hi): (f32, f32) = (0.44, 1.13); std.f32.sqrt(lo * lo + (hi * hi - lo * lo) * ui.clamp01(share)) }
 
 priv fn ease(dt: f32, fast: f32) -> f32 { 1.0 - std.f32.exp(-dt * fast) }
-priv fn Desk.shown_at(d: Desk, k: u64) -> f32 { if k < d.lens.shown.len() { d.lens.shown[k] } else { 0.0 } }
+fn Desk.shown_at(d: Desk, k: u64) -> f32 { if k < d.lens.shown.len() { d.lens.shown[k] } else { 0.0 } }
 
 /// Moves everything by the time that has gone by.
 fn Desk.roll_deck(mut d: Desk, f: bdaw.Fx, now: u64) {
@@ -495,30 +505,35 @@ priv fn carry(secs: f64, each: f64, of: f64, plus: f32, all: f64) -> f32 {
 
 /// Size of the window of an effect, and height of its picture: Carrete takes more, because its picture is its controls.
 fn plugin_room(d: Desk, f: bdaw.Fx, vw: f32, vh: f32) -> (f32, f32, f32) {
-    let deck = f.kind == "reel" && d.deck.state == 1
+    let rack = bdaw.in_rack(f.kind) && d.rack.state == 1
+    let beat = bdaw.beat_box(f.kind)
+    let deck = rack || (f.kind == "reel" && d.deck.state == 1) || beat
     let w = std.f32.min(vw - 12.0, if deck { 1180.0 } else { 1080.0 })
     let h = std.f32.min(vh - 16.0, if deck { 790.0 } else { 680.0 })
     let bands = f.kind == "eq" || band_count(f) > 0
     let rows = rows_of(f, d.lens.band, w - 24.0).len()
-    let need = (if deck { 1.0 } else { rows.to_f32() }) * 108.0 + 14.0 + (if bands || f.kind == "match" || f.kind == "au" { 40.0 } else { 0.0 })
+    let need = (if deck { 1.0 } else { rows.to_f32() }) * 108.0 + 14.0 + (if bands || f.kind == "match" || f.kind == "au" || bdaw.beat_box(f.kind) { 40.0 } else { 0.0 })
     let gh = std.f32.max(std.f32.min(170.0, h * 0.34), h - 50.0 - need)
-    (w, h, if deck { std.f32.min(gh, std.f32.max(170.0, (w - 24.0) * 0.6)) } else { gh })
+    (w, h, if deck && !(beat && (d.deck.flat || d.deck.state != 1)) { std.f32.min(gh, std.f32.max(170.0, (w - 24.0) * (if rack { 0.52 } else { 0.6 }))) } else { gh })
 }
 
 fn deck_picture() -> Option<ui.ExternalSlot> { ui.ExternalSlot.new(1) }
 
 /// Draws the machine for this window, when it is open. Runs once for every picture of the window.
 pub fn Desk.film(mut d: Desk, mut w: ui.Window) needs { Audio, Solid, ui.WindowHost, ui.MacUnsafeHost } {
-    let .Some(f) = d.the_fx(d.lens.id) else { d.deck.at = 0; return }
-    if f.kind != "reel" || d.deck.state == 2 { return }
+    let .Some(f) = d.the_fx(d.lens.id) else { d.deck.at = 0; d.rack.at = 0; d.rack.last = []; return }
+    if bdaw.in_rack(f.kind) { d.film_rack(mut w); return }
+    let beat = bdaw.beat_box(f.kind)
+    if (f.kind != "reel" && !beat) || d.deck.state == 2 { return }
     if d.deck.state == 0 {
         if Solid.open() != 0 { d.deck.state = 2; return }
-        for s in deck_shapes() { if Solid.mesh(s.0.to_u32(), s.1.v, s.1.ix) != 0 { d.deck.state = 2; return } }
-        for p in deck_prints() { if Solid.ink(p.0.to_u32(), p.1, p.2, std.bytes.of_str(p.3)) != 0 { d.deck.state = 2; return } }
+        for s in all_shapes() { if Solid.mesh(s.0.to_u32(), s.1.v, s.1.ix) != 0 { d.deck.state = 2; return } }
+        for p in all_prints() { if Solid.ink(p.0.to_u32(), p.1, p.2, std.bytes.of_str(p.3)) != 0 { d.deck.state = 2; return } }
         d.deck.state = 1
     }
+    if beat && d.deck.flat { return }
     let from = Audio.now()
-    d.roll_deck(f, from)
+    if beat { d.roll_beat(f, from); d.reprint(f) } else { d.roll_deck(f, from) }
     let px = w.pixel_size()
     let scale: f32 = if w.window_display() is .Some(m) { m.scale } else { 2.0 }
     let (vw, vh) = (px.w.to_f32() / scale, px.h.to_f32() / scale)
@@ -526,7 +541,8 @@ pub fn Desk.film(mut d: Desk, mut w: ui.Window) needs { Audio, Solid, ui.WindowH
     let (gw, gh) = (pw - 24.0, ph)
     if gw < 40.0 || gh < 40.0 { return }
     let size = ((gw * scale).to_u32(), (gh * scale).to_u32())
-    let (items, near) = scene_of(d, f)
+    let none: Vec<(f32, f32, f32, f32)> = []
+    let (items, near) = if beat { (beat_scene(d, f), none) } else { scene_of(d, f) }
     let c = deck_camera(d.deck, gw, gh)
     let frame = frame_numbers(c, size.0.to_f32(), size.1.to_f32(), 0.0, 1.0, near)
     let now = items.clone()
@@ -544,6 +560,10 @@ pub fn Desk.film(mut d: Desk, mut w: ui.Window) needs { Audio, Solid, ui.WindowH
     // Without the first picture there is nothing to show: the flat drawing takes its place.
     if fresh && !shown { d.deck.state = 2 }
 }
+
+/// The shapes and prints of every machine, so changing from one to another costs nothing.
+fn all_shapes() -> Vec<(u64, Shape)> { let a = deck_shapes(); let all_beats = beat_shapes(); for s in move all_beats { a.push(move s) }; a }
+fn all_prints() -> Vec<(u64, u32, u32, str)> { let a = deck_prints(); let all_beats = beat_prints(); for s in move all_beats { a.push(move s) }; a }
 
 /// The picture of Carrete with what the hand does on it.
 priv fn draw_deck(d: Desk, i: u64, f: bdaw.Fx, w: f32, h: f32, mut v: ui.View<Msg>) {

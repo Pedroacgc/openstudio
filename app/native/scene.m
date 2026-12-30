@@ -6,7 +6,7 @@
 #import <Metal/Metal.h>
 #include <stdatomic.h>
 
-enum { MESHES = 64, PRINTS = 16, OUTS = 4, ITEM = 32, FRAME = 128, SHADOW = 2048, SAMPLES = 4 };
+enum { MESHES = 160, PRINTS = 64, OUTS = 4, ITEM = 32, FRAME = 128, SHADOW = 2048, SAMPLES = 4 };
 
 static NSString *const CODE = @
 "#include <metal_stdlib>\n"
@@ -57,13 +57,15 @@ static NSString *const CODE = @
 "  if (tex > 0) { float4 t = ink.sample(s, v.uv); float a = t.a; float3 c = a > .001 ? t.rgb / a : float3(0);\n"
 "    if (kind == 6) base = mix(base, c, a); else paint = float4(c, saturate(a * 1.06)); }\n"
 "  float2 flat = v.l.xy; float rad = length(flat);\n"
+/* Grain goes along with what is moved or made smaller as a whole, and fades before it is too fine to see. */
+"  float3 gp = m.more.w > 0 ? v.p * m.more.w + float3(m.more.yz, 0) : v.p; float fine = m.more.w > 1 ? 1 / (m.more.w * m.more.w) : 1;\n"
 "  if (kind == 1 && abs(v.ln.z) > .3) { float3 q = rad > 1e-4 ? float3(flat / rad, 0) : float3(1,0,0); bend = turn(m, q); wide = m.look.z; float g = hash(float3(floor(rad * 900.), 3, 7)); rough += (g - .5) * .05; base *= .94 + .1 * g; }\n"
-"  if (kind == 2) { bend = float3(0,1,0); wide = m.look.z; float g = cloud(float3(v.p.x * 3., v.p.y * 420., 1)) * .6 + hash(float3(floor(v.p.y * 700.), 1, 2)) * .4; base *= .9 + .18 * g; rough += (g - .5) * .06; }\n"
+"  if (kind == 2) { bend = float3(0,1,0); wide = m.look.z; float g = mix(.5, cloud(float3(gp.x * 3., gp.y * 420., 1)) * .6 + hash(float3(floor(gp.y * 700.), 1, 2)) * .4, fine); base *= .9 + .18 * g; rough += (g - .5) * .06; }\n"
 "  if (kind == 3) { float r = rad * m.more.x; float g = cloud(float3(r * 620., 0, 5)) * .55 + cloud(float3(r * 90., 1, 3)) * .45; float a = atan2(flat.y, flat.x); float wind = cloud(float3(cos(a) * 1.6, sin(a) * 1.6, r * 7.)); base *= .7 + .55 * g; base *= .86 + .28 * wind;\n"
 "    if (abs(v.ln.z) > .3) { bend = turn(m, float3(flat / max(rad, 1e-4), 0)); wide = .42; } rough += (g - .5) * .1; }\n"
-"  if (kind == 4) { float3 q = v.p * float3(1., 1., 1.); float w = cloud(float3(q.x * 9., q.y * 1.1, q.z * 9.)) * 2.4 + cloud(float3(q.x * 40., q.y * 2.6, q.z * 40.)) * .5; float ring = .5 + .5 * sin(w * 9. + q.x * 30. + q.z * 18.); float pore = smoothstep(.72, .9, cloud(float3(q.x * 210., q.y * 9., q.z * 210.)));\n"
+"  if (kind == 4) { float3 q = m.look.z > 0 ? gp.yxz : gp; float w = cloud(float3(q.x * 9., q.y * 1.1, q.z * 9.)) * 2.4 + cloud(float3(q.x * 40., q.y * 2.6, q.z * 40.)) * .5; float ring = .5 + .5 * sin(w * 9. + q.x * 30. + q.z * 18.); float pore = smoothstep(.72, .9, cloud(float3(q.x * 210., q.y * 9., q.z * 210.)));\n"
 "    base = mix(float3(.040, .0155, .0070), float3(.125, .052, .0215), ring * .75 + .2 * cloud(q * 3.)); base *= 1 - .5 * pore; rough = .42 + .2 * pore; }\n"
-"  if (kind == 5) { float3 q = v.p * 190.; float a = cloud(q), b = cloud(q + float3(1.7, 0, 0)), c = cloud(q + float3(0, 1.7, 0)); n = normalize(n + float3(a - b, a - c, 0) * .11); base *= .93 + .14 * a; }\n"
+"  if (kind == 5) { float3 q = gp * 190.; float a = cloud(q), b = cloud(q + float3(1.7, 0, 0)), c = cloud(q + float3(0, 1.7, 0)); n = normalize(n + float3(a - b, a - c, 0) * .11 * fine); base *= .93 + .14 * a; }\n"
 "  if (kind == 7) { float r = rad; float a = atan2(flat.y, flat.x); float g = step(.5, fract(a * 6. / 6.2831853)); base *= .8 + .2 * g; (void)r; }\n"
 "  float3 k = normalize(u.key.xyz); float lit = dusk(v.p, n, u, map); float nl = saturate(dot(n, k)), nv = max(.03, dot(n, e));\n"
 "  float3 f0 = mix(float3(.04), base, metal);\n"
@@ -80,6 +82,7 @@ static NSString *const CODE = @
 "  if (coat > 0) { float cf = .04 + .96 * pow(1 - nv, 5.); c = c * (1 - cf * coat) + room(v.p, reflect(-e, normalize(v.n)), .03) * cf * coat * hide; }\n"
 "  if (kind == 6) { float2 q = v.uv - float2(.5, 1.12); float l = exp(-dot(q, q) * float2(1.35).x); c = diff * .35 + base * float3(1., .80, .52) * m.glow.w * (.20 + .62 * l); }\n"
 "  c += glow;\n"
+"  if (kind == 10) return { float4(m.glow.rgb * (tex > 0 ? ink.sample(s, v.uv).a : 1.), 0) };\n"
 "  if (kind == 8) { float cf = .045 + .955 * pow(1 - nv, 5.); float3 q = room(v.p, reflect(-e, n), .015) * cf * 1.15; return { float4(q + base * .02, min(.9, cf + .02)) }; }\n"
 "  if (kind == 9) { float l = saturate(1 - length(v.uv - .5) * 2.); return { float4(glow * l * l, 0) }; }\n"
 "  return { float4(c, 1) }; }\n"
@@ -375,3 +378,30 @@ uint64_t bdawn_scene_draw(uint32_t w, uint32_t h, const float *frame, size_t fn,
     }
 }
 uint64_t bdawn_scene_ns(void) { return atomic_load(&S.gpu_ns); }
+
+/* Writes the last finished picture as a PNG file, to look at it without a window. 0 when it is there. */
+int32_t bdawn_scene_save(const char *path, size_t len) {
+    int seen = atomic_load(&S.ready);
+    if (S.state != 1 || seen < 0) return -1;
+    @autoreleasepool {
+        id<MTLTexture> t = S.out[seen];
+        size_t row = t.width * 4;
+        id<MTLBuffer> to = [S.dev newBufferWithLength:row * t.height options:MTLResourceStorageModeShared];
+        id<MTLCommandBuffer> b = [S.queue commandBuffer];
+        id<MTLBlitCommandEncoder> e = [b blitCommandEncoder];
+        [e copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(t.width, t.height, 1) toBuffer:to destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row * t.height];
+        [e endEncoding];
+        [b commit];
+        [b waitUntilCompleted];
+        CGColorSpaceRef sp = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef c = CGBitmapContextCreate(to.contents, t.width, t.height, 8, row, sp, (CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+        CGImageRef i = c ? CGBitmapContextCreateImage(c) : NULL;
+        NSData *png = i ? [[[NSBitmapImageRep alloc] initWithCGImage:i] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
+        NSString *p = [[NSString alloc] initWithBytes:path length:len encoding:NSUTF8StringEncoding];
+        BOOL ok = png && p && [png writeToFile:p atomically:YES];
+        if (i) CGImageRelease(i);
+        if (c) CGContextRelease(c);
+        CGColorSpaceRelease(sp);
+        return ok ? 0 : -1;
+    }
+}
