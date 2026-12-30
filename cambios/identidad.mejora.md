@@ -1,5 +1,0 @@
-- Logo e ícono nuevos: cuatro teclas, naranja, turquesa, amarilla y azul, en la app, la ventana, el control del celular y la página.
-- Colores nuevos en todo el estudio: carbón cálido de fondo, amarillo claro para lo que está encendido y doce colores de pista más vivos.
-- La pantalla de inicio recibe con dieciséis teclas y una luz que las recorre.
-- Los botones de cerrar y minimizar de macOS ya no tapan los controles de arriba a la izquierda.
-- La página del proyecto usa la misma identidad.
