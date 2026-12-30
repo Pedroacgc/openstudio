@@ -1,1 +1,0 @@
-- La página muestra el número de la última versión y lleva a la lista de mejoras.

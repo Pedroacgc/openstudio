@@ -71,6 +71,16 @@ nav a:hover{text-decoration:underline}
 .reel img{width:100%;border-radius:14px}
 .reel .two{margin-top:36px;align-items:start}
 
+.gear{margin-top:clamp(56px,7vw,96px)}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px 40px;margin-top:clamp(56px,7vw,96px)}
+.pair h3{font-size:26px;margin-top:22px}
+.pair p{color:var(--soft);margin-top:8px}
+.news h3{font-size:26px;margin-top:40px}
+.news .lead{margin-top:14px}
+.news ul{columns:2;column-gap:56px;list-style:none;margin-top:10px}
+.news li{break-inside:avoid;padding-block:12px;border-bottom:1px solid var(--line)}
+.news ul+p{margin-top:32px}
+
 .code{background:var(--plate);color:var(--ink)}
 .bar{display:flex;height:76px;margin-top:44px;border-radius:10px;overflow:hidden;gap:3px}
 .bar i{background:var(--orange)}
@@ -108,13 +118,14 @@ footer{border-top:1px solid var(--line);padding-block:36px;color:var(--soft);fon
 footer .in{display:flex;flex-wrap:wrap;gap:12px 28px}
 footer p{flex:1 1 420px}
 @media(max-width:860px){
+ .news ul{columns:1}
  .hero,.two,.repo{grid-template-columns:minmax(0,1fr)}
  .repo>div+div{border-left:0;border-top:1px solid var(--line)}
  .feat,.steps,.langs{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:560px){
  nav a:not(.brand):not(.gh){display:none}
- .feat,.steps{grid-template-columns:minmax(0,1fr)}
+ .feat,.steps,.pair{grid-template-columns:minmax(0,1fr)}
  .shot{width:100%}
  .shot img{border-radius:0;aspect-ratio:4/3;object-position:left top}
 }
@@ -127,6 +138,7 @@ footer p{flex:1 1 420px}
     <a class="brand" href="#inicio"><img src="icono.svg" width="36" height="36" alt="">OpenStudio</a>
     <a href="#mision">Misión</a>
     <a href="#hace">Qué hace</a>
+    <a href="#novedades">Novedades</a>
     <a href="#escrito">En qué está escrito</a>
     <a href="#colabora">Colabora</a>
     <a class="gh" href="https://github.com/Pedroacgc/openstudio"><strong>GitHub</strong></a>
@@ -161,7 +173,18 @@ footer p{flex:1 1 420px}
   <figure><img src="img/carrete.webp" width="1626" height="866" loading="lazy" alt="Carrete, una máquina de cinta en 3D con dos carretes de metal, agujas de nivel, perillas y un botón rojo para frenar"></figure>
   <div class="two">
     <h2>Carrete, una máquina de cinta en 3D</h2>
-    <p class="lead soft">Da el color y la compresión de la cinta magnética. Las perillas se mueven en la propia máquina, las agujas siguen la señal y el botón rojo frena la cinta junto con el sonido. Es uno de los 24 efectos incluidos.</p>
+    <p class="lead soft">Da el color y la compresión de la cinta magnética. Las perillas se mueven en la propia máquina, las agujas siguen la señal y el botón rojo frena la cinta junto con el sonido. Es uno de los 35 efectos e instrumentos incluidos.</p>
+  </div>
+  <figure class="gear"><img src="img/rack.webp" width="1700" height="882" loading="lazy" alt="Rack de madera en 3D con nueve equipos de colores: ecualizador de bulbos, compresores, imagen estéreo, limitador, medidor y control de escucha"></figure>
+  <div class="two">
+    <h2>Un rack de nueve equipos para mezclar y masterizar</h2>
+    <p class="lead soft">Un ecualizador de bulbos, cuatro compresores, imagen estéreo, limitador, medidor y control de escucha. Las agujas, los bulbos y las pantallas siguen al sonido.</p>
+  </div>
+  <div class="pair">
+    <div><figure><img src="img/tamborazo.webp" width="1140" height="560" loading="lazy" alt="Tamborazo 16, una caja de ritmos azul en 3D con dieciséis pads de colores, pantalla y perillas"></figure>
+      <h3>Tamborazo 16</h3><p>Una caja de ritmos con 16 pads, 6 kits y 96 sonidos. Tócala mientras suena la canción y el ritmo queda escrito.</p></div>
+    <div><figure><img src="img/voltaje.webp" width="1140" height="560" loading="lazy" alt="Voltaje 16, una caja de ritmos verde en 3D con dieciséis voces, perillas y dieciséis pasos"></figure>
+      <h3>Voltaje 16</h3><p>Una caja de ritmos analógica con 16 voces, acento y remates automáticos, cada voz con su volumen a la mano.</p></div>
   </div>
   <ul class="feat">
     <li><h3>Grabar por vueltas</h3><p>Cuenta de entrada, ciclo y punch. Cada vuelta queda como una toma y armas la mejor deslizando sobre ella.</p></li>
@@ -173,6 +196,50 @@ footer p{flex:1 1 420px}
   </ul>
 </div></section>
 
+<!-- Written by tools/version.py from CHANGELOG.md. -->
+<section class="news band" id="novedades"><div class="in">
+  <!-- novedades -->
+  <h2>Lo nuevo en la 0.2.0</h2>
+  <p class="lead soft">Salió el 30 de diciembre de 2026.</p>
+  <p>El rack y las cajas de ritmos se han probado con sonido simulado, todavía no con una interfaz real ni comparados de oído.</p>
+  <h3>Nuevo</h3>
+  <ul>
+    <li>Tamborazo 16, una caja de ritmos en 3D con 16 pads, 6 kits y 96 sonidos, para armar un ritmo sin salir del estudio.</li>
+    <li>Voltaje 16, una caja de ritmos analógica en 3D con 16 voces, cada una con su botón y su volumen a la mano, acento y remates automáticos.</li>
+    <li>Ocho patrones de hasta 16 pasos en cada caja, que se tocan solos o uno tras otro.</li>
+    <li>Cada paso puede sonar suave, normal, fuerte, repetirse dos, tres o cuatro veces, o sonar solo a veces.</li>
+    <li>Vista de rejilla con todos los sonidos y sus pasos a la vez: arrastra a los lados para pintar y hacia arriba para cambiar la fuerza.</li>
+    <li>Toca los pads mientras suena la canción y quedan escritos en su paso.</li>
+    <li>Volumen, paneo, afinación, caída, tono y saturación para cada sonido, y swing y toque humano para todo el ritmo.</li>
+    <li>18 puntos de partida listos para usar en «Ajustes», y copiar, pegar o borrar un patrón con un clic.</li>
+    <li>Una sesión que solo tiene ritmo ya se puede exportar.</li>
+    <li>Rack de estudio en 3D: nueve equipos nuevos en un mueble de madera, con perillas, agujas, bulbos y pantallas que siguen al sonido.</li>
+    <li>Bulbo, un ecualizador con bulbos y transformador que deja subir y bajar graves a la vez.</li>
+    <li>Relámpago, un compresor de transistor muy rápido, con cuatro razones y «todo».</li>
+    <li>Luciérnaga, un compresor óptico que suelta como una celda de luz.</li>
+    <li>Trío, un compresor de tres bandas con solo y apagado en cada una.</li>
+    <li>Pegamento, un compresor para unir la mezcla, con soltar automático.</li>
+    <li>Horizonte, para abrir o cerrar el estéreo sin perder el mono, con su pantalla de imagen.</li>
+    <li>Techo, un limitador de pico real con tres estilos y dither.</li>
+    <li>Testigo, un medidor de LUFS, pico real, rango y correlación con medio minuto de historia.</li>
+    <li>Umbral, un control de escucha para la salida principal: volumen, bajito, mono, sin rack y tres tipos de bocina. Nunca cambia lo que se exporta.</li>
+    <li>Cadena «Rack de masterización», lista para la salida principal.</li>
+    <li>El pico real se mide con más precisión: antes podía quedarse corto unas décimas.</li>
+  </ul>
+  <h3>Mejoras</h3>
+  <ul>
+    <li>Logo e ícono nuevos: cuatro teclas, naranja, turquesa, amarilla y azul, en la app, la ventana, el control del celular y la página.</li>
+    <li>Colores nuevos en todo el estudio: carbón cálido de fondo, amarillo claro para lo que está encendido y doce colores de pista más vivos.</li>
+    <li>La pantalla de inicio recibe con dieciséis teclas y una luz que las recorre.</li>
+    <li>Los botones de cerrar y minimizar de macOS ya no tapan los controles de arriba a la izquierda.</li>
+    <li>La página del proyecto usa la misma identidad.</li>
+    <li>La página y la portada de GitHub muestran lo nuevo de cada versión, con su lista de mejoras.</li>
+    <li>La página muestra el número de la última versión y lleva a la lista de mejoras.</li>
+  </ul>
+  <!-- /novedades -->
+  <p><a href="https://github.com/Pedroacgc/openstudio/blob/main/CHANGELOG.md">Ver todas las versiones</a></p>
+</div></section>
+
 <section class="code band" id="escrito"><div class="in">
   <div class="two">
     <h2>Escrito en Blood, del motor a la ventana</h2>
@@ -181,14 +248,16 @@ footer p{flex:1 1 420px}
       <p>Solo lo que macOS pide en su propio idioma va en C y Objective-C: el audio, los plugins Audio Unit y el dibujo en 3D.</p>
     </div>
   </div>
-  <div class="bar" aria-hidden="true"><i style="flex:17696"></i><i style="flex:2012"></i><i style="flex:695"></i><i style="flex:159"></i></div>
+  <!-- lineas -->
+  <div class="bar" aria-hidden="true"><i style="flex:22268"></i><i style="flex:2042"></i><i style="flex:957"></i><i style="flex:159"></i></div>
   <dl class="langs">
-    <div style="--c:var(--orange)"><dt>Blood</dt><dd><b>17,696</b>líneas: motor, efectos, ventana y pruebas</dd></div>
-    <div style="--c:var(--blue)"><dt>C y Objective-C</dt><dd><b>2,012</b>líneas: Core Audio, Audio Units y Metal</dd></div>
-    <div style="--c:#2f7f88"><dt>Python</dt><dd><b>695</b>líneas: herramientas y prueba completa</dd></div>
+    <div style="--c:var(--orange)"><dt>Blood</dt><dd><b>22,268</b>líneas: motor, efectos, ventana y pruebas</dd></div>
+    <div style="--c:var(--blue)"><dt>C y Objective-C</dt><dd><b>2,042</b>líneas: Core Audio, Audio Units y Metal</dd></div>
+    <div style="--c:#2f7f88"><dt>Python</dt><dd><b>957</b>líneas: herramientas y prueba completa</dd></div>
     <div style="--c:var(--ink)"><dt>HTML</dt><dd><b>159</b>líneas: la página del celular</dd></div>
   </dl>
   <p style="margin-top:28px">Conteo del 30 de diciembre de 2026. Blood está en una etapa muy temprana, así que el proyecto fija su versión, la 0.0.27.</p>
+  <!-- /lineas -->
 </div></section>
 
 <section class="band" id="repo"><div class="in">
