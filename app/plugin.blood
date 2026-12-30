@@ -232,7 +232,7 @@ priv fn icon_fx(kind: str) -> Icon {
     match kind {
         "eq" => .Equal, "comp" => .Squeeze, "limit" => .Ceiling, "multi" => .Bands, "deess" => .Ess, "gate" => .Gate, "sat" => .Drive, "delay" => .Echo, "reverb" => .Room, "filter" => .Sweep
         "excite" => .Spark, "image" => .Wide, "impact" => .Hit, "lowend" => .Low, "shaper" => .Smooth, "stable" => .Balance, "match" => .Twin, "rebal" => .Parts, "tape" | "reel" => .Tape, "vinteq" => .Tube, "mod" => .Swirl
-        "util" => .Inspect, "golpe" => .Drum, "au" => .Chip, _ => .Hush
+        "util" => .Inspect, "golpe" | "volt" => .Drum, "au" => .Chip, _ => .Hush
     }
 }
 priv fn fx_hue(kind: str) -> u32 { match bdaw.fx_family(kind) { "Tono" => 0x5F9FE0, "Dinámica" => 0xD9AC55, "Color" => 0xE27D66, "Espacio" => 0xA184DB, "Plugins" => 0xD87AA3, "Instrumentos" => 0x58B2D0, _ => 0x4DB8A4 } }
@@ -451,9 +451,9 @@ priv fn draw_plugin(d: Desk, keys: Vec<Short>, i: u64, k: u64, mut v: ui.View<Ms
             tap(mut v, "hold", .Freeze, "Congelar la imagen del sonido", d.lens.freeze, tint, INK, 30.0, 28.0, .Freeze)
             bare(mut v, "x", .Close, "Cerrar (Esc)", INK, 28.0, .OpenFx { id: 0 })
         }
-        v.row("g", ui.Box { h: .Fixed { pt: gh }, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => if f.kind == "reel" && d.deck.state == 1 { draw_deck(d, i, f, gw, gh, mut v) } else if f.kind == "golpe" { draw_beat(d, i, f, gw, gh, mut v) } else { draw_picture(d, i, f, gw, gh, tint, mut v) } }
+        v.row("g", ui.Box { h: .Fixed { pt: gh }, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => if f.kind == "reel" && d.deck.state == 1 { draw_deck(d, i, f, gw, gh, mut v) } else if bdaw.beat_box(f.kind) { draw_beat(d, i, f, gw, gh, mut v) } else { draw_picture(d, i, f, gw, gh, tint, mut v) } }
         if f.kind == "au" { draw_plug_bar(d, f, gw, mut v) }
-        if f.kind == "golpe" { draw_beat_bar(d, f, gw, tint, mut v) }
+        if bdaw.beat_box(f.kind) { draw_beat_bar(d, f, gw, tint, mut v) }
         if bands { draw_bands(d, i, f, gw, tint, mut v) }
         if f.kind == "match" { draw_learn(d, i, f, gw, tint, mut v) }
         v.scroll("p", ui.Box { h: .Fill }) { mut v => v.col("in", ui.Box { gap: 8.0, pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 10.0 } }) { mut v =>
@@ -933,7 +933,7 @@ pub fn Desk.act_fx(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, doo
         }
         .Browse { strip } => { d.pick = d.s.mix.strips[strip].id.clone(); d.browse = d.pick.clone() }
         .OpenFx { id } => d.open_fx(id)
-        .DeckOver { .. } | .DeckDown { .. } | .DeckMove { .. } | .DeckWheel { .. } | .DeckUp => if d.the_fx(d.lens.id) is .Some(f) { if f.kind == "golpe" { d.act_beat(live, msg, g) } else { d.act_deck(live, msg, g) } }
+        .DeckOver { .. } | .DeckDown { .. } | .DeckMove { .. } | .DeckWheel { .. } | .DeckUp => if d.the_fx(d.lens.id) is .Some(f) { if bdaw.beat_box(f.kind) { d.act_beat(live, msg, g) } else { d.act_deck(live, msg, g) } }
         .Beat { .. } => d.act_beat(live, msg, g)
         .Band { n } => d.lens.band = n
         .Freeze => d.lens.freeze = !d.lens.freeze

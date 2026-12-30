@@ -69,7 +69,7 @@ test "hits fall on their sample at any block size, and an export repeats them" {
         assert s.len() == 4
         for k in 0..4u64 { assert about(s[k], k * 24000, 24) }
     }
-    let a = groove_fx(1)
+    let a = groove_fx("golpe", 1)
     let (x, y) = (beat_run(a, 192000, 128, 93.0, (0, 0), [], 0), beat_run(a, 192000, 1024, 93.0, (0, 0), [], 0))
     let worst: f32 = 0.0
     for i in 0..192000u64 { worst = std.f32.max(worst, (x.0[i] - y.0[i]).abs()) }
@@ -158,7 +158,7 @@ test "it adds to the sound that comes in, and a jump leaves no click" {
 test "a drum machine alone gives the song its length" {
     let s = Session.starter("s", "S")
     assert s.ends() == 0
-    let f = groove_fx(1)
+    let f = groove_fx("golpe", 1)
     s.mix.strips[0].fx.push(f.clone())
     let one = std.f64.round(s.rate.to_f64() * 240.0 / s.mix.bpm).to_u64()
     assert about(s.ends(), 16 * one, 16)
@@ -186,9 +186,72 @@ test "every rhythm sounds and leaves room under the top" {
     for k in 0..grooves().len() {
         for r in grooves()[k].2 { if r.2.len() != 16 && r.2.len() != 12 { dbg("$k ${r.2}") }; assert row_read(r.2).is_some() }
         if grooves()[k].2.len() == 0 { continue }
-        let x = beat_run(groove_fx(k), 384000, 256, 110.0, (0, 0), [], 0)
+        let x = beat_run(groove_fx("golpe", k), 384000, 256, 110.0, (0, 0), [], 0)
         let (top, l) = (std.f64.max(top_of(x.0), top_of(x.1)), loud(x.0, 0, 384000))
         if top <= 0.3 || top > 0.7 || l < -20.0 { dbg("${grooves()[k].0}: top $top, $l dB") }
         assert top > 0.3 && top <= 0.7 && l > -20.0
+    }
+}
+
+priv fn volt_box() -> Fx { Fx.fresh("volt").with("glue", 0.0) }
+
+test "every voice of the analogue machine is heard, stays in range, ends, and each control moves it" {
+    let seen: Vec<(f64, f64)> = []
+    for p in 0..16u64 {
+        let f = wrote(volt_box(), "A${p + 1}", "X").with("p${p + 1}.pan", 0.0)
+        let x = beat_run(f, 288000, 256, 30.0, (0, 0), [], 0).0
+        let (top, l, tail) = (top_of(x), loud(x, 0, 9600), loud(x, 270000, 288000))
+        let cross: u64 = 0
+        for i in 1..2400u64 { if x[i] * x[i - 1] < 0.0 { cross += 1 } }
+        if top < 0.12 || top > 0.7 || tail > -60.0 { dbg("$p ${VOLT_NAMES[p]}: top $top loud $l tail $tail cross $cross") }
+        assert top >= 0.12 && top <= 0.7 && tail < -60.0
+        for q in seen { assert (q.0 - l).abs() > 0.0001 || (q.1 - cross.to_f64()).abs() > 0.5 }
+        seen.push((l, cross.to_f64()))
+        let moves: Vec<(str, f64)> = [("snap", 1.0), ("tune", 7.0), ("decay", 2.5), ("tone", -0.7), ("drive", 0.8)]
+        for k in moves {
+            let y = beat_run(f.with("p${p + 1}.${k.0}", k.1), 24000, 256, 30.0, (0, 0), [], 0).0
+            let far: f32 = 0.0
+            for i in 0..24000u64 { far = std.f32.max(far, (y[i] - x[i]).abs()) }
+            if far < 0.01 { dbg("${VOLT_NAMES[p]} ${k.0}: $far") }
+            assert far >= 0.01
+        }
+    }
+}
+
+test "the analogue kick sits on its note, starts higher, and lasts what it is told" {
+    let f = wrote(volt_box(), "A1", "X")
+    let x = beat_run(f, 96000, 256, 30.0, (0, 0), [], 0).0
+    assert part(x, 4800, 14400, 50.0) > part(x, 4800, 14400, 100.0) + 15.0
+    assert part(x, 0, 480, 130.0) > part(x, 4800, 5280, 130.0)
+    let long = beat_run(f.with("p1.decay", 4.0), 96000, 256, 30.0, (0, 0), [], 0).0
+    assert loud(long, 24000, 33600) > loud(x, 24000, 33600) + 15.0
+}
+
+test "accent holds the other hits back, and the fill comes at the end of its turns" {
+    let f = wrote(volt_box(), "A16", "X---x")
+    let few = beat_run(f.with("accent", 0.0), 96000, 64, 60.0, (0, 0), [], 0).0
+    let much = beat_run(f.with("accent", 1.0), 96000, 64, 60.0, (0, 0), [], 0).0
+    assert near(loud(few, 0, 9600), loud(much, 0, 9600), 0.1)
+    assert loud(much, 48000, 57600) < loud(few, 48000, 57600) - 3.0
+    // Every fourth turn is pattern H, whatever pattern is chosen.
+    let g = wrote(wrote(volt_box(), "A16", "X"), "H16", "----X").with("fill", 2.0)
+    let s = starts(beat_run(g, 5 * 96000, 256, 120.0, (0, 0), [], 0).0)
+    assert s.len() == 5 && about(s[2], 192000, 24) && about(s[3], 288000 + 24000, 24) && about(s[4], 384000, 24)
+    assert g.nearest_step(48000, 120.0, 288000 + 24000) == (7, 4) && g.nearest_step(48000, 120.0, 100) == (0, 0)
+}
+
+test "every rhythm of the analogue machine sounds, repeats the same and leaves room under the top" {
+    let p = fx_params("volt")
+    assert p.len() == G_LEN && p[G_PADS + 3 * G_PAD + D_TUNE].key == "p4.tune" && p[cell_at(2, 15, 9)].key == "pc16.1"
+    for k in 0..volt_grooves().len() {
+        for r in volt_grooves()[k].2 { assert row_read(r.2).is_some() && (r.2.len() == 16 || r.2.len() == 12) }
+        if volt_grooves()[k].2.len() == 0 { continue }
+        let x = beat_run(groove_fx("volt", k), 192000, 128, 100.0, (0, 0), [], 0)
+        let y = beat_run(groove_fx("volt", k), 192000, 1024, 100.0, (0, 0), [], 0)
+        let worst: f32 = 0.0
+        for i in 0..192000u64 { worst = std.f32.max(worst, (x.0[i] - y.0[i]).abs()) }
+        let (top, l) = (std.f64.max(top_of(x.0), top_of(x.1)), loud(x.0, 0, 192000))
+        dbg("${volt_grooves()[k].0}: top $top, $l dB, blocks $worst")
+        assert top > 0.3 && top <= 0.7 && l > -22.0 && worst < 0.02
     }
 }

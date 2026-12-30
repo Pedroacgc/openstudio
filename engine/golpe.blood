@@ -25,11 +25,11 @@ priv const G_HUMAN: u64 = V0 + 6
 priv const G_OLD: u64 = V0 + 7
 priv const G_GLUE: u64 = V0 + 8
 // Of a pad.
-priv const D_KIT: u64 = 0
+const D_KIT: u64 = 0
 priv const D_LEVEL: u64 = 1
 priv const D_PAN: u64 = 2
-priv const D_TUNE: u64 = 3
-priv const D_DECAY: u64 = 4
+const D_TUNE: u64 = 3
+const D_DECAY: u64 = 4
 priv const D_TONE: u64 = 5
 priv const D_DRIVE: u64 = 6
 priv const D_CHOKE: u64 = 7
@@ -272,11 +272,18 @@ pub fn Fx.nearest_step(f: Fx, rate: u64, bpm: f64, pos: u64) -> (u64, u64) {
     let steps = f.values[G_STEPS].to_u64() + 1
     let k = ((pos << 16) + step / 2) / step
     let (many, first) = f.song()
-    (first + k / steps % many, k % steps)
+    (turn_of(f.kind == "volt", f.values[G_OLD].to_u64(), first, many, k / steps), k % steps)
+}
+/// Pattern of a turn. Voltaje 16 can play the last one, its fill, at the end of every two, four, eight or sixteen.
+@inline
+priv fn turn_of(volt: bool, fill: u64, first: u64, many: u64, turn: u64) -> u64 {
+    if volt && fill > 0 { let every = 1u64 << std.num.min(fill, 4); if turn % every == every - 1 { return PATTERNS - 1 } }
+    first + turn % many
 }
 
 /// Name of what a pad sounds like now.
 pub fn Fx.pad_name(f: Fx, pad: u64) -> str {
+    if f.kind == "volt" { return VOLT_NAMES[pad].clone() }
     let own = f.values[G_PADS + pad * G_PAD + D_KIT].to_u64()
     PAD_NAMES[if own > 0 { own - 1 } else { f.values[G_KIT].to_u64() }][pad].clone()
 }
@@ -309,10 +316,13 @@ pub fn grooves() -> Vec<(str, str, Vec<(u64, u64, str)>)> {
         ("Caja vacía", "", [])
     ]
 }
+/// The two machines keep their controls and patterns in the same places.
+pub fn beat_box(kind: str) -> bool { kind == "golpe" || kind == "volt" }
+pub fn box_grooves(kind: str) -> Vec<(str, str, Vec<(u64, u64, str)>)> { if kind == "volt" { volt_grooves() } else { grooves() } }
 /// The machine as a rhythm leaves it.
-pub fn groove_fx(n: u64) -> Fx {
-    let all = grooves()
-    let f = Fx.read("golpe ${all[n].1}") ?? Fx.fresh("golpe")
+pub fn groove_fx(kind: str, n: u64) -> Fx {
+    let all = box_grooves(kind)
+    let f = Fx.read("$kind ${all[n].1}") ?? Fx.fresh(kind)
     for r in all[n].2 { if row_read(r.2) is .Some(q) { f.values[cell_at(r.0, r.1, 0)] = q.0; f.values[cell_at(r.0, r.1, 8)] = q.1 } }
     f
 }
@@ -324,7 +334,7 @@ pub fn Session.ends(s: Session) -> u64 {
     if end > 0 { return end }
     let beat = std.f64.round(s.rate.to_f64() * 60.0 / s.mix.bpm * 65536.0).to_u64()
     for x in s.mix.strips { for f in x.fx {
-        if f.kind != "golpe" || !f.on { continue }
+        if !beat_box(f.kind) || !f.on { continue }
         let (many, first) = f.song()
         let some = false
         for k in first..first + many { some = some || !f.empty_pattern(k) }
@@ -341,26 +351,26 @@ pub fn Session.ends(s: Session) -> u64 {
 const G_VOICE: u64 = 64
 const GOLPE_LEN: u64 = 16 * 64 + 64
 priv const Y_ON: u64 = 0
-priv const Y_AGE: u64 = 1
+const Y_AGE: u64 = 1
 priv const Y_VEL: u64 = 2
-priv const Y_ONE: u64 = 3
-priv const Y_TWO: u64 = 4
-priv const Y_FM: u64 = 5
-priv const Y_BODY: u64 = 6
-priv const Y_NOISE: u64 = 7
-priv const Y_METAL: u64 = 8
-priv const Y_FALL: u64 = 9
-priv const Y_FM_E: u64 = 10
-priv const Y_SEED: u64 = 11
+const Y_ONE: u64 = 3
+const Y_TWO: u64 = 4
+const Y_FM: u64 = 5
+const Y_BODY: u64 = 6
+const Y_NOISE: u64 = 7
+const Y_METAL: u64 = 8
+const Y_FALL: u64 = 9
+const Y_FM_E: u64 = 10
+const Y_SEED: u64 = 11
 priv const Y_FADE: u64 = 12
 priv const Y_SHUT: u64 = 13
 /// What is left of the sound before the last hit, and the last sample, on both sides.
 priv const Y_LEFT: u64 = 14
 priv const Y_LAST: u64 = 16
 priv const Y_GAIN: u64 = 18
-priv const Y_SQUARES: u64 = 20
-priv const Y_CLICK: u64 = 26
-priv const Y_FILTERS: u64 = 28
+const Y_SQUARES: u64 = 20
+const Y_CLICK: u64 = 26
+const Y_FILTERS: u64 = 28
 /// Memory of the machine, after the voices.
 priv const M_TOKEN: u64 = 0
 priv const M_PRESS: u64 = 1
@@ -390,12 +400,14 @@ priv fn cell_of(v: [f32], pattern: u64, pad: u64, step: u64) -> u64 {
 priv const MOST_HITS: u64 = 128
 
 /// Writes down the hits between `p` and `p + len`, which sound from sample `i` of the block on.
-priv fn gather(v: [f32], c: Now, p: u64, len: u64, i: u64, mut hits: [u64], from: u64) -> u64 {
+priv fn gather(volt: bool, v: [f32], c: Now, p: u64, len: u64, i: u64, mut hits: [u64], from: u64) -> u64 {
     let n = from
     let step = step_len(c.tick, v[G_RATE].to_u64())
     if step < 65536 { return n }
     let steps = std.num.min(STEPS, v[G_STEPS].to_u64() + 1)
     let (many, first) = song_of(v[G_PATTERN].to_u64(), v[G_SONG].to_u64())
+    // The more accent, the further the other hits stay behind a strong one.
+    let calm = if volt { 1.2 - 0.5 * unit(v[G_KIT]) } else { 1.0 }
     let swing = (unit(v[G_SWING]) * 0.5 * step.to_f32()).to_u64()
     let loose = unit(v[G_HUMAN]) * 0.014 * c.rate * 65536.0
     let slack = swing + loose.to_u64() + 65536
@@ -403,7 +415,7 @@ priv fn gather(v: [f32], c: Now, p: u64, len: u64, i: u64, mut hits: [u64], from
     let k0 = if a > slack { (a - slack) / step } else { 0 }
     for k in (if k0 > 0 { k0 - 1 } else { 0 })..b / step + 1 {
         let at = k * step + (if k % 2 == 1 { swing } else { 0 })
-        let pattern = first + k / steps % many
+        let pattern = turn_of(volt, v[G_OLD].to_u64(), first, many, k / steps)
         for pad in 0..PADS {
             let mark = cell_of(v, pattern, pad, k % steps)
             if mark == 0 || v[G_PADS + pad * G_PAD + D_MUTE] > 0.5 { continue }
@@ -413,7 +425,7 @@ priv fn gather(v: [f32], c: Now, p: u64, len: u64, i: u64, mut hits: [u64], from
             for q in 0..times {
                 let t = (t0 + q * step / times) >> 16
                 if t < p || t >= p + len || n >= MOST_HITS { continue }
-                let vel = HITS[mark] * (1.0 - unit(v[G_HUMAN]) * 0.35 * chance(k, pad + 32)) * (if q > 0 { 0.82 } else { 1.0 })
+                let vel = HITS[mark] * (if mark == 3 { 1.0 } else { calm }) * (1.0 - unit(v[G_HUMAN]) * 0.35 * chance(k, pad + 32)) * (if q > 0 { 0.82 } else { 1.0 })
                 hits[n] = ((i + t - p) << 32) | (pad << 24) | (vel * 60000.0).to_u64()
                 n += 1
             }
@@ -442,24 +454,27 @@ priv fn strike(v: [f32], o: u64, pad: u64, vel: f32, seed: f32, mut z: [f32]) {
 }
 
 @inline
-priv fn fall(t: f32, rate: f32) -> f32 { if t <= 0.0 { 0.0 } else { std.f32.exp(-1.0 / (t * rate)) } }
+fn fall(t: f32, rate: f32) -> f32 { if t <= 0.0 { 0.0 } else { std.f32.exp(-1.0 / (t * rate)) } }
 @inline
-priv fn wrap(x: f32) -> f32 { x - std.f32.floor(x) }
+fn wrap(x: f32) -> f32 { x - std.f32.floor(x) }
 @inline
-priv fn wave(turn: f32) -> f32 { std.f32.sin(6.2831853 * turn) }
+fn wave(turn: f32) -> f32 { std.f32.sin(6.2831853 * turn) }
+
+/// Whether a voice has nothing to say. What was left of its last hit still dies away.
+fn resting(c: Now, y: u64, a: u64, b: u64, mut z: [f32], mut w: [f32]) -> bool {
+    if z[y + Y_ON] != 0.0 { return false }
+    if z[y + Y_LEFT].abs() + z[y + Y_LEFT + 1].abs() < 0.00001 { return true }
+    let gone = fall(0.002, c.rate)
+    for i in a..b { z[y + Y_LEFT] *= gone; z[y + Y_LEFT + 1] *= gone; w[14 * c.n + i] += z[y + Y_LEFT]; w[15 * c.n + i] += z[y + Y_LEFT + 1] }
+    true
+}
 
 /// Adds samples `a` to `b` of a pad to channels 14 and 15. Channels 6 to 13 are to scribble on.
 priv fn sound(v: [f32], c: Now, o: u64, pad: u64, a: u64, b: u64, mut z: [f32], mut w: [f32]) {
     let y = o + pad * G_VOICE
     let n = c.n
     let r = c.rate
-    let (l, rr) = (14 * n, 15 * n)
-    if z[y + Y_ON] == 0.0 && z[y + Y_LEFT].abs() + z[y + Y_LEFT + 1].abs() < 0.00001 { return }
-    let gone = fall(0.002, r)
-    if z[y + Y_ON] == 0.0 {
-        for i in a..b { z[y + Y_LEFT] *= gone; z[y + Y_LEFT + 1] *= gone; w[l + i] += z[y + Y_LEFT]; w[rr + i] += z[y + Y_LEFT + 1] }
-        return
-    }
+    if resting(c, y, a, b, mut z, mut w) { return }
     let q = G_PADS + pad * G_PAD
     let own = v[q + D_KIT].to_u64()
     let s = BOOK[std.num.min(5, if own > 0 { own - 1 } else { v[G_KIT].to_u64() }) * PADS + pad]
@@ -549,8 +564,22 @@ priv fn sound(v: [f32], c: Now, o: u64, pad: u64, a: u64, b: u64, mut z: [f32], 
         for i in a..b { w[nl + i] += w[ml + i]; w[nr + i] += w[mr + i] }
     } else { z[y + Y_METAL] = 0.0 }
 
-    // Together: how it starts, how it is filtered and how hard it is driven.
-    let rise = s[S_RISE] * r
+    finish(v, c, o, pad, a, b, s[S_RISE], s[S_GAIN], s[S_NOISE] > 0.0, mut z, mut w)
+}
+
+/// The end of a voice, the same for both machines: how it starts, how it is filtered, how hard it is
+/// driven, where it sits and when it is over. It takes channels 6 (both sides), 7 and 8.
+fn finish(v: [f32], c: Now, o: u64, pad: u64, a: u64, b: u64, starts_in: f32, gain: f32, noisy: bool, mut z: [f32], mut w: [f32]) {
+    let y = o + pad * G_VOICE
+    let n = c.n
+    let r = c.rate
+    let q = G_PADS + pad * G_PAD
+    let (x, nl, nr, l, rr) = (6 * n, 7 * n, 8 * n, 14 * n, 15 * n)
+    let top = std.f32.min(0.45 * r, 19000.0)
+    let gone = fall(0.002, r)
+    let vel = z[y + Y_VEL]
+    let age = z[y + Y_AGE]
+    let rise = starts_in * r
     let drive = 1.0 + v[q + D_DRIVE] * v[q + D_DRIVE] * 14.0
     let undo = 1.0 / std.f32.sqrt(drive)
     for i in a..b {
@@ -563,7 +592,7 @@ priv fn sound(v: [f32], c: Now, o: u64, pad: u64, a: u64, b: u64, mut z: [f32], 
     let dark = std.f32.min(5000.0 * std.f32.exp(1.9 * vel), if tone < 0.0 { 19000.0 * std.f32.exp(4.2 * tone) } else { 19000.0 })
     if dark < 18900.0 { let lo = svf_low(std.f32.min(top, dark), r, 0.7); svf(lo, mut w, nl + a, nl + b, mut z, y + Y_FILTERS + 12); svf(lo, mut w, nr + a, nr + b, mut z, y + Y_FILTERS + 14) }
     if tone > 0.005 { let hi = svf_high(20.0 * std.f32.exp(4.4 * tone), r, 0.7); svf(hi, mut w, nl + a, nl + b, mut z, y + Y_FILTERS + 16); svf(hi, mut w, nr + a, nr + b, mut z, y + Y_FILTERS + 18) }
-    let level = from_db(v[q + D_LEVEL]) * s[S_GAIN] * vel * std.f32.sqrt(vel) * undo
+    let level = from_db(v[q + D_LEVEL]) * gain * vel * std.f32.sqrt(vel) * undo
     let pan = v[q + D_PAN]
     let (tl, tr) = (level * std.f32.min(1.0, 1.0 - pan), level * std.f32.min(1.0, 1.0 + pan))
     // A hit starts at its level, and a hand on the control moves it without steps.
@@ -593,7 +622,7 @@ priv fn sound(v: [f32], c: Now, o: u64, pad: u64, a: u64, b: u64, mut z: [f32], 
     z[y + Y_LAST] = el
     z[y + Y_LAST + 1] = er
     z[y + Y_AGE] = age + (b - a).to_f32()
-    let noise = if s[S_NOISE] > 0.0 { z[y + Y_NOISE] } else { 0.0 }
+    let noise = if noisy { z[y + Y_NOISE] } else { 0.0 }
     if fade < 0.0002 || (z[y + Y_BODY] < 0.00005 && noise < 0.00005 && z[y + Y_METAL] < 0.00005 && z[y + Y_CLICK] == 0.0) { z[y + Y_ON] = 0.0; z[y + Y_LAST] = 0.0; z[y + Y_LAST + 1] = 0.0 }
 }
 
@@ -602,7 +631,7 @@ pub const G_STEP: u64 = 0
 pub const G_NOW: u64 = 1
 pub const G_LIT: u64 = 2
 
-fn run_golpe(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+fn run_golpe(volt: bool, v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
     let n = c.n
     let m = o + PADS * G_VOICE
     let hits: [u64; 128] = [0; 128]
@@ -625,7 +654,7 @@ fn run_golpe(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f3
             if turned { len = std.num.min(len, k.from + c.late - raw) }
             // Nothing before the start of the song has got here yet.
             if !turned && raw < c.late { i += std.num.min(len, c.late - raw); continue }
-            many = gather(v, c, k.at(i, c.late, 0), len, i, mut hits, many)
+            many = gather(volt, v, c, k.at(i, c.late, 0), len, i, mut hits, many)
             i += len
         }
         let step = step_len(c.tick, v[G_RATE].to_u64())
@@ -633,7 +662,7 @@ fn run_golpe(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f3
         let steps = std.num.min(STEPS, v[G_STEPS].to_u64() + 1)
         let (all, first) = song_of(v[G_PATTERN].to_u64(), v[G_SONG].to_u64())
         z[h + Z_SHOW + G_STEP] = (at % steps).to_f32()
-        z[h + Z_SHOW + G_NOW] = (first + at / steps % all).to_f32()
+        z[h + Z_SHOW + G_NOW] = turn_of(volt, v[G_OLD].to_u64(), first, all, at / steps).to_f32()
     }
     for a in 1..many { let x = hits[a]; let b = a; while b > 0 && hits[b - 1] > x { hits[b] = hits[b - 1]; b -= 1 }; hits[b] = x }
 
@@ -643,7 +672,7 @@ fn run_golpe(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f3
     let from: u64 = 0
     for k in 0..many + 1 {
         let to = if k < many { std.num.min(n, hits[k] >> 32) } else { n }
-        if to > from { for p in 0..PADS { sound(v, c, o, p, from, to, mut z, mut w) } }
+        if to > from { for p in 0..PADS { if volt { volt_sound(v, c, o, p, from, to, mut z, mut w) } else { sound(v, c, o, p, from, to, mut z, mut w) } } }
         from = std.num.max(from, to)
         if k < many {
             let (pad, vel) = ((hits[k] >> 24) & 15, (hits[k] & 0xFFFFFF).to_f32() / 60000.0)
@@ -654,7 +683,7 @@ fn run_golpe(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f3
     }
 
     // All of them together: an old sampler, and what holds them as one.
-    let old = unit(v[G_OLD])
+    let old = if volt { 0.0 } else { unit(v[G_OLD]) }
     if old > 0.001 {
         let every = std.f32.exp(old * 2.3)
         let grid = std.f32.exp((14.0 - 9.5 * old) * 0.6931472)

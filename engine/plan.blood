@@ -360,7 +360,7 @@ pub fn plan_for(s: Session, t: Transport, taps: Vec<str>, media: Vec<MediaRef>, 
 priv fn fx_count(f: Fx) -> u64 {
     let count = f.values.len()
     if f.kind == "eq" { while count > EQ_AT && f.values[count - EQ_F + E_ON] < 0.5 { count -= EQ_F } }
-    if f.kind == "golpe" { while count > G_CELLS && f.values[count - 1] == 0.0 { count -= 1 } }
+    if beat_box(f.kind) { while count > G_CELLS && f.values[count - 1] == 0.0 { count -= 1 } }
     count
 }
 
@@ -370,7 +370,7 @@ priv fn push_fx(mut out: Vec<f32>, f: Fx, rate: u64, more: [u64; 5]) {
     let count = fx_count(f)
     for x in [R_HEAD + count, kind, if f.on { 1 } else { 0 }, f.state, f.id % 1048576 + 1, fx_size(f, rate)] { out.push(x.to_f32()) }
     for x in more { out.push(x.to_f32()) }
-    out.push(if f.kind == "golpe" { f.door.to_f32() } else { 0.0 })
+    out.push(if beat_box(f.kind) { f.door.to_f32() } else { 0.0 })
     for i in 0..count { out.push(f.values[i].to_f32()) }
 }
 /// Where the memory of an effect starts in the state.

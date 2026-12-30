@@ -1,6 +1,8 @@
-/// Golpe 16 as something to put the hands on: sixteen pads, a row of steps and its knobs, in three
-/// dimensions, and the whole pattern as a flat grid. The lights are what the engine is playing.
-/// The machine, its colours and its layout are our own.
+/// The two drum machines as something to put the hands on. Golpe 16 has sixteen pads and Voltaje 16
+/// sixteen channels, each with its button and its level; both have a row of steps, their knobs and a
+/// screen in three dimensions, and the whole pattern as a flat grid. The lights are what the engine is
+/// playing. The machines, their colours and their layouts are our own: the steps are all of one colour,
+/// that of the chosen pad, and never the four in a row of any other machine.
 namespace bdaw_app
 
 // What a hand can take, by number: pads, steps, patterns, two keys and then the knobs. In the grid,
@@ -25,18 +27,31 @@ priv const J_KNOB: u64 = 33
 priv const J_ARROW: u64 = 34
 priv const Q_FACE: u64 = 6
 priv const Q_SCREEN: u64 = 7
+priv const Q_VOLT: u64 = 8
 priv const Q_PADS: u64 = 16
 
 priv const FACE_H: f32 = 4.43
 priv const FACE_Y: f32 = 0.05
 priv const PAD_SIDE: f32 = 0.70
 priv const SCREEN_AT: (f32, f32, f32, f32) = (-2.02, 1.60, 3.36, 1.10)
+/// Knobs of Voltaje 16 before the ones that set the level of each channel.
+priv const VOLT_KNOBS: u64 = 11
 
 /// Colour of each pad: its family, from the colours of the tracks.
-priv fn pad_hue(p: u64) -> u32 { TINTS[[1u64, 6, 6, 2, 2, 2, 3, 3, 3, 6, 5, 5, 0, 1, 8, 8][p]] }
+priv fn pad_hue(volt: bool, p: u64) -> u32 { TINTS[if volt && p > 11 { if p == 15 { 6u64 } else { 0u64 } } else { [1u64, 6, 6, 2, 2, 2, 3, 3, 3, 6, 5, 5, 0, 1, 8, 8][p] }] }
 
 priv fn beat_dial(key: str, name: str, x: f32, y: f32) -> Dial { Dial { key: key.clone(), name: name.clone(), x, y, r: 0.175, form: 1 } }
-fn beat_dials() -> Vec<Dial> {
+fn beat_dials(volt: bool) -> Vec<Dial> {
+    if volt {
+        let (a, b): (f32, f32) = (1.42, 0.66)
+        let out: Vec<Dial> = [
+            beat_dial("snap", "CHASQUIDO", 0.34, a), beat_dial("tune", "AFINAR", 0.99, a), beat_dial("decay", "CAÍDA", 1.64, a), beat_dial("tone", "TONO", 2.29, a), beat_dial("drive", "SATURAR", 2.94, a), beat_dial("pan", "PANEO", 3.59, a)
+            beat_dial("accent", "ACENTO", 0.34, b), beat_dial("swing", "SWING", 0.99, b), beat_dial("human", "HUMANO", 1.64, b), beat_dial("glue", "PEGAMENTO", 2.29, b)
+            Dial { key: "fill", name: "REMATE CADA", x: 3.26, y: b, r: 0.2, form: 2, stops: ["no", "2", "4", "8", "16"] }
+        ]
+        for p in 0..16u64 { out.push(Dial { key: "p${p + 1}.level", name: "", x: step_x(p), y: 0.04, r: 0.125, form: 1 }) }
+        return out
+    }
     [
         beat_dial("level", "VOLUMEN", -3.58, 0.46), beat_dial("tune", "AFINAR", -2.95, 0.46), beat_dial("decay", "CAÍDA", -2.32, 0.46), beat_dial("tone", "TONO", -1.69, 0.46), beat_dial("drive", "SATURAR", -1.06, 0.46), beat_dial("pan", "PANEO", -0.43, 0.46)
         beat_dial("swing", "SWING", -3.58, -0.32), beat_dial("human", "HUMANO", -2.95, -0.32), beat_dial("old", "VIEJO", -2.32, -0.32), beat_dial("glue", "PEGAMENTO", -1.69, -0.32)
@@ -44,22 +59,22 @@ fn beat_dials() -> Vec<Dial> {
     ]
 }
 /// The first six belong to the chosen pad.
-fn beat_key(n: u64, pad: u64) -> str { let q = beat_dials()[n]; if n < 6 { "p${pad + 1}.${q.key}" } else { q.key.clone() } }
+fn beat_key(volt: bool, n: u64, pad: u64) -> str { let q = beat_dials(volt)[n]; if n < 6 { "p${pad + 1}.${q.key}" } else { q.key.clone() } }
 
 /// Middle and half sides of everything that can be pressed, and the knobs.
-fn beat_places() -> Vec<(u64, f32, f32, f32, f32)> {
+fn beat_places(volt: bool) -> Vec<(u64, f32, f32, f32, f32)> {
     let out: Vec<(u64, f32, f32, f32, f32)> = []
-    for p in 0..16u64 { let q = pad_spot(p); out.push((p, q.0, q.1, 0.36, 0.36)) }
+    for p in 0..16u64 { let q = pad_spot(volt, p); let r: f32 = if volt { 0.19 } else { 0.36 }; out.push((p, q.0, q.1, r, r)) }
     for s in 0..16u64 { out.push((B_STEP + s, step_x(s), -1.80, 0.21, 0.24)) }
     for a in 0..8u64 { out.push((B_BANK + a, -3.66 + a.to_f32() * 0.37, -1.00, 0.165, 0.17)) }
     out.push((B_PLAY, -0.62, -1.00, 0.2, 0.17))
     out.push((B_WRITE, -0.14, -1.00, 0.2, 0.17))
-    let all = beat_dials()
+    let all = beat_dials(volt)
     for k in 0..all.len() { out.push((B_DIAL + k, all[k].x, all[k].y, all[k].r + 0.06, all[k].r + 0.06)) }
     out
 }
-/// The first pad is the one at the bottom left, as on every machine of this kind.
-priv fn pad_spot(p: u64) -> (f32, f32) { (0.98 + (p % 4).to_f32() * 0.80, -0.93 + (p / 4).to_f32() * 0.80) }
+/// The first pad is the one at the bottom left. The buttons of Voltaje 16 go over their steps.
+priv fn pad_spot(volt: bool, p: u64) -> (f32, f32) { if volt { return (step_x(p), -0.40) }; (0.98 + (p % 4).to_f32() * 0.80, -0.93 + (p / 4).to_f32() * 0.80) }
 priv fn step_x(s: u64) -> f32 { -3.68 + s.to_f32() * 0.46 + (s / 4).to_f32() * 0.1533 }
 
 fn beat_shapes() -> Vec<(u64, Shape)> {
@@ -81,36 +96,44 @@ fn beat_shapes() -> Vec<(u64, Shape)> {
 priv fn on_face(x: f32, y: f32) -> (f32, f32) { let k: f32 = 3072.0 / DECK_W; ((x + DECK_W / 2.0) * k, (FACE_Y + FACE_H / 2.0 - y) * k) }
 
 /// What never changes: the names on the front.
-fn beat_prints() -> Vec<(u64, u32, u32, str)> {
+fn beat_prints() -> Vec<(u64, u32, u32, str)> { [front_print(false), front_print(true)] }
+priv fn front_print(volt: bool) -> (u64, u32, u32, str) {
     let k: f32 = 3072.0 / DECK_W
     let tall = FACE_H * k
     let (light, faint) = ("F2F4FAF2", "F2F4FA90")
     let s = ""
-    let all = beat_dials()
+    let all = beat_dials(volt)
     for i in 0..all.len() {
         let q = all[i]
+        let far = q.r + 0.03
         let (x, y) = on_face(q.x, q.y)
         ink_text(mut s, x, y + (q.r + 0.155) * k, 27.0, 1, light, 0.5, 1.5, q.name)
         if q.form == 2 {
-            for j in 0..6u64 { let a = dial_turn(q, j.to_f32() / 5.0); ink_text(mut s, x - std.f32.sin(a) * 0.30 * k, y - std.f32.cos(a) * 0.30 * k, 27.0, 1, light, 0.5, 0.0, q.stops[j]) }
-        } else { for j in 0..11u64 { let a = dial_turn(q, j.to_f32() / 10.0); let (sx, sy) = (-std.f32.sin(a), -std.f32.cos(a)); ink_line(mut s, x + sx * 0.205 * k, y + sy * 0.205 * k, x + sx * 0.235 * k, y + sy * 0.235 * k, if j % 5 == 0 { 5.0 } else { 2.5 }, light) } }
+            for j in 0..q.stops.len() { let a = dial_turn(q, j.to_f32() / (q.stops.len() - 1).to_f32()); ink_text(mut s, x - std.f32.sin(a) * 0.30 * k, y - std.f32.cos(a) * 0.30 * k, 27.0, 1, light, 0.5, 0.0, q.stops[j]) }
+        } else { for j in 0..11u64 { let a = dial_turn(q, j.to_f32() / 10.0); let (sx, sy) = (-std.f32.sin(a), -std.f32.cos(a)); ink_line(mut s, x + sx * far * k, y + sy * far * k, x + sx * (far + 0.03) * k, y + sy * (far + 0.03) * k, if j % 5 == 0 { 5.0 } else { 2.5 }, light) } }
     }
     // Lines that say which knobs are of the pad and which of the machine.
-    for g in [(-3.80f32, -0.21f32, 0.80f32, "PAD ELEGIDO"), (-3.80, -0.21, 0.02, "TODA LA MÁQUINA")] {
+    let lines: Vec<(f32, f32, f32, str)> = if volt { [(0.12, 3.82, 1.76, "CANAL ELEGIDO"), (0.12, 3.82, 0.98, "TODA LA MÁQUINA")] } else { [(-3.80, -0.21, 0.80, "PAD ELEGIDO"), (-3.80, -0.21, 0.02, "TODA LA MÁQUINA")] }
+    for g in lines {
         let (a, b) = (on_face(g.0, g.2), on_face(g.1, g.2))
         ink_text(mut s, a.0, a.1, 22.0, 1, faint, 0.0, 3.0, g.3)
-        ink_line(mut s, a.0 + (if g.3.len() > 12 { 262.0 } else { 196.0 }), a.1, b.0, b.1, 2.0, "F2F4FA50")
+        ink_line(mut s, a.0 + (if g.3.len() > 13 { 262.0 } else if volt { 226.0 } else { 196.0 }), a.1, b.0, b.1, 2.0, "F2F4FA50")
     }
-    let (nx, ny) = on_face(0.62, 2.05)
-    ink_text(mut s, nx, ny, 70.0, 1, light, 0.0, 9.0, "GOLPE 16")
+    if volt { for p in 0..16u64 {
+        let w = bdaw.VOLT_NAMES[p].split(" ")
+        for j in 0..w.len() { let (x, y) = on_face(step_x(p), -0.655 - 0.075 * j.to_f32()); ink_text(mut s, x, y, 23.0, 1, light, 0.5, 0.0, w[j]) }
+    } }
+    let (nx, ny) = on_face(if volt { 0.12 } else { 0.62 }, 2.05)
+    ink_text(mut s, nx, ny, 70.0, 1, light, 0.0, 9.0, if volt { "VOLTAJE 16" } else { "GOLPE 16" })
     let (ox, oy) = on_face(3.74, 2.05)
     ink_text(mut s, ox, oy, 28.0, 1, faint, 1.0, 7.0, "OPENSTUDIO")
-    [(Q_FACE, 3072, tall.to_u32(), s)]
+    (if volt { Q_VOLT } else { Q_FACE }, 3072, tall.to_u32(), s)
 }
 /// The names of the pads and the screen, which change. Each with the words it was printed from.
 fn beat_words(d: Desk, f: bdaw.Fx) -> Vec<(u64, u32, u32, str)> {
     let out: Vec<(u64, u32, u32, str)> = []
-    for p in 0..16u64 {
+    let volt = f.kind == "volt"
+    if !volt { for p in 0..16u64 {
         let s = ""
         ink_text(mut s, 26.0, 42.0, 34.0, 1, "0B0D12D0", 0.0, 0.0, "${p + 1}")
         let name = f.pad_name(p)
@@ -122,18 +145,18 @@ fn beat_words(d: Desk, f: bdaw.Fx) -> Vec<(u64, u32, u32, str)> {
             ink_text(mut s, 26.0, 222.0, 31.0, 1, "0B0D12E8", 0.0, 0.0, w[w.len() - 1])
         } else { ink_text(mut s, 26.0, 222.0, 31.0, 1, "0B0D12E8", 0.0, 0.0, name) }
         out.push((Q_PADS + p, 256, 256, s))
-    }
+    } }
     let pad = std.num.min(15, d.lens.band)
     let (many, first) = f.song()
     let pattern = beat_pattern(d, f)
     let s = ""
     let (hot, cool) = ("BFE3FFFF", "7FA6C8FF")
-    ink_text(mut s, 34.0, 52.0, 46.0, 1, hot, 0.0, 1.0, bdaw.KITS[f.values[bdaw.G_AT].to_u64()])
+    ink_text(mut s, 34.0, 52.0, 46.0, 1, hot, 0.0, 1.0, if volt { "Voltaje" } else { bdaw.KITS[f.values[bdaw.G_AT].to_u64()].clone() })
     ink_text(mut s, 34.0, 118.0, 30.0, 1, cool, 0.0, 0.5, "${pad + 1}  ${f.pad_name(pad)}")
     ink_text(mut s, 34.0, 214.0, 116.0, 1, hot, 0.0, 0.0, "ABCDEFGH"[pattern..pattern + 1])
     ink_text(mut s, 134.0, 196.0, 26.0, 1, cool, 0.0, 0.5, if many > 1 { "sigue ${"ABCDEFGH"[first..first + 1]} a ${"ABCDEFGH"[first + many - 1..first + many]}" } else { "solo" })
     ink_text(mut s, 134.0, 234.0, 26.0, 1, cool, 0.0, 0.5, "${num_words(d.s.mix.bpm)} bpm")
-    ink_text(mut s, 34.0, 298.0, 25.0, 1, if d.deck.write { "FF9A8AFF" } else { "5F7D98FF" }, 0.0, 0.5, if d.deck.write { "ESCRIBIENDO: toca los pads" } else { "Elige un pad y prende pasos" })
+    ink_text(mut s, 34.0, 298.0, 25.0, 1, if d.deck.write { "FF9A8AFF" } else { "5F7D98FF" }, 0.0, 0.5, if d.deck.write { "ESCRIBIENDO: toca los pads" } else { if volt { "Elige un canal y prende pasos" } else { "Elige un pad y prende pasos" } })
     // The whole pattern in small, in the order of the grid.
     let steps = f.values[bdaw.G_AT + 4].to_u64() + 1
     for p in 0..16u64 { for k in 0..16u64 {
@@ -149,7 +172,8 @@ fn beat_words(d: Desk, f: bdaw.Fx) -> Vec<(u64, u32, u32, str)> {
 /// The pattern on show: the one that plays, or the one that was chosen.
 fn beat_pattern(d: Desk, f: bdaw.Fx) -> u64 {
     let (many, first) = f.song()
-    if many > 1 && d.tr.play && !d.deck.write && d.shown_at(bdaw.G_STEP) >= 0.0 && d.lens.shown.len() > 0 { let p = d.shown_at(bdaw.G_NOW).to_u64(); if p >= first && p < first + many { return p } }
+    let fills = f.kind == "volt" && f.values[bdaw.G_AT + 7] > 0.0
+    if (many > 1 || fills) && d.tr.play && !d.deck.write && d.shown_at(bdaw.G_STEP) >= 0.0 && d.lens.shown.len() > 0 { let p = d.shown_at(bdaw.G_NOW).to_u64(); if p >= first && p < first + many || fills && p == bdaw.PATTERNS - 1 { return p } }
     f.values[bdaw.G_AT + 1].to_u64()
 }
 priv fn beat_step(d: Desk) -> Option<u64> { if d.tr.play && d.lens.shown.len() > 0 && d.lens.shown[bdaw.G_STEP] >= 0.0 { .Some(d.lens.shown[bdaw.G_STEP].to_u64()) } else { .None } }
@@ -172,7 +196,8 @@ fn Desk.roll_beat(mut d: Desk, f: bdaw.Fx, now: u64) {
     let step = if first { 100.0 } else { dt }
     d.deck.yaw += (d.deck.to_yaw - d.deck.yaw) * ease(step, 14.0)
     d.deck.pitch += (d.deck.to_pitch - d.deck.pitch) * ease(step, 14.0)
-    let qs = beat_dials()
+    let volt = f.kind == "volt"
+    let qs = beat_dials(volt)
     while d.deck.dials.len() < qs.len() { d.deck.dials.push(-1.0) }
     while d.deck.lift.len() < B_DIAL + qs.len() { d.deck.lift.push(0.0) }
     while d.deck.lamps.len() < 16 { d.deck.lamps.push(0.0) }
@@ -180,14 +205,15 @@ fn Desk.roll_beat(mut d: Desk, f: bdaw.Fx, now: u64) {
     let down = d.deck.grip is .Some(g) && g.0.is_some()
     for i in 0..d.deck.lift.len() { d.deck.lift[i] += ((if held == .Some(i) { if down { 1.0f32 } else { 0.5 } } else { 0.0 }) - d.deck.lift[i]) * ease(step, 26.0) }
     for p in 0..16u64 { let to = if f.on { ui.clamp01(d.shown_at(bdaw.G_LIT + p)) } else { 0.0 }; d.deck.lamps[p] += (to - d.deck.lamps[p]) * ease(step, if to > d.deck.lamps[p] { 60.0 } else { 16.0 }) }
-    let ps = bdaw.fx_params("golpe")
-    for i in 0..qs.len() { if param_ix(ps, beat_key(i, std.num.min(15, d.lens.band))) is .Some(k) {
+    let ps = bdaw.fx_params(f.kind)
+    for i in 0..qs.len() { if param_ix(ps, beat_key(volt, i, std.num.min(15, d.lens.band))) is .Some(k) {
         let t = at_of(ps[k], f.values[k])
         d.deck.dials[i] = if d.deck.dials[i] < 0.0 { t } else { d.deck.dials[i] + (t - d.deck.dials[i]) * ease(step, 20.0) }
     } }
     d.deck.warm += ((if f.on { 1.0f32 } else { 0.0 }) - d.deck.warm) * ease(step, 8.0)
 }
 
+priv fn lift_of(k: Deck, i: u64) -> f32 { nth(k.lift, i) }
 /// Light of a colour, `much` times as bright as paint.
 priv fn light_of(c: u32, much: f32) -> [f32; 3] { [linear(c >> 16) * much, linear(c >> 8) * much, linear(c) * much] }
 /// A colour nearer to black.
@@ -199,10 +225,10 @@ fn beat_scene(d: Desk, f: bdaw.Fx) -> Vec<f32> {
     let k = d.deck
     let o: Vec<f32> = []
     let on = k.warm
-    let blue: u32 = 0x173F9E
+    let volt = f.kind == "volt"
     let black = Skin { hue: 0x0C0E13, rough: 0.42, coat: 0.4 }
     let steel = Skin { kind: 1, hue: 0xD4D6DA, metal: 1.0, rough: 0.22, wide: 0.44 }
-    put(mut o, J_FACE, Spot { y: FACE_Y }, Skin { hue: blue, rough: 0.40, coat: 0.30, ink: Q_FACE, lit: 0.10 })
+    put(mut o, J_FACE, Spot { y: FACE_Y }, Skin { hue: if volt { 0x0F3F33 } else { 0x173F9E }, rough: 0.40, coat: 0.30, ink: if volt { Q_VOLT } else { Q_FACE }, lit: 0.10 })
     for s in [-1.0f32, 1.0] { put(mut o, J_CHEEK, Spot { x: s * (DECK_W / 2.0 + 0.125), y: FACE_Y }, Skin { kind: 4, rough: 0.4, coat: 0.55 }) }
     for x in [-3.93f32, 3.93] { for y in [2.13f32, -2.03] { put(mut o, G_SCREW, Spot { x, y, w: 0.05, h: 0.05, d: 0.04 }, Skin { hue: 0xE2E4E8, metal: 1.0, rough: 0.14 }) } }
 
@@ -218,14 +244,22 @@ fn beat_scene(d: Desk, f: bdaw.Fx) -> Vec<f32> {
 
     // Pads: they sink when they sound and light up with how hard they were hit.
     let chosen = std.num.min(15, d.lens.band)
-    put(mut o, J_WELL, Spot { x: 2.18, y: 0.27 }, black)
+    if !volt { put(mut o, J_WELL, Spot { x: 2.18, y: 0.27 }, black) }
     for p in 0..16u64 {
-        let (x, y) = pad_spot(p)
-        let hue = pad_hue(p)
+        let (x, y) = pad_spot(volt, p)
+        let hue = pad_hue(volt, p)
         let hit = nth(k.lamps, p)
         let hush = f.values[bdaw.G_PADS + p * bdaw.G_PAD + 8] > 0.5
         let press = std.f32.max(hit * 0.6, if k.grip is .Some(g) { if g.0 == .Some(p) { 1.0f32 } else { 0.0 } } else { 0.0 })
         let face = if hush { 0x3A3D44 } else { dusk_of(hue, 0.80) }
+        if volt {
+            // A button in a ring that lights up.
+            let ring: f32 = if hush { 0.0 } else { (0.10 + 0.05 * lift_of(k, p)) * on + hit * 1.8 }
+            put(mut o, G_CAP, Spot { x, y, w: 0.185, h: 0.185, d: 0.05 }, Skin { hue: if hush { 0x33383A } else { dusk_of(hue, 0.7) }, rough: 0.4, coat: 0.4, glow: light_of(hue, ring) })
+            put(mut o, G_CAP, Spot { x, y, z: 0.05 - 0.045 * press, w: 0.145, h: 0.145, d: 0.07 }, if p == chosen { Skin { hue: 0xF1F3F4, rough: 0.32, coat: 0.5, glow: [0.10 * on, 0.11 * on, 0.11 * on] } } else { Skin { hue: 0x15181A, rough: 0.34, coat: 0.6 } })
+            if hit > 0.03 { put(mut o, J_GLASS, Spot { x, y, z: 0.15, w: 0.8, h: 0.8 }, Skin { kind: 9, clear: true, glow: light_of(hue, hit * 0.5) }) }
+            continue
+        }
         put(mut o, J_PAD, Spot { x, y, z: 0.022 - 0.075 * press }, Skin { hue: face, rough: 0.46, coat: 0.12, ink: Q_PADS + p, glow: light_of(hue, (if hush { 0.0f32 } else { 0.10 * on }) + hit * 1.5 + nth(k.lift, p) * 0.14) })
         if hit > 0.03 { put(mut o, J_GLASS, Spot { x, y, z: 0.20, w: 1.5, h: 1.5 }, Skin { kind: 9, clear: true, glow: light_of(hue, hit * 0.55) }) }
         if p == chosen { for e in [(0.0f32, 0.385f32, 0.66f32, 0.026f32), (0.0, -0.385, 0.66, 0.026), (0.385, 0.0, 0.026, 0.66), (-0.385, 0.0, 0.026, 0.66)] { put(mut o, G_BOX, Spot { x: x + e.0, y: y + e.1, z: 0.035, w: e.2, h: e.3, d: 0.03 }, Skin { hue: 0xFFFFFF, rough: 0.4, glow: [0.9 * on, 0.95 * on, 1.0 * on] }) } }
@@ -238,7 +272,7 @@ fn beat_scene(d: Desk, f: bdaw.Fx) -> Vec<f32> {
     for s in 0..16u64 {
         let c = f.cell(pattern, chosen, s)
         let x = step_x(s)
-        let hue = pad_hue(chosen)
+        let hue = pad_hue(volt, chosen)
         let lit = if s >= steps { 0.0f32 } else { [0.0f32, 0.30, 0.65, 1.15, 0.8, 0.8, 0.8, 0.45][c] * on }
         let press = nth(k.lift, B_STEP + s)
         let body = if s >= steps { 0x2A2D34 } else if c > 0 { dusk_of(hue, 0.85) } else if s / 4 % 2 == 0 { 0xD9DCE2 } else { 0xA9AFBA }
@@ -268,17 +302,18 @@ fn beat_scene(d: Desk, f: bdaw.Fx) -> Vec<f32> {
     put(mut o, G_HEAD, Spot { x: -0.14, y: -1.00, z: 0.10 - 0.02 * nth(k.lift, B_WRITE), w: 0.065, h: 0.065, d: 0.008 }, Skin { hue: if k.write { 0xFFFFFF } else { RED }, rough: 0.4, glow: [pen, pen, pen] })
 
     // Knobs.
-    let qs = beat_dials()
+    let qs = beat_dials(volt)
     for i in 0..qs.len() {
         let q = qs[i]
+        let small = volt && i >= VOLT_KNOBS
         let t = if i < k.dials.len() { std.f32.max(0.0, k.dials[i]) } else { 0.0 }
         let turn = dial_turn(q, t)
         let up = nth(k.lift, B_DIAL + i)
         let at = Spot { x: q.x, y: q.y, turn, w: q.r, h: q.r }
         put(mut o, G_CAP, Spot { d: 0.03, ..at }, black)
-        put(mut o, J_KNOB, Spot { z: 0.03, w: q.r * 0.88, h: q.r * 0.88, d: 0.19, ..at }, Skin { hue: if q.form == 2 { 0xE9ECF1 } else { 0x14161C }, rough: 0.36, coat: 0.5 })
-        put(mut o, G_CAP, Spot { z: 0.21, w: q.r * 0.62, h: q.r * 0.62, d: 0.02, ..at }, steel)
-        put(mut o, G_BOX, Spot { x: q.x - std.f32.sin(turn) * q.r * 0.58, y: q.y + std.f32.cos(turn) * q.r * 0.58, z: 0.232, turn, w: 0.022, h: q.r * 0.5, d: 0.008 }, Skin { hue: if q.form == 2 { 0x10131A } else { 0xFFFFFF }, rough: 0.4, glow: if q.form == 2 { [0.0, 0.0, 0.0] } else if i < 6 { light_of(pad_hue(chosen), 0.7 + up) } else { [0.25 + up * 0.8, 0.27 + up * 0.8, 0.30 + up * 0.8] } })
+        put(mut o, J_KNOB, Spot { z: 0.03, w: q.r * 0.88, h: q.r * 0.88, d: 0.19, ..at }, Skin { hue: if q.form == 2 { 0xE9ECF1 } else if small { 0xB9BFBC } else { 0x14161C }, rough: 0.36, coat: 0.5 })
+        if !small { put(mut o, G_CAP, Spot { z: 0.21, w: q.r * 0.62, h: q.r * 0.62, d: 0.02, ..at }, steel) }
+        put(mut o, G_BOX, Spot { x: q.x - std.f32.sin(turn) * q.r * 0.58, y: q.y + std.f32.cos(turn) * q.r * 0.58, z: if small { 0.215 } else { 0.232 }, turn, w: if small { 0.026 } else { 0.022 }, h: q.r * 0.5, d: 0.008 }, Skin { hue: if q.form == 2 || small { 0x10131A } else { 0xFFFFFF }, rough: 0.4, glow: if q.form == 2 || small { [0.0, 0.0, 0.0] } else if i < 6 { light_of(pad_hue(volt, chosen), 0.7 + up) } else { [0.25 + up * 0.8, 0.27 + up * 0.8, 0.30 + up * 0.8] } })
     }
     o
 }
@@ -293,17 +328,17 @@ priv fn beat_grid(w: f32, h: f32) -> (f32, f32, f32, f32) {
 priv fn beat_cell(w: f32, h: f32, pad: u64, step: u64) -> (f32, f32) { let g = beat_grid(w, h); (g.0 + (step.to_f32() + 0.5) * g.1, g.2 + (pad.to_f32() + 0.5) * g.3) }
 
 /// Where control `n` is in the picture, from 0 to 1.
-fn beat_spot(k: Deck, n: u64, w: f32, h: f32) -> (f32, f32) {
+fn beat_spot(k: Deck, volt: bool, n: u64, w: f32, h: f32) -> (f32, f32) {
     if k.flat {
         let g = beat_grid(w, h)
         let p = if n >= B_HUSH { (g.0 - 20.0, g.2 + ((n - B_HUSH).to_f32() + 0.5) * g.3) } else if n >= B_CELL { beat_cell(w, h, (n - B_CELL) / 16, (n - B_CELL) % 16) } else { (40.0f32, g.2 + (n.to_f32() + 0.5) * g.3) }
         return (p.0 / w, p.1 / h)
     }
-    for q in beat_places() { if q.0 == n { let p = deck_camera(k, w, h).see((q.1, q.2, 0.12)); return (p.0, p.1) } }
+    for q in beat_places(volt) { if q.0 == n { let p = deck_camera(k, w, h).see((q.1, q.2, 0.12)); return (p.0, p.1) } }
     (0.0, 0.0)
 }
 /// What is under a place of the picture, from 0 to 1.
-fn beat_at(k: Deck, x: f32, y: f32, w: f32, h: f32) -> Option<u64> {
+fn beat_at(k: Deck, volt: bool, x: f32, y: f32, w: f32, h: f32) -> Option<u64> {
     if k.flat || k.state != 1 {
         let g = beat_grid(w, h)
         let (px, py) = (x * w, y * h)
@@ -314,7 +349,7 @@ fn beat_at(k: Deck, x: f32, y: f32, w: f32, h: f32) -> Option<u64> {
         return if s < 16 { .Some(B_CELL + pad * 16 + s) } else { .None }
     }
     let c = deck_camera(k, w, h)
-    for q in beat_places() {
+    for q in beat_places(volt) {
         let p = c.see((q.1, q.2, 0.12))
         if ((x - p.0) * c.aspect).abs() < q.3 * p.2 && (y - p.1).abs() < q.4 * p.2 { return .Some(q.0) }
     }
@@ -333,7 +368,7 @@ priv fn draw_grid(d: Desk, f: bdaw.Fx, w: f32, h: f32, mut v: ui.View<Msg>) {
     }
     for p in 0..16u64 {
         let y = top + p.to_f32() * rh
-        let hue = pad_hue(p)
+        let hue = pad_hue(f.kind == "volt", p)
         let hush = f.values[bdaw.G_PADS + p * bdaw.G_PAD + 8] > 0.5
         if p == chosen { let _ = v.paint_rect(block(4.0, y + 1.0, w - 8.0, rh - 2.0, rgb(PICKED), 5.0)) }
         let lit = if f.on { ui.clamp01(d.shown_at(bdaw.G_LIT + p)) } else { 0.0 }
@@ -363,6 +398,7 @@ priv fn draw_grid(d: Desk, f: bdaw.Fx, w: f32, h: f32, mut v: ui.View<Msg>) {
 /// The picture of the drum machine, solid or flat, with what the hand does on it.
 priv fn draw_beat(d: Desk, i: u64, f: bdaw.Fx, w: f32, h: f32, mut v: ui.View<Msg>) {
     let id = f.id
+    let volt = f.kind == "volt"
     let flat = d.deck.flat || d.deck.state != 1
     v.stack("beat", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(rgb(if flat { DECK } else { WELL })), radius: 9.0, border_w: 1.0, border: .Some(rgb(LINE)), clip_children: true }) }) { mut v =>
         if flat { draw_grid(d, f, w, h, mut v) } else {
@@ -387,13 +423,13 @@ priv fn draw_beat(d: Desk, i: u64, f: bdaw.Fx, w: f32, h: f32, mut v: ui.View<Ms
             match ev.kind {
                 .Down { button, clicks } => ui.Reply<Msg>.Send(.DeckDown { id, x, y, w, h, twice: clicks == 2 })
                 .Move => if held { ui.Reply<Msg>.Send(.DeckMove { strip: i, id, x: ev.x / w, y: ev.y / h, fine: ev.mods.shift, h }) } else {
-                    let n = beat_at(d.deck, x, y, w, h)
+                    let n = beat_at(d.deck, volt, x, y, w, h)
                     if n != d.deck.over { ui.Reply<Msg>.Send(.DeckOver { n }) } else { ui.Reply<Msg>.Pass }
                 }
                 .Up { button } => if held { ui.Reply<Msg>.Send(.DeckUp) } else { ui.Reply<Msg>.Pass }
                 .Cancel => if held { ui.Reply<Msg>.Send(.DeckUp) } else { ui.Reply<Msg>.Pass }
                 .Leave => if d.deck.over.is_some() { ui.Reply<Msg>.Send(.DeckOver { n: .None }) } else { ui.Reply<Msg>.Pass }
-                .Wheel { dx, dy, precise } => if beat_at(d.deck, x, y, w, h) is .Some(n) { if n >= B_DIAL && n < B_CELL { ui.Reply<Msg>.Send(.DeckWheel { strip: i, id, n, by: -dy * (if precise { 0.0025 } else { 0.03 }) }) } else { ui.Reply<Msg>.Pass } } else { ui.Reply<Msg>.Pass }
+                .Wheel { dx, dy, precise } => if beat_at(d.deck, volt, x, y, w, h) is .Some(n) { if n >= B_DIAL && n < B_CELL { ui.Reply<Msg>.Send(.DeckWheel { strip: i, id, n, by: -dy * (if precise { 0.0025 } else { 0.03 }) }) } else { ui.Reply<Msg>.Pass } } else { ui.Reply<Msg>.Pass }
                 _ => ui.Reply<Msg>.Pass
             }
         })
@@ -411,10 +447,11 @@ priv fn beat_says(d: Desk, f: bdaw.Fx, n: u64) -> (str, (f32, f32)) {
     if n == B_PLAY { return (if d.tr.play { "Detener" } else { "Reproducir" }, (-0.62, -0.82)) }
     if n == B_WRITE { return ("Escribir lo que toques", (-0.14, -0.82)) }
     if n >= B_CELL { return ("", (0.0, 0.0)) }
-    let q = beat_dials()[n - B_DIAL]
-    let ps = bdaw.fx_params("golpe")
-    let .Some(k) = param_ix(ps, beat_key(n - B_DIAL, chosen)) else { return ("", (0.0, 0.0)) }
-    ("${ps[k].label}  ${param_words(ps[k], f.values[k])}", (q.x, q.y + q.r + 0.03))
+    let volt = f.kind == "volt"
+    let q = beat_dials(volt)[n - B_DIAL]
+    let ps = bdaw.fx_params(f.kind)
+    let .Some(k) = param_ix(ps, beat_key(volt, n - B_DIAL, chosen)) else { return ("", (0.0, 0.0)) }
+    ("${if volt && n >= B_DIAL + VOLT_KNOBS { f.pad_name(n - B_DIAL - VOLT_KNOBS) } else { ps[k].label.clone() }}  ${param_words(ps[k], f.values[k])}", (q.x, q.y + q.r + 0.03))
 }
 
 /// The row under the picture: how to see it, which pattern, and what to do with it.
@@ -451,16 +488,23 @@ pub fn Core.touch_pad(mut c: Core, fx: u64, pad: u64) needs { Audio } {
     c.touched = [fx, c.touches * 16 + pad + 1]
     c.publish()
 }
+fn Core.box_now(c: Core, id: u64) -> Option<bdaw.Fx> {
+    for s in c.studio.session.mix.strips { for f in s.fx { if f.id == id { return .Some(f.clone()) } } }
+    .None
+}
 /// Tells the engine which pad was touched last.
 pub fn Core.place_touch(c: Core, mut s: bdaw.Session) {
     if c.touched[0] == 0 { return }
-    for i in 0..s.mix.strips.len() { for k in 0..s.mix.strips[i].fx.len() { if s.mix.strips[i].fx[k].kind == "golpe" && s.mix.strips[i].fx[k].id == c.touched[0] { s.mix.strips[i].fx[k].door = c.touched[1] } } }
+    for i in 0..s.mix.strips.len() { for k in 0..s.mix.strips[i].fx.len() { if bdaw.beat_box(s.mix.strips[i].fx[k].kind) && s.mix.strips[i].fx[k].id == c.touched[0] { s.mix.strips[i].fx[k].door = c.touched[1] } } }
 }
 
 fn Desk.beat_op(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, id: u64, param: str, label: str) needs { Audio } { d.fx_op(live, "beat_set", id, bdaw.Args { param: param.clone(), label: label.clone() }) }
 /// Puts a mark on one step.
 fn Desk.mark(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, f: bdaw.Fx, pattern: u64, pad: u64, step: u64, mark: u64, g: str) needs { Audio } {
-    if f.cell(pattern, pad, step) != mark { d.set_fx(live, f.id, [(bdaw.cell_key(pattern, pad, step / 8), f.cell_with(pattern, pad, step, mark))], g) }
+    // Eight steps share a number, so it starts from what the session has now and not from the last picture.
+    let id = f.id
+    let now = std.sync.Shared.with_mutex(live, { mut c => c.box_now(id) }) ?? f.clone()
+    if now.cell(pattern, pad, step) != mark { d.set_fx(live, id, [(bdaw.cell_key(pattern, pad, step / 8), now.cell_with(pattern, pad, step, mark))], g) }
 }
 
 fn Desk.act_beat(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, msg: Msg, g: str) needs { Audio } {
@@ -476,7 +520,8 @@ fn Desk.act_beat(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, msg: 
         } }
         .DeckOver { n } => d.deck.over = n
         .DeckDown { id, x, y, w, h, twice } => if d.the_fx(id) is .Some(f) {
-            let hit = beat_at(d.deck, x, y, w, h)
+            let volt = f.kind == "volt"
+            let hit = beat_at(d.deck, volt, x, y, w, h)
             let pattern = beat_pattern(d, f)
             d.deck.span = [w, h]
             let .Some(n) = hit else { if twice && !d.deck.flat { d.deck.to_yaw = -0.10; d.deck.to_pitch = 0.27 } else if !d.deck.flat && d.deck.state == 1 { d.deck.grip = .Some((.None, x, y, 0.0)) }; return }
@@ -497,9 +542,10 @@ fn Desk.act_beat(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, msg: 
             else if n == B_WRITE { d.deck.write = !d.deck.write }
             else if n >= B_HUSH { let k = bdaw.G_PADS + (n - B_HUSH) * bdaw.G_PAD + 8; d.set_fx(live, id, [("p${n - B_HUSH + 1}.mute", 1.0 - f.values[k])], "") }
             else {
-                let q = beat_dials()[n - B_DIAL]
-                let ps = bdaw.fx_params("golpe")
-                let key = beat_key(n - B_DIAL, chosen)
+                if volt && n >= B_DIAL + VOLT_KNOBS { d.lens.band = n - B_DIAL - VOLT_KNOBS }
+                let q = beat_dials(volt)[n - B_DIAL]
+                let ps = bdaw.fx_params(f.kind)
+                let key = beat_key(f.kind == "volt", n - B_DIAL, chosen)
                 let .Some(k) = param_ix(ps, key) else { return }
                 if twice && q.form != 2 { d.set_fx(live, id, [(key, ps[k].start)], ""); return }
                 d.deck.grip = .Some((hit, x, y, at_of(ps[k], f.values[k])))
@@ -519,7 +565,7 @@ fn Desk.act_beat(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, msg: 
                 let (w, tall) = (d.deck.span[0], d.deck.span[1])
                 let row = if n < B_BANK { chosen } else { (n - B_CELL) / 16 }
                 let up = (p.2 - y) * h
-                let over = beat_at(d.deck, x, y, w, tall)
+                let over = beat_at(d.deck, f.kind == "volt", x, y, w, tall)
                 let step: Option<u64> = if over is .Some(o) { if n < B_BANK && o >= B_STEP && o < B_BANK { .Some(o - B_STEP) } else if n >= B_CELL && o >= B_CELL && o < B_HUSH { .Some((o - B_CELL) % 16) } else { .None } } else { .None }
                 if step is .Some(s) { if s != first { d.deck.grip = .Some((p.0, x, y, 1.0)); if (p.2 - y).abs() * h < 14.0 || p.3 > 0.5 { d.mark(live, f, pattern, row, s, mark, g) }; return } }
                 if p.3 < 0.5 && up.abs() > 12.0 {
@@ -529,9 +575,9 @@ fn Desk.act_beat(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, msg: 
                 }
                 return
             }
-            let q = beat_dials()[n - B_DIAL]
-            let ps = bdaw.fx_params("golpe")
-            let key = beat_key(n - B_DIAL, chosen)
+            let q = beat_dials(f.kind == "volt")[n - B_DIAL]
+            let ps = bdaw.fx_params(f.kind)
+            let key = beat_key(f.kind == "volt", n - B_DIAL, chosen)
             if param_ix(ps, key) is .Some(k) {
                 let t = ui.clamp01(p.3 + (p.2 - y) * h / (if fine { 900.0 } else { 180.0 }))
                 let to = if q.form == 2 { std.f64.round(t.to_f64() * ps[k].hi) } else { value_of(ps[k], t) }
@@ -540,9 +586,9 @@ fn Desk.act_beat(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, msg: 
         } }
         .DeckUp => { d.deck.grip = .None; d.drag += 1; if d.rides.len() > 0 { d.op(live, "auto_let", bdaw.Args {}, "") } }
         .DeckWheel { strip, id, n, by } => if d.the_fx(id) is .Some(f) { if n >= B_DIAL && n < B_CELL {
-            let ps = bdaw.fx_params("golpe")
-            let key = beat_key(n - B_DIAL, chosen)
-            if param_ix(ps, key) is .Some(k) { if beat_dials()[n - B_DIAL].form != 2 { d.set_fx(live, id, [(key, value_of(ps[k], ui.clamp01(at_of(ps[k], f.values[k]) + by)))], g) } }
+            let ps = bdaw.fx_params(f.kind)
+            let key = beat_key(f.kind == "volt", n - B_DIAL, chosen)
+            if param_ix(ps, key) is .Some(k) { if beat_dials(f.kind == "volt")[n - B_DIAL].form != 2 { d.set_fx(live, id, [(key, value_of(ps[k], ui.clamp01(at_of(ps[k], f.values[k]) + by)))], g) } }
         } }
         _ => {}
     }

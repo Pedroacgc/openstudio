@@ -44,6 +44,8 @@
 | 40 | Las superficies son planas y neutras, y el color queda para lo que significa: grabar, silenciar, el nivel y cada pista | La versión con cajas y colores fuertes en todo cansaba la vista | Si llega una propuesta mejor |
 | 41 | Los atajos salen de una sola tabla (`app/keys.blood`), con las teclas habituales de otros estudios | La ayuda nunca promete una tecla que no existe, y una prueba presiona cada una | Cuando se puedan cambiar a gusto |
 | 42 | Las máquinas en 3D se describen en Blood y las dibuja la tarjeta gráfica con un archivo por sistema (`scene.m` en macOS) | El procesador queda libre para el audio, y la escena sirve igual en otro sistema | Al llevar la ventana a Windows o Linux: falta su archivo. Mientras, ahí se ve la gráfica plana |
+| 43 | Las cajas de ritmos son efectos de la cadena que suman su sonido, con sus patrones guardados como parámetros | Se deshacen, se comparan, se exportan y se mueven desde el celular igual que todo lo demás | Cuando haya MIDI: podrán recibir notas |
+| 44 | Las cajas de ritmos no llevan grabaciones, y su nombre, frente, colores, kits y ritmos son nuestros. Los 16 pasos son de un solo color | El repositorio es público. La secuencia de colores rojo, naranja, amarillo y blanco de otra máquina es [una marca solicitada](https://cdm.link/roland-303-808-trademarks/) | |
 
 **Límite de la 20:** si el programa se cierra a la fuerza, la salida se queda con la frecuencia de la sesión.
 

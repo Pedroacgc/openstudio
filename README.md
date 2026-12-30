@@ -107,13 +107,37 @@ Funciona igual desde el celular, cuyos faders siguen la curva. Las curvas todav�
 
 ![Ecualizador](docs/img/ecualizador.png)
 
-Hay 24 efectos propios. En el mezclador, «+ Efecto» abre la lista y un clic en un efecto abre su ventana; con clic derecho se apaga. En la imagen, dos clics agregan una banda y arrastrar la mueve. El botón de la diana abre **Masterizar**: mide en LUFS, propone la cadena final, exporta la mezcla o cada pista aparte en WAV, FLAC o AAC, y trae audio de otros programas. Qué cubre y qué falta: [docs/efectos.md](docs/efectos.md).
+Hay 26 efectos propios, contando dos cajas de ritmos. En el mezclador, «+ Efecto» abre la lista y un clic en un efecto abre su ventana; con clic derecho se apaga. En la imagen, dos clics agregan una banda y arrastrar la mueve. El botón de la diana abre **Masterizar**: mide en LUFS, propone la cadena final, exporta la mezcla o cada pista aparte en WAV, FLAC o AAC, y trae audio de otros programas. Qué cubre y qué falta: [docs/efectos.md](docs/efectos.md).
 
 ### Carrete, la máquina de cinta en 3D
 
 ![Carrete](docs/img/carrete.png)
 
 Está en «+ Efecto», familia Color. Las perillas se mueven en la propia máquina: arrastra hacia arriba o abajo, con Shift más fino, dos clics las regresan. El botón rojo frena la cinta y el sonido con ella. Un clic en las agujas cambia su referencia entre -12, -14 y -18 dB. Arrastra el fondo para girar la máquina y dos clics la regresan. Todos los controles, con los que no caben en la máquina, están también abajo y se pueden automatizar. Lo que se mueve sale del motor: velocidad de la cinta, nivel, magnetismo y variación de tono.
+
+### Golpe 16 y Voltaje 16, las cajas de ritmos en 3D
+
+![Golpe 16](docs/img/golpe.png)
+
+Están en «+ Efecto», familia Instrumentos, y suman su sonido al canal donde las pongas. **Golpe 16** trae 6 kits de 16 sonidos. **Voltaje 16** es analógica: una voz por canal con su volumen a la mano, acento y un remate que entra solo cada 2, 4, 8 o 16 vueltas (toca el patrón H). Ningún sonido es una grabación: todos se calculan mientras suenan.
+
+![Voltaje 16](docs/img/voltaje.png)
+
+- Toca un pad para oírlo y elegirlo. Los 16 botones de abajo prenden sus pasos.
+- Arrastra un paso hacia arriba o abajo para cambiarlo: suave, normal, fuerte, dos, tres o cuatro golpes, o a veces.
+- Con **Escribir** y la canción sonando, lo que toques queda en su paso.
+- **Rejilla** muestra los 16 sonidos a la vez y se pinta arrastrando.
+- «Ajustes» trae ritmos para empezar.
+
+También se escriben con una orden, un renglón por sonido: `-` nada, `o` suave, `x` normal, `X` fuerte, `2` `3` `4` repiques, `?` a veces.
+
+```bash
+build/openstudioctl do fx_add targets=voz fx=volt
+```
+
+```bash
+build/openstudioctl do beat_set targets=voz fx=volt param=A1 label=X-----X---x-----
+```
 
 ### Plugins de otras marcas
 
@@ -166,7 +190,7 @@ build/openstudioctl export pistas 24 ciclo
 | `python3 tools/e2e.py --device ENTRADA SALIDA` | Lo mismo por Core Audio |
 | `python3 tools/e2e.py --soak 30 --device ENTRADA SALIDA` | Ventana, grabación, escucha y fader a la vez |
 | `blood build bdaw_app.draw_bench.main -o build/draw_bench && build/draw_bench` | Tiempo de cada cuadro con 8, 32 y 100 pistas |
-| `blood build bdaw_app.deck_bench.main -o build/deck_bench && build/deck_bench` | La máquina 3D en la tarjeta gráfica real y lo que cuesta su sonido |
+| `blood build bdaw_app.deck_bench.main -o build/deck_bench && build/deck_bench` | Las máquinas en 3D en la tarjeta gráfica real y lo que cuesta su sonido |
 | `python3 tools/tokens.py` | Tokens de cada ruta de control. Necesita `tiktoken` |
 | `blood build bdaw_app.bench.main -o build/bench && build/bench` | 256 pistas, Blood contra C |
 | `build/au_host list` y `build/au_host test aufx dcmp appl editor.png` | Un plugin AU con su editor, en otro proceso |
@@ -183,7 +207,7 @@ Si cambias `web/remote.html`, corre `python3 tools/embed_page.py` antes de compi
 
 - `engine/`: sesión, mezcla, comandos y diagnóstico. Sin acceso al sistema.
 - `app/`: programa, ventana, servidor, disco. `app/native/host.c` es el adaptador de Core Audio.
-- `app/solid.blood` y `app/native/scene.m`: dibujo en 3D para cualquier efecto. `app/deck.blood` es la máquina de Carrete.
+- `app/solid.blood` y `app/native/scene.m`: dibujo en 3D para cualquier efecto. `app/deck.blood` es la máquina de Carrete y `app/golpe.blood` las cajas de ritmos. Su sonido está en `engine/golpe.blood` y `engine/volt.blood`.
 - `plugins/`: programa que corre un plugin en su propio proceso. El otro lado está en `app/native/plug.c`.
 - `docs/contra-logic.md`: qué falta para competir con Logic Pro y en qué orden.
 - `docs/efectos.md`: qué hace cada efecto, qué falta y mediciones.

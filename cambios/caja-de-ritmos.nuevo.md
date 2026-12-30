@@ -1,0 +1,9 @@
+- Golpe 16, una caja de ritmos en 3D con 16 pads, 6 kits y 96 sonidos, para armar un ritmo sin salir del estudio.
+- Voltaje 16, una caja de ritmos analógica en 3D con 16 voces, cada una con su botón y su volumen a la mano, acento y remates automáticos.
+- Ocho patrones de hasta 16 pasos en cada caja, que se tocan solos o uno tras otro.
+- Cada paso puede sonar suave, normal, fuerte, repetirse dos, tres o cuatro veces, o sonar solo a veces.
+- Vista de rejilla con todos los sonidos y sus pasos a la vez: arrastra a los lados para pintar y hacia arriba para cambiar la fuerza.
+- Toca los pads mientras suena la canción y quedan escritos en su paso.
+- Volumen, paneo, afinación, caída, tono y saturación para cada sonido, y swing y toque humano para todo el ritmo.
+- 18 puntos de partida listos para usar en «Ajustes», y copiar, pegar o borrar un patrón con un clic.
+- Una sesión que solo tiene ritmo ya se puede exportar.

@@ -1102,7 +1102,7 @@ pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared
         let ops: Vec<bdaw.Op> = [bdaw.Op { name: "send_set", arguments: bdaw.Args { selection: "tracks name:voz", bus: "hall", db: .Some(-12.0) } }]
         let _ = std.sync.Shared.with_mutex(live, { mut c => c.propose(bdaw.Request { request_id: "", operations: ops }, "Darle espacio a las voces") })
         d.look(live, door)
-    } else if (ask == "demo" || ask == "mezcla" || ask == "acercado" || ask == "efectos" || ask == "menu" || ask == "nombre" || ask == "atajos" || ask == "grabando" || ask == "manos" || ask == "lista" || ask == "catalogo" || ask == "plugin" || ask == "caido" || ask == "master" || ask == "tomas" || ask == "cuenta" || ask == "curvas" || (ask == "carrete" || ask == "golpe" || ask == "rejilla") || ask.starts_with("fx-")) && d.s.mix.clips.len() == 0 && d.st[ST_KIND] != 1 {
+    } else if (ask == "demo" || ask == "mezcla" || ask == "acercado" || ask == "efectos" || ask == "menu" || ask == "nombre" || ask == "atajos" || ask == "grabando" || ask == "manos" || ask == "lista" || ask == "catalogo" || ask == "plugin" || ask == "caido" || ask == "master" || ask == "tomas" || ask == "cuenta" || ask == "curvas" || (ask == "carrete" || ask == "golpe" || ask == "voltaje" || ask == "rejilla") || ask.starts_with("fx-")) && d.s.mix.clips.len() == 0 && d.st[ST_KIND] != 1 {
         // Made-up takes, for pictures and to measure drawing with a full session.
         let names = ["Voz", "Guitarra", "Bajo", "Batería", "Teclado", "Coros", "Percusión", "Sinte"]
         for k in 2..names.len() { d.op(live, "strip_add", bdaw.Args { label: names[k].clone(), kind: "track" }, "") }
@@ -1182,10 +1182,10 @@ pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared
         }
         if ask == "lista" { d.act(live, door, .Browse { strip: 0 }) }
         if ask == "master" { d.mastering = true; d.op(live, "chain_set", bdaw.Args { targets: ["master"], chain: bdaw.chain_presets()[4].1.clone() }, ""); d.op(live, "play_set", bdaw.Args { on: .Some(true) }, "") }
-        let kind = if ask == "carrete" { "reel" } else if ask == "golpe" || ask == "rejilla" { "golpe" } else if ask.starts_with("fx-") { ask[3..ask.len()].clone() } else { "" }
+        let kind = if ask == "carrete" { "reel" } else if ask == "golpe" || ask == "rejilla" { "golpe" } else if ask == "voltaje" { "volt" } else if ask.starts_with("fx-") { ask[3..ask.len()].clone() } else { "" }
         if kind != "" {
             // The window of one effect with its first starting point, over sound that is playing.
-            let code = if bdaw.fx_presets(kind).len() > 0 { bdaw.fx_presets(kind)[if kind == "golpe" { 3 } else { 0 }].1.clone() } else { kind.clone() }
+            let code = if bdaw.fx_presets(kind).len() > 0 { bdaw.fx_presets(kind)[if bdaw.beat_box(kind) { 3 } else { 0 }].1.clone() } else { kind.clone() }
             d.op(live, "chain_set", bdaw.Args { targets: ["master"], chain: [code] }, "")
             d.look(live, door)
             if d.s.mix.find("master") is .Some(i) { if d.s.mix.strips[i].fx.len() > 0 { let id = d.s.mix.strips[i].fx[0].id; d.open_fx(id) } }
@@ -1197,7 +1197,7 @@ pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared
             let last = from
             while Audio.now() < from + 3_000_000_000 { if Audio.now() > last + 16_000_000 { last = Audio.now(); d.look(live, door) } }
         }
-        if ask == "golpe" || ask == "rejilla" {
+        if ask == "golpe" || ask == "voltaje" || ask == "rejilla" {
             d.lens.band = 3
             d.deck.flat = ask == "rejilla"
             d.look(live, door)
