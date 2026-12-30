@@ -6,10 +6,11 @@ Cualquier persona puede proponer cambios, en español o en inglés. No hace falt
 
 1. Para algo grande, abre primero un issue y cuenta qué quieres hacer. Para algo chico, ve directo al pull request.
 2. Haz un fork, crea una rama y trabaja ahí.
-3. Corre las pruebas y abre el pull request contra `main`.
-4. GitHub compila el programa y corre `blood test`.
-5. Quien mantiene el proyecto lee el cambio completo. Puede pedir ajustes.
-6. Solo se fusiona con las pruebas en verde y la revisión aprobada. Nadie de fuera puede escribir directo en `main`.
+3. Cuenta la mejora en un archivo dentro de `cambios/`. [Así se hace](cambios/LEEME.md).
+4. Corre las pruebas y abre el pull request contra `main`.
+5. GitHub compila el programa y corre `blood test`.
+6. Quien mantiene el proyecto lee el cambio completo. Puede pedir ajustes.
+7. Solo se fusiona con las pruebas en verde y la revisión aprobada. Nadie de fuera puede escribir directo en `main`.
 
 ## Preparar tu equipo
 
@@ -24,6 +25,10 @@ blood build bdaw_app.main -o build/openstudio && blood build bdaw_app.ctl.main -
 ```
 
 La segunda prueba usa el programa completo con entrada simulada y tarda cerca de medio minuto. Si cambias `web/remote.html`, corre antes `python3 tools/embed_page.py`.
+
+## Versiones
+
+Cada versión lleva su número y su lista de mejoras en [CHANGELOG.md](CHANGELOG.md) y en [GitHub](https://github.com/Pedroacgc/openstudio/releases). La lista sale de `cambios/`; [ahí está explicado](cambios/LEEME.md) cómo se publica una.
 
 ## Lo que cuidamos
 
