@@ -109,6 +109,13 @@ pub enum Msg {
     DeckMove { strip: u64, id: u64, x: f32, y: f32, fine: bool, h: f32 }
     DeckWheel { strip: u64, id: u64, n: u64, by: f32 }
     DeckUp
+    RackOver { hit: Option<(u64, u64)> }
+    RackDown { x: f32, y: f32, w: f32, h: f32, twice: bool }
+    RackMove { x: f32, y: f32, fine: bool, h: f32 }
+    RackWheel { hit: (u64, u64), by: f32 }
+    RackUp
+    /// The whole cabinet, or close to one machine.
+    RackAll
     Release, Freeze
     Widen { id: u64, by: f32 }
     Swap { id: u64 }
@@ -204,6 +211,7 @@ pub struct Desk {
     /// The open effect, or the channel that is choosing one.
     lens: Lens = Lens {}
     deck: Deck = Deck {}
+    rack: Gear = Gear {}
     browse: str = ""
     mastering: bool = false
     loud: bdaw.LoudReport = bdaw.LoudReport {}
@@ -1101,7 +1109,7 @@ pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared
         let ops: Vec<bdaw.Op> = [bdaw.Op { name: "send_set", arguments: bdaw.Args { selection: "tracks name:voz", bus: "hall", db: .Some(-12.0) } }]
         let _ = std.sync.Shared.with_mutex(live, { mut c => c.propose(bdaw.Request { request_id: "", operations: ops }, "Darle espacio a las voces") })
         d.look(live, door)
-    } else if (ask == "demo" || ask == "mezcla" || ask == "acercado" || ask == "efectos" || ask == "menu" || ask == "nombre" || ask == "atajos" || ask == "grabando" || ask == "manos" || ask == "lista" || ask == "catalogo" || ask == "plugin" || ask == "caido" || ask == "master" || ask == "tomas" || ask == "cuenta" || ask == "curvas" || ask == "carrete" || ask.starts_with("fx-")) && d.s.mix.clips.len() == 0 && d.st[ST_KIND] != 1 {
+    } else if (ask == "demo" || ask == "mezcla" || ask == "acercado" || ask == "efectos" || ask == "menu" || ask == "nombre" || ask == "atajos" || ask == "grabando" || ask == "manos" || ask == "lista" || ask == "catalogo" || ask == "plugin" || ask == "caido" || ask == "master" || ask == "tomas" || ask == "cuenta" || ask == "curvas" || ask == "carrete" || ask == "rack" || ask.starts_with("fx-")) && d.s.mix.clips.len() == 0 && d.st[ST_KIND] != 1 {
         // Made-up takes, for pictures and to measure drawing with a full session.
         let names = ["Voz", "Guitarra", "Bajo", "Batería", "Teclado", "Coros", "Percusión", "Sinte"]
         for k in 2..names.len() { d.op(live, "strip_add", bdaw.Args { label: names[k].clone(), kind: "track" }, "") }
@@ -1190,7 +1198,14 @@ pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared
             if d.s.mix.find("master") is .Some(i) { if d.s.mix.strips[i].fx.len() > 0 { let id = d.s.mix.strips[i].fx[0].id; d.open_fx(id) } }
             d.op(live, "play_set", bdaw.Args { on: .Some(true) }, "")
         }
-        if ask == "master" || kind != "" {
+        if ask == "rack" {
+            // The nine machines in one cabinet, over sound that is playing.
+            d.op(live, "chain_set", bdaw.Args { targets: ["master"], chain: [if k == "umbral" { k.clone() } else { bdaw.fx_presets(k)[0].1.clone() } for k in bdaw.RACK] }, "")
+            d.look(live, door)
+            if d.s.mix.find("master") is .Some(i) { let id = d.s.mix.strips[i].fx[0].id; d.open_fx(id); d.rack.all = true }
+            d.op(live, "play_set", bdaw.Args { on: .Some(true) }, "")
+        }
+        if ask == "master" || ask == "rack" || kind != "" {
             // Some music goes by, so there is something to see.
             let from = Audio.now()
             let last = from
@@ -1235,7 +1250,7 @@ pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared
             x.look(live, door)
             if asks { c.focus(name_field()) }
         }) {
-        let shape: ui.PointerCursor = if d.shape == 2 { .ResizeEW } else if d.shape == 1 || (d.lens.id > 0 && d.deck.over.is_some()) { .Pointer } else { .Default }
+        let shape: ui.PointerCursor = if d.shape == 2 { .ResizeEW } else if d.shape == 1 || (d.lens.id > 0 && (d.deck.over.is_some() || d.rack.over.is_some())) { .Pointer } else { .Default }
         let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.set_cursor(shape); d.film(mut w) })
         if !seen && !r.is_open(ui.app.MAIN) { return false }
         seen = true

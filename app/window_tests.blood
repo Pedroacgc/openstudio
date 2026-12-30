@@ -340,3 +340,65 @@ test "the tape goes around its guides without a break" {
     // It leaves the first reel by its left side and reaches the last by its right.
     assert line[0].0 < -2.9 && line[line.len() - 1].2 > 2.45
 }
+
+test "every control of the rack is found where it is drawn, near and from afar" {
+    let fx: Vec<bdaw.Fx> = []
+    for i in 0..bdaw.RACK.len() { fx.push(bdaw.Fx { id: i + 1, ..bdaw.Fx.fresh(bdaw.RACK[i]) }) }
+    for y in [-0.55f32, -0.05, 0.55] { for p in [-0.2f32, 0.13, 0.65] { for size in [(1156.0f32, 600.0f32), (360.0, 187.0), (700.0, 420.0)] { for all in [false, true] { for i in 0..fx.len() {
+        let g = bdaw_app.rack_goal(bdaw_app.cabinet_of(fx), all, i, size.0, size.1)
+        let k = bdaw_app.Gear { yaw: y, pitch: p, size: g.0, x: g.1, y: g.2 }
+        for n in 0..bdaw_app.ctls_of(fx[i].kind).len() {
+            let q = bdaw_app.ctl_place(k, fx, i + 1, n, size.0, size.1)
+            assert q.1 > 0.0 && q.1 < 1.0 && q.0 > 0.0 && q.0 < 1.0
+            if bdaw_app.rack_at(k, fx, q.0, q.1, size.0, size.1) != .Some((i + 1, n)) { dbg("${fx[i].kind} $n $y $p $all"); assert false }
+        }
+    } } } } }
+}
+
+test "the controls of the rack are those of its effects, with the same choices, and do not touch" {
+    for kind in bdaw.RACK {
+        let ps = bdaw.fx_params(kind)
+        let all = bdaw_app.ctls_of(kind)
+        let named: u64 = 0
+        for q in all {
+            if q.key == "power" { continue }
+            named += 1
+            let .Some(k) = ps.find_index({ p => p.key == q.key }) else { dbg("$kind ${q.key}"); assert false; return }
+            if q.stops.len() > 0 { assert q.stops.len() == ps[k].names.len() }
+            assert (ps[k].unit == "on") == (q.form == 4) && (ps[k].unit == "pick") == (q.stops.len() > 0)
+        }
+        // Everything but what every effect has is on its face.
+        assert named == ps.len() - 5
+        for i in 0..all.len() { for j in 0..i {
+            let (dx, dy) = (all[i].x - all[j].x, all[i].y - all[j].y)
+            assert std.f32.sqrt(dx * dx + dy * dy) > (if all[i].form < 4 && all[j].form < 4 { all[i].r + all[j].r + 2.0 } else { 24.0 })
+        } }
+    }
+}
+
+test "a cabinet holds any machines without one over another" {
+    for n in 0..12u64 {
+        let fx: Vec<bdaw.Fx> = [bdaw.Fx.fresh("eq")]
+        for i in 0..n + 1 { fx.push(bdaw.Fx { id: i + 2, ..bdaw.Fx.fresh(bdaw.RACK[(i * 5) % 8]) }) }
+        let c = bdaw_app.cabinet_of(fx)
+        assert c.places.len() == n + 1
+        let used = c.title.u
+        for a in 0..c.places.len() {
+            let p = c.places[a]
+            used += p.u
+            assert p.y.abs() + p.u.to_f32() * 0.373 < c.tall / 2.0 + 0.001
+            for b in 0..a { let q = c.places[b]; assert p.x != q.x || (p.y - q.y).abs() > (p.u + q.u).to_f32() * 0.373 - 0.001 }
+        }
+        for b in c.blanks { used += b.u }
+        assert (used.to_f32() * 0.7460532 - c.tall * c.bays.to_f32()).abs() < 0.01
+    }
+}
+
+test "the shapes of the rack are whole" {
+    for s in bdaw_app.rack_shapes() {
+        let n = (s.1.v.len() / 8).to_u32()
+        assert s.1.v.len() % 8 == 0 && s.1.ix.len() % 3 == 0 && s.1.ix.len() > 0
+        for k in s.1.ix { assert k < n }
+        for x in s.1.v { assert std.f32.is_finite(x) }
+    }
+}
