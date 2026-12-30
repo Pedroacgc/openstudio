@@ -215,7 +215,7 @@ fn Desk.roll_beat(mut d: Desk, f: bdaw.Fx, now: u64) {
 
 priv fn lift_of(k: Deck, i: u64) -> f32 { nth(k.lift, i) }
 /// Light of a colour, `much` times as bright as paint.
-priv fn light_of(c: u32, much: f32) -> [f32; 3] { [linear(c >> 16) * much, linear(c >> 8) * much, linear(c) * much] }
+priv fn shine_of(c: u32, much: f32) -> [f32; 3] { [linear(c >> 16) * much, linear(c >> 8) * much, linear(c) * much] }
 /// A colour nearer to black.
 priv fn dusk_of(c: u32, k: f32) -> u32 { dusk_part(c, k, 16) | dusk_part(c, k, 8) | dusk_part(c, k, 0) }
 priv fn dusk_part(c: u32, k: f32, s: u32) -> u32 { (((c >> s) & 255).to_f32() * k).to_u32() << s }
@@ -255,13 +255,13 @@ fn beat_scene(d: Desk, f: bdaw.Fx) -> Vec<f32> {
         if volt {
             // A button in a ring that lights up.
             let ring: f32 = if hush { 0.0 } else { (0.10 + 0.05 * lift_of(k, p)) * on + hit * 1.8 }
-            put(mut o, G_CAP, Spot { x, y, w: 0.185, h: 0.185, d: 0.05 }, Skin { hue: if hush { 0x33383A } else { dusk_of(hue, 0.7) }, rough: 0.4, coat: 0.4, glow: light_of(hue, ring) })
+            put(mut o, G_CAP, Spot { x, y, w: 0.185, h: 0.185, d: 0.05 }, Skin { hue: if hush { 0x33383A } else { dusk_of(hue, 0.7) }, rough: 0.4, coat: 0.4, glow: shine_of(hue, ring) })
             put(mut o, G_CAP, Spot { x, y, z: 0.05 - 0.045 * press, w: 0.145, h: 0.145, d: 0.07 }, if p == chosen { Skin { hue: 0xF1F3F4, rough: 0.32, coat: 0.5, glow: [0.10 * on, 0.11 * on, 0.11 * on] } } else { Skin { hue: 0x15181A, rough: 0.34, coat: 0.6 } })
-            if hit > 0.03 { put(mut o, J_GLASS, Spot { x, y, z: 0.15, w: 0.8, h: 0.8 }, Skin { kind: 9, clear: true, glow: light_of(hue, hit * 0.5) }) }
+            if hit > 0.03 { put(mut o, J_GLASS, Spot { x, y, z: 0.15, w: 0.8, h: 0.8 }, Skin { kind: 9, clear: true, glow: shine_of(hue, hit * 0.5) }) }
             continue
         }
-        put(mut o, J_PAD, Spot { x, y, z: 0.022 - 0.075 * press }, Skin { hue: face, rough: 0.46, coat: 0.12, ink: Q_PADS + p, glow: light_of(hue, (if hush { 0.0f32 } else { 0.10 * on }) + hit * 1.5 + nth(k.lift, p) * 0.14) })
-        if hit > 0.03 { put(mut o, J_GLASS, Spot { x, y, z: 0.20, w: 1.5, h: 1.5 }, Skin { kind: 9, clear: true, glow: light_of(hue, hit * 0.55) }) }
+        put(mut o, J_PAD, Spot { x, y, z: 0.022 - 0.075 * press }, Skin { hue: face, rough: 0.46, coat: 0.12, ink: Q_PADS + p, glow: shine_of(hue, (if hush { 0.0f32 } else { 0.10 * on }) + hit * 1.5 + nth(k.lift, p) * 0.14) })
+        if hit > 0.03 { put(mut o, J_GLASS, Spot { x, y, z: 0.20, w: 1.5, h: 1.5 }, Skin { kind: 9, clear: true, glow: shine_of(hue, hit * 0.55) }) }
         if p == chosen { for e in [(0.0f32, 0.385f32, 0.66f32, 0.026f32), (0.0, -0.385, 0.66, 0.026), (0.385, 0.0, 0.026, 0.66), (-0.385, 0.0, 0.026, 0.66)] { put(mut o, G_BOX, Spot { x: x + e.0, y: y + e.1, z: 0.035, w: e.2, h: e.3, d: 0.03 }, Skin { hue: 0xFFFFFF, rough: 0.4, glow: [0.9 * on, 0.95 * on, 1.0 * on] }) } }
     }
 
@@ -276,7 +276,7 @@ fn beat_scene(d: Desk, f: bdaw.Fx) -> Vec<f32> {
         let lit = if s >= steps { 0.0f32 } else { [0.0f32, 0.30, 0.65, 1.15, 0.8, 0.8, 0.8, 0.45][c] * on }
         let press = nth(k.lift, B_STEP + s)
         let body = if s >= steps { 0x2A2D34 } else if c > 0 { dusk_of(hue, 0.85) } else if s / 4 % 2 == 0 { 0xD9DCE2 } else { 0xA9AFBA }
-        put(mut o, J_KEY, Spot { x, y: -1.80, z: -0.02 * press, w: 0.38, h: 0.44, d: 0.12 }, Skin { hue: body, rough: 0.38, coat: 0.35, glow: if c > 0 { light_of(hue, lit) } else { [press * 0.06, press * 0.06, press * 0.07] } })
+        put(mut o, J_KEY, Spot { x, y: -1.80, z: -0.02 * press, w: 0.38, h: 0.44, d: 0.12 }, Skin { hue: body, rough: 0.38, coat: 0.35, glow: if c > 0 { shine_of(hue, lit) } else { [press * 0.06, press * 0.06, press * 0.07] } })
         // Marks for soft, repeated and occasional steps.
         let marks: u64 = if c >= 4 && c < 7 { c - 2 } else if c == 1 || c == 7 { 1 } else { 0 }
         for m in 0..marks { put(mut o, G_BOX, Spot { x: x + (m.to_f32() - (marks - 1).to_f32() / 2.0) * 0.085, y: if c == 7 { -1.70 } else { -1.80 }, z: 0.125 - 0.02 * press, w: 0.04, h: if c == 1 { 0.04 } else if c == 7 { 0.1 } else { 0.2 }, d: 0.01 }, Skin { hue: 0x0B0D12, rough: 0.5 }) }
@@ -291,14 +291,14 @@ fn beat_scene(d: Desk, f: bdaw.Fx) -> Vec<f32> {
         let x = -3.66 + a.to_f32() * 0.37
         let much = if a == pattern { 1.2f32 } else if a >= first && a < first + many && many > 1 { 0.30 } else { 0.0 }
         let press = nth(k.lift, B_BANK + a)
-        put(mut o, J_KEY, Spot { x, y: -1.00, z: -0.02 * press, w: 0.30, h: 0.31, d: 0.10 }, Skin { hue: if a == pattern { 0xCFE6F6 } else { 0x15203F }, rough: 0.35, coat: 0.4, glow: light_of(0x8FD0FF, much * 0.55 * on + press * 0.05) })
+        put(mut o, J_KEY, Spot { x, y: -1.00, z: -0.02 * press, w: 0.30, h: 0.31, d: 0.10 }, Skin { hue: if a == pattern { 0xCFE6F6 } else { 0x15203F }, rough: 0.35, coat: 0.4, glow: shine_of(0x8FD0FF, much * 0.55 * on + press * 0.05) })
         let full = !f.empty_pattern(a)
-        put(mut o, G_BOX, Spot { x, y: -1.00, z: 0.10 - 0.02 * press, w: if full { 0.12 } else { 0.05 }, h: if full { 0.12 } else { 0.05 }, d: 0.006 }, Skin { hue: if a == pattern { 0x10203A } else { 0x9FB4E8 }, rough: 0.5, glow: if a == pattern { [0.0, 0.0, 0.0] } else { light_of(0x9FB4E8, 0.25 * on) } })
+        put(mut o, G_BOX, Spot { x, y: -1.00, z: 0.10 - 0.02 * press, w: if full { 0.12 } else { 0.05 }, h: if full { 0.12 } else { 0.05 }, d: 0.006 }, Skin { hue: if a == pattern { 0x10203A } else { 0x9FB4E8 }, rough: 0.5, glow: if a == pattern { [0.0, 0.0, 0.0] } else { shine_of(0x9FB4E8, 0.25 * on) } })
     }
     let (go, pen) = (if d.tr.play { 1.0f32 } else { 0.0 }, if k.write { 1.0f32 } else { 0.0 })
-    put(mut o, J_KEY, Spot { x: -0.62, y: -1.00, z: -0.02 * nth(k.lift, B_PLAY), w: 0.40, h: 0.31, d: 0.10 }, Skin { hue: 0xE9ECF1, rough: 0.35, coat: 0.4, glow: light_of(GREEN, go * 0.8) })
+    put(mut o, J_KEY, Spot { x: -0.62, y: -1.00, z: -0.02 * nth(k.lift, B_PLAY), w: 0.40, h: 0.31, d: 0.10 }, Skin { hue: 0xE9ECF1, rough: 0.35, coat: 0.4, glow: shine_of(GREEN, go * 0.8) })
     if d.tr.play { put(mut o, G_BOX, Spot { x: -0.62, y: -1.00, z: 0.10, w: 0.12, h: 0.12, d: 0.008 }, black) } else { put(mut o, J_ARROW, Spot { x: -0.62, y: -1.00, z: 0.10 - 0.02 * nth(k.lift, B_PLAY), w: 0.16, h: 0.16 }, black) }
-    put(mut o, J_KEY, Spot { x: -0.14, y: -1.00, z: -0.02 * nth(k.lift, B_WRITE), w: 0.40, h: 0.31, d: 0.10 }, Skin { hue: if k.write { RED } else { 0xE9ECF1 }, rough: 0.35, coat: 0.4, glow: light_of(RED, pen * 1.0) })
+    put(mut o, J_KEY, Spot { x: -0.14, y: -1.00, z: -0.02 * nth(k.lift, B_WRITE), w: 0.40, h: 0.31, d: 0.10 }, Skin { hue: if k.write { RED } else { 0xE9ECF1 }, rough: 0.35, coat: 0.4, glow: shine_of(RED, pen * 1.0) })
     put(mut o, G_HEAD, Spot { x: -0.14, y: -1.00, z: 0.10 - 0.02 * nth(k.lift, B_WRITE), w: 0.065, h: 0.065, d: 0.008 }, Skin { hue: if k.write { 0xFFFFFF } else { RED }, rough: 0.4, glow: [pen, pen, pen] })
 
     // Knobs.
@@ -313,7 +313,7 @@ fn beat_scene(d: Desk, f: bdaw.Fx) -> Vec<f32> {
         put(mut o, G_CAP, Spot { d: 0.03, ..at }, black)
         put(mut o, J_KNOB, Spot { z: 0.03, w: q.r * 0.88, h: q.r * 0.88, d: 0.19, ..at }, Skin { hue: if q.form == 2 { 0xE9ECF1 } else if small { 0xB9BFBC } else { 0x14161C }, rough: 0.36, coat: 0.5 })
         if !small { put(mut o, G_CAP, Spot { z: 0.21, w: q.r * 0.62, h: q.r * 0.62, d: 0.02, ..at }, steel) }
-        put(mut o, G_BOX, Spot { x: q.x - std.f32.sin(turn) * q.r * 0.58, y: q.y + std.f32.cos(turn) * q.r * 0.58, z: if small { 0.215 } else { 0.232 }, turn, w: if small { 0.026 } else { 0.022 }, h: q.r * 0.5, d: 0.008 }, Skin { hue: if q.form == 2 || small { 0x10131A } else { 0xFFFFFF }, rough: 0.4, glow: if q.form == 2 || small { [0.0, 0.0, 0.0] } else if i < 6 { light_of(pad_hue(volt, chosen), 0.7 + up) } else { [0.25 + up * 0.8, 0.27 + up * 0.8, 0.30 + up * 0.8] } })
+        put(mut o, G_BOX, Spot { x: q.x - std.f32.sin(turn) * q.r * 0.58, y: q.y + std.f32.cos(turn) * q.r * 0.58, z: if small { 0.215 } else { 0.232 }, turn, w: if small { 0.026 } else { 0.022 }, h: q.r * 0.5, d: 0.008 }, Skin { hue: if q.form == 2 || small { 0x10131A } else { 0xFFFFFF }, rough: 0.4, glow: if q.form == 2 || small { [0.0, 0.0, 0.0] } else if i < 6 { shine_of(pad_hue(volt, chosen), 0.7 + up) } else { [0.25 + up * 0.8, 0.27 + up * 0.8, 0.30 + up * 0.8] } })
     }
     o
 }

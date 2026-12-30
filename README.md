@@ -1,3 +1,5 @@
+<img src="site/icono.svg" width="88" alt="Logo de OpenStudio: cuatro teclas, roja, naranja, amarilla y crema">
+
 # OpenStudio
 
 [English](README.en.md) · [Página](https://openstudio.fronios.dev) · [Cómo colaborar](CONTRIBUTING.md) · [Licencia MIT](LICENSE)
@@ -107,13 +109,23 @@ Funciona igual desde el celular, cuyos faders siguen la curva. Las curvas todav�
 
 ![Ecualizador](docs/img/ecualizador.png)
 
-Hay 26 efectos propios, contando dos cajas de ritmos. En el mezclador, «+ Efecto» abre la lista y un clic en un efecto abre su ventana; con clic derecho se apaga. En la imagen, dos clics agregan una banda y arrastrar la mueve. El botón de la diana abre **Masterizar**: mide en LUFS, propone la cadena final, exporta la mezcla o cada pista aparte en WAV, FLAC o AAC, y trae audio de otros programas. Qué cubre y qué falta: [docs/efectos.md](docs/efectos.md).
+Hay 35 efectos propios, contando dos cajas de ritmos. En el mezclador, «+ Efecto» abre la lista y un clic en un efecto abre su ventana; con clic derecho se apaga. En la imagen, dos clics agregan una banda y arrastrar la mueve. El botón de la diana abre **Masterizar**: mide en LUFS, propone la cadena final, exporta la mezcla o cada pista aparte en WAV, FLAC o AAC, y trae audio de otros programas. Qué cubre y qué falta: [docs/efectos.md](docs/efectos.md).
 
 ### Carrete, la máquina de cinta en 3D
 
 ![Carrete](docs/img/carrete.png)
 
 Está en «+ Efecto», familia Color. Las perillas se mueven en la propia máquina: arrastra hacia arriba o abajo, con Shift más fino, dos clics las regresan. El botón rojo frena la cinta y el sonido con ella. Un clic en las agujas cambia su referencia entre -12, -14 y -18 dB. Arrastra el fondo para girar la máquina y dos clics la regresan. Todos los controles, con los que no caben en la máquina, están también abajo y se pueden automatizar. Lo que se mueve sale del motor: velocidad de la cinta, nivel, magnetismo y variación de tono.
+
+### El rack de estudio en 3D
+
+![Rack de estudio](docs/img/rack.png)
+
+Nueve equipos en un solo mueble: **Bulbo** (ecualizador), **Relámpago** (compresor de transistor), **Luciérnaga** (compresor óptico), **Trío** (multibanda), **Pegamento** (compresor de mezcla), **Horizonte** (imagen estéreo), **Techo** (limitador de pico real), **Testigo** (medidor) y **Umbral** (control de escucha). Están en «+ Efecto», familia Rack 3D, y las cadenas traen «Rack de masterización» ya armada. El mueble muestra los que tiene ese canal, en su orden.
+
+Las perillas se mueven en el propio equipo: arrastra hacia arriba o abajo, con Shift más fino, dos clics las regresan. Un clic en otro equipo lleva la cámara a él, y «Rack completo» o dos clics en una carátula los muestran todos. Un clic en una aguja la cambia entre lo que baja y el nivel de salida. Agujas, luces y pantallas siguen al motor.
+
+Umbral solo va en la salida principal: cambia lo que oyes en las bocinas y nunca lo que se exporta, lo que se mide ni lo que va a audífonos.
 
 ### Tamborazo 16 y Voltaje 16, las cajas de ritmos en 3D
 
@@ -207,7 +219,7 @@ Si cambias `web/remote.html`, corre `python3 tools/embed_page.py` antes de compi
 
 - `engine/`: sesión, mezcla, comandos y diagnóstico. Sin acceso al sistema.
 - `app/`: programa, ventana, servidor, disco. `app/native/host.c` es el adaptador de Core Audio.
-- `app/solid.blood` y `app/native/scene.m`: dibujo en 3D para cualquier efecto. `app/deck.blood` es la máquina de Carrete y `app/tamborazo.blood` las cajas de ritmos. Su sonido está en `engine/tamborazo.blood` y `engine/volt.blood`.
+- `app/solid.blood` y `app/native/scene.m`: dibujo en 3D para cualquier efecto. `app/deck.blood` es la máquina de Carrete, `app/rack.blood` el rack de estudio y `app/tamborazo.blood` las cajas de ritmos, cuyo sonido está en `engine/tamborazo.blood` y `engine/volt.blood`.
 - `plugins/`: programa que corre un plugin en su propio proceso. El otro lado está en `app/native/plug.c`.
 - `docs/contra-logic.md`: qué falta para competir con Logic Pro y en qué orden.
 - `docs/efectos.md`: qué hace cada efecto, qué falta y mediciones.

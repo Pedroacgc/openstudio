@@ -299,10 +299,20 @@ pub fn plan_for(s: Session, t: Transport, taps: Vec<str>, media: Vec<MediaRef>, 
     for i in order {
         let x = m.strips[i]
         if x.fx.len() == 0 { continue }
+        // Umbral is on its own, after everything that is measured or saved.
+        let door = if x.hw == 1 { x.fx.find_index({ f => f.kind == "umbral" }) } else { Option<u64>.None }
+        if door is .Some(k) {
+            head[H_DOOR] = floats.len()
+            head[H_DOOR_LATE] = outs[i] - ins[i]
+            floats.push(1.0)
+            push_fx(mut floats, x.fx[k], s.rate, [0, 0, 0, 0, 0])
+            uses.push((fx_state(x.fx[k]), fx_size(x.fx[k], s.rate)))
+        }
         recs[x.slot * S_LEN + S_FX] = floats.len()
-        floats.push(x.fx.len().to_f32())
+        floats.push((x.fx.len() - (if door is .Some(_) { 1 } else { 0 })).to_f32())
         let at = ins[i]
         for f in x.fx {
+            if x.hw == 1 && f.kind == "umbral" { continue }
             let (side, side_len, wait) = if m.find(f.side) is .Some(d) { (rings[d].0, rings[d].1, if at > outs[d] { at - outs[d] } else { 0 }) } else { (0u64, 0u64, 0u64) }
             let lat = fx_latency(f, s.rate)
             for l in 0..x.lanes.len() {

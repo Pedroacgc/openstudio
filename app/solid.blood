@@ -9,6 +9,7 @@ pub extern service Solid {
     fn ink(id: u32, w: u32, h: u32, orders: [u8]) -> i32 = "bdawn_scene_print"
     fn draw(w: u32, h: u32, frame: [f32], items: [f32], wait: u32) -> u64 = "bdawn_scene_draw"
     fn took() -> u64 = "bdawn_scene_ns"
+    fn save(path: [u8]) -> i32 = "bdawn_scene_save"
 }
 
 /// Points of eight numbers (place, where it faces, place on its print) and the triangles between them.
@@ -198,7 +199,7 @@ fn flat_card() -> Shape {
 struct Spot { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, turn: f32 = 0.0, roll: f32 = 0.0, w: f32 = 1.0, h: f32 = 1.0, d: f32 = 1.0 }
 
 /// What a shape is made of. `kind`: 0 plain, 1 turned on a lathe, 2 brushed sideways, 3 wound tape, 4 wood,
-/// 5 crackled paint, 6 a paper lit from behind, 8 glass, 9 only glow.
+/// 5 crackled paint, 6 a paper lit from behind, 8 glass, 9 only glow, 10 only the light of its print.
 @derive(Copy)
 struct Skin {
     kind: u64 = 0
@@ -206,7 +207,7 @@ struct Skin {
     metal: f32 = 0.0
     rough: f32 = 0.5
     coat: f32 = 0.0
-    /// How far its brushed lines spread the light.
+    /// How far its brushed lines spread the light. Wood with any lies on its side.
     wide: f32 = 0.0
     glow: [f32; 3] = [0.0; 3]
     lit: f32 = 0.0
@@ -232,7 +233,7 @@ fn put(mut items: Vec<f32>, mesh: u64, at: Spot, skin: Skin) {
 struct Camera { yaw: f32 = 0.0, pitch: f32 = 0.0, far: f32 = 20.0, y: f32 = 0.0, aspect: f32 = 2.0, half: f32 = 0.2 }
 
 /// Right, up and back of the camera, and where it is.
-priv fn Camera.axes(c: Camera) -> ((f32, f32, f32), (f32, f32, f32), (f32, f32, f32), (f32, f32, f32)) {
+fn Camera.axes(c: Camera) -> ((f32, f32, f32), (f32, f32, f32), (f32, f32, f32), (f32, f32, f32)) {
     let (sy, cy, sp, cp) = (std.f32.sin(c.yaw), std.f32.cos(c.yaw), std.f32.sin(c.pitch), std.f32.cos(c.pitch))
     let back = (sy * cp, sp, cy * cp)
     ((cy, 0.0, -sy), (-sy * sp, cp, -cy * sp), back, (back.0 * c.far, c.y + back.1 * c.far, back.2 * c.far))

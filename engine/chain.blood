@@ -85,7 +85,7 @@ fn run_chain(floats: [f32], x: u64, c: Now, watch: u64, rings: u64, pool: u64, i
             } else { show = run_fx(floats[at..at + len], Now { late, ..c }, rings, from, size, mut state, mut w) }
             if floats[at + R_SEEN] != 0.0 { watch_it(mut state, watch, w, c.n, 2) }
             let kind = floats[at + R_KIND].to_u64()
-            if kind == K_COMP || kind == K_LIMIT || kind == K_DEESS || kind == K_GATE { held = 1.0 - (1.0 - held) * from_db(-std.f32.max(0.0, show)) }
+            if kind == K_COMP || kind == K_LIMIT || kind == K_DEESS || kind == K_GATE || (kind >= K_BOLT && kind <= K_GLUE) || kind == K_ROOF { held = 1.0 - (1.0 - held) * from_db(-std.f32.max(0.0, show)) }
         }
         late += floats[at + R_LATE].to_u64()
         at += len
@@ -255,6 +255,15 @@ priv fn run_kind(kind: u64, v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut 
         K_UTIL => run_util(v, c, h, o, mut z, mut w)
         K_TAMBORAZO | K_VOLT => run_tamborazo(kind == K_VOLT, v, c, h, o, mut z, mut w)
         K_PLUG => run_plug(v, c, h, o, mut z, mut w)
+        K_BULB => run_bulb(v, c, h, o, mut z, mut w)
+        K_BOLT => run_bolt(v, c, h, o, mut z, mut w)
+        K_GLOW => run_glow(v, c, h, o, mut z, mut w)
+        K_GLUE => run_glue(v, c, h, o, mut z, mut w)
+        K_TRIO => run_trio(v, c, h, o, mut z, mut w)
+        K_HORIZON => run_horizon(v, c, h, o, mut z, mut w)
+        K_ROOF => run_roof(v, c, h, o, mut z, mut w)
+        K_WITNESS => run_witness(v, c, h, o, mut z, w)
+        K_DOOR => run_door(v, c, h, o, mut z, mut w)
         _ => run_stft(kind, v, c, h, o, mut z, mut w)
     }
 }

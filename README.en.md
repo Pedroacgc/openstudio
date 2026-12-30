@@ -1,3 +1,5 @@
+<img src="site/icono.svg" width="88" alt="OpenStudio logo: four keys, red, orange, yellow and cream">
+
 # OpenStudio
 
 [Español](README.md) · [Website](https://openstudio.fronios.dev) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
@@ -13,7 +15,7 @@ An open source recording studio (DAW) that you can change to fit the way you wor
 
 - Multitrack recording with count-in, cycle, punch, takes and comping. Takes survive a crash.
 - Non-destructive editing, crossfades, automation and undo.
-- 26 built-in effects, including Carrete, a 3D tape machine, and two 3D drum machines with a step sequencer (Tamborazo 16 and Voltaje 16), plus LUFS metering and a mastering assistant.
+- 35 built-in effects, including Carrete, a 3D tape machine, a 3D rack of nine studio machines, and two 3D drum machines with a step sequencer (Tamborazo 16 and Voltaje 16), plus LUFS metering and a mastering assistant.
 - Audio Units from other makers, each in its own process.
 - Mixing and headphone mixes from a phone's browser.
 - A command line tool and an MCP server. An assistant's proposals wait for a person to approve them.

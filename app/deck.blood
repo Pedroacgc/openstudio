@@ -505,21 +505,24 @@ priv fn carry(secs: f64, each: f64, of: f64, plus: f32, all: f64) -> f32 {
 
 /// Size of the window of an effect, and height of its picture: Carrete takes more, because its picture is its controls.
 fn plugin_room(d: Desk, f: bdaw.Fx, vw: f32, vh: f32) -> (f32, f32, f32) {
-    let deck = (f.kind == "reel" && d.deck.state == 1) || bdaw.beat_box(f.kind)
+    let rack = bdaw.in_rack(f.kind) && d.rack.state == 1
+    let beat = bdaw.beat_box(f.kind)
+    let deck = rack || (f.kind == "reel" && d.deck.state == 1) || beat
     let w = std.f32.min(vw - 12.0, if deck { 1180.0 } else { 1080.0 })
     let h = std.f32.min(vh - 16.0, if deck { 790.0 } else { 680.0 })
     let bands = f.kind == "eq" || band_count(f) > 0
     let rows = rows_of(f, d.lens.band, w - 24.0).len()
     let need = (if deck { 1.0 } else { rows.to_f32() }) * 108.0 + 14.0 + (if bands || f.kind == "match" || f.kind == "au" || bdaw.beat_box(f.kind) { 40.0 } else { 0.0 })
     let gh = std.f32.max(std.f32.min(170.0, h * 0.34), h - 50.0 - need)
-    (w, h, if deck && !(bdaw.beat_box(f.kind) && (d.deck.flat || d.deck.state != 1)) { std.f32.min(gh, std.f32.max(170.0, (w - 24.0) * 0.6)) } else { gh })
+    (w, h, if deck && !(beat && (d.deck.flat || d.deck.state != 1)) { std.f32.min(gh, std.f32.max(170.0, (w - 24.0) * (if rack { 0.52 } else { 0.6 }))) } else { gh })
 }
 
 fn deck_picture() -> Option<ui.ExternalSlot> { ui.ExternalSlot.new(1) }
 
 /// Draws the machine for this window, when it is open. Runs once for every picture of the window.
 pub fn Desk.film(mut d: Desk, mut w: ui.Window) needs { Audio, Solid, ui.WindowHost, ui.MacUnsafeHost } {
-    let .Some(f) = d.the_fx(d.lens.id) else { d.deck.at = 0; return }
+    let .Some(f) = d.the_fx(d.lens.id) else { d.deck.at = 0; d.rack.at = 0; d.rack.last = []; return }
+    if bdaw.in_rack(f.kind) { d.film_rack(mut w); return }
     let beat = bdaw.beat_box(f.kind)
     if (f.kind != "reel" && !beat) || d.deck.state == 2 { return }
     if d.deck.state == 0 {

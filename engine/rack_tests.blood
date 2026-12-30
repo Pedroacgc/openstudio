@@ -1,0 +1,266 @@
+/// Measures the machines of the rack one by one: curves, times, harmonics, sums and ceilings, and that
+/// what decides how you listen never reaches a file.
+namespace bdaw
+
+priv fn tone_gain(f: Fx, hz: f64, amp: f64) -> f64 {
+    let b = Line.new([f.clone()], 128)
+    let x = b.run(sine(hz, amp, 48000), sine(hz, amp, 48000)).0
+    part(x, 24000, 47900, hz) - gain_to_db(amp)
+}
+priv fn harmonic(f: Fx, hz: f64, amp: f64, k: f64) -> f64 {
+    let b = Line.new([f.clone()], 128)
+    let x = b.run(sine(hz, amp, 48000), sine(hz, amp, 48000)).0
+    part(x, 24000, 47900, hz * k) - part(x, 24000, 47900, hz)
+}
+/// A tone that is quiet, loud from `on` to `off` and quiet again.
+priv fn hit(hz: f64, low: f64, high: f64, n: u64, on: u64, off: u64) -> Vec<f32> {
+    [(std.f64.sin(i.to_f64() * hz * std.f64.TAU / 48000.0) * (if i >= on && i < off { high } else { low })).to_f32() for i in 0..n]
+}
+/// Gain in dB at sample `at`, from the loudest value of a wave around it.
+priv fn gain_at(x: Vec<f32>, y: Vec<f32>, at: u64, late: u64, w: u64) -> f64 { gain_to_db(top_of(y.slice(at + late, at + late + w))) - gain_to_db(top_of(x.slice(at, at + w))) }
+
+test "Bulbo follows its curves, and lifting and lowering the lows leaves a hollow above them" {
+    let f = Fx.fresh("bulbo").with("warm", 0.0).with("low_up", 6.0).with("low_down", 6.0).with("high_up", 5.0).with("high_down", 2.0)
+    for hz in [25.0f64, 60.0, 150.0, 400.0, 1000.0, 5000.0, 10000.0, 16000.0] {
+        let (got, want) = (tone_gain(f, hz, 0.05), bulb_db(f, 48000, hz))
+        if !near(got, want, 0.1) { dbg("$hz $got $want") }
+        assert near(got, want, 0.1)
+    }
+    assert bulb_db(f, 48000, 25.0) > 1.0 && bulb_db(f, 48000, 200.0) < -1.0 && bulb_db(f, 48000, 1000.0).abs() < 1.0
+    // At rest it is flat up to the last octave, even with its valves on.
+    for hz in [20.0f64, 100.0, 1000.0, 10000.0, 20000.0] { let g = tone_gain(Fx.fresh("bulbo"), hz, 0.05); if g.abs() > 0.1 { dbg("$hz $g") }; assert g.abs() <= 0.1 }
+}
+test "the valves of Bulbo lead with the second harmonic and fold nothing back" {
+    let f = Fx.fresh("bulbo").with("warm", 1.0)
+    let (two, three) = (harmonic(f, 1000.0, 0.178, 2.0), harmonic(f, 1000.0, 0.178, 3.0))
+    let hot = harmonic(f.with("drive", 12.0), 1000.0, 0.178, 2.0)
+    // 9 kHz: its fifth harmonic would come back at 3 kHz.
+    let fold = harmonic(f.with("drive", 12.0), 9000.0, 0.35, 1.0 / 3.0)
+    dbg("Bulbo a 0 VU: segundo $two, tercero $three, empujado 12 dB $hot, falsos $fold")
+    assert two > -48.0 && two < -30.0 && three < two - 6.0 && hot > two + 8.0 && fold < -70.0
+    // The iron gives in to the lows first.
+    for a in [0.1f64, 0.25, 0.7] { let line = "hierro a $a:"; for hz in [30.0f64, 60.0, 1000.0] { line = "$line ${harmonic(f, hz, a, 3.0)}" }; dbg(line) }
+    assert harmonic(f, 30.0, 0.25, 3.0) > harmonic(f, 1000.0, 0.25, 3.0) + 3.0
+}
+
+test "Relámpago is as quick as it says and its ratios hold" {
+    // Steady sound far over its threshold: more input, less output than input.
+    let got: Vec<f64> = []
+    for r in 0..5u64 {
+        let f = Fx.fresh("relampago").with("in", 0.0).with("level", 0.0).with("ratio", r.to_f64()).with("attack", 7.0).with("release", 3.0)
+        got.push((tone_gain(f, 1000.0, 0.8) + gain_to_db(0.8)) - (tone_gain(f, 1000.0, 0.4) + gain_to_db(0.4)))
+    }
+    dbg("Relámpago, 6 dB más de entrada salen: $got")
+    assert got[0] > 1.0 && got[0] < 2.2 && got[1] < got[0] && got[3] < 0.8
+    // Quiet sound passes with the gain of its knobs.
+    assert near(tone_gain(Fx.fresh("relampago"), 1000.0, 0.01), 3.0, 0.15)
+    // At its quickest the first crest is already held, and at its slowest it gets through.
+    let x = hit(2000.0, 0.01, 0.9, 48000, 24000, 36000)
+    let first: Vec<f64> = []
+    for a in [7.0f64, 1.0] { let b = Line.new([Fx.fresh("relampago").with("in", 0.0).with("level", 0.0).with("ratio", 3.0).with("attack", a)], 64); first.push(gain_at(x, b.run(x, x).0, 24000, 16, 24)) }
+    dbg("Relámpago, primera cresta con ataque 7 y 1: $first")
+    assert first[0] < -7.0 && first[1] > -5.0
+    assert near(bolt_attack(1.0), 0.0008, 0.000001) && near(bolt_attack(7.0), 0.00002, 0.0000001) && near(bolt_release(1.0), 1.1, 0.001) && near(bolt_release(7.0), 0.05, 0.0001)
+}
+test "all the buttons of Relámpago are dirtier, and nothing folds back" {
+    let f = Fx.fresh("relampago").with("in", 12.0)
+    let (calm, all) = (harmonic(f, 1000.0, 0.3, 3.0), harmonic(f.with("ratio", 4.0), 1000.0, 0.3, 3.0))
+    let fold = harmonic(f.with("ratio", 4.0).with("attack", 1.0), 9000.0, 0.3, 1.0 / 3.0)
+    dbg("Relámpago: tercero $calm, con todos $all, falsos $fold")
+    assert calm < -40.0 && all > calm + 6.0 && fold < -60.0
+}
+
+test "Luciérnaga lets go in two steps, and slower the longer it was lit" {
+    let f = Fx.fresh("luciernaga").with("red", 6.0).with("warm", 0.0)
+    let left: Vec<(f64, f64)> = []
+    for secs in [1u64, 8] {
+        let end = 24000 + secs * 48000
+        let x = hit(500.0, 0.01, 0.6, end + 96000, 24000, end)
+        let b = Line.new([f.clone()], 64)
+        let y = b.run(x, x).0
+        let held = gain_at(x, y, end - 480, 16, 96)
+        // Share of the reduction that is left after 60 ms and after a second.
+        left.push((gain_at(x, y, end + 2880, 16, 96) / held, gain_at(x, y, end + 48000, 16, 96) / held))
+    }
+    dbg("Luciérnaga, lo que queda a 60 ms y a 1 s: $left")
+    assert left[0].0 > 0.3 && left[0].0 < 0.65 && left[1].1 > left[0].1 + 0.1 && left[1].1 < 0.6
+    // It needs some milliseconds to light up, so hits get through.
+    let x = hit(1000.0, 0.01, 0.6, 48000, 24000, 47000)
+    let pass = Line.new([f.clone()], 64)
+    let y = pass.run(x, x).0
+    assert gain_at(x, y, 24000, 16, 48) > gain_at(x, y, 40000, 16, 48) + 4.0
+    // Limiting holds more than compressing, and emphasis hears the highs.
+    let loud_one = tone_gain(f, 500.0, 0.5)
+    assert tone_gain(f.with("mode", 1.0), 500.0, 0.5) < loud_one - 2.0
+    assert tone_gain(f.with("bright", 1.0), 8000.0, 0.2) < tone_gain(f, 8000.0, 0.2) - 2.0 && near(tone_gain(f.with("bright", 1.0), 100.0, 0.2), tone_gain(f, 100.0, 0.2), 0.5)
+}
+
+test "Pegamento keeps its ratio, spares the lows and lets go by itself" {
+    for r in [(1u64, 2.0f64), (2, 4.0), (3, 10.0)] {
+        // Slow release, so it follows the crests and not the wave.
+        let f = Fx.fresh("pegamento").with("ratio", r.0.to_f64()).with("threshold", -24.0).with("attack", 1.0).with("release", 3.0)
+        let d = (tone_gain(f, 1000.0, 0.8) + gain_to_db(0.8)) - (tone_gain(f, 1000.0, 0.4) + gain_to_db(0.4))
+        if !near(d, 6.02 / r.1, 0.25) { dbg("Pegamento ${r.1}: $d") }
+        assert near(d, 6.02 / r.1, 0.25)
+    }
+    let f = Fx.fresh("pegamento").with("threshold", -24.0).with("sc_low", 200.0)
+    assert tone_gain(f, 45.0, 0.5) > -1.0 && tone_gain(f, 1000.0, 0.5) < -5.0
+    // Clean: what bends a tone is under a thousandth.
+    assert harmonic(Fx.fresh("pegamento").with("threshold", -24.0).with("release", 3.0), 1000.0, 0.5, 3.0) < -60.0
+    // It adds no delay, and nothing under its threshold.
+    let b = Line.new([Fx.fresh("pegamento")], 64)
+    let x = noise(0.05, 24000, 4)
+    let y = b.run(x, x).0
+    for i in 0..24000u64 - 64 { assert (x[i] - y[i]).abs() < 0.00001 }
+}
+
+test "the bands of Trío add up to the original and each one works alone" {
+    let open = Fx.fresh("trio").with("low_threshold", 0.0).with("mid_threshold", 0.0).with("high_threshold", 0.0)
+    for hz in [40.0f64, 160.0, 700.0, 3500.0, 12000.0] { for mix in [1.0f64, 0.5] {
+        let g = tone_gain(open.with("blend", mix), hz, 0.05)
+        if g.abs() > 0.05 { dbg("$hz $mix $g") }
+        assert g.abs() <= 0.05
+    } }
+    let f = open.with("low_threshold", -30.0).with("ratio", 3.0)
+    assert tone_gain(f, 60.0, 0.5) < -10.0 && tone_gain(f, 1000.0, 0.5).abs() < 0.2 && tone_gain(f, 9000.0, 0.5).abs() < 0.2
+    // Alone, the others are silent.
+    let solo = open.with("mid_state", 1.0)
+    assert tone_gain(solo, 700.0, 0.1).abs() < 0.3 && tone_gain(solo, 40.0, 0.1) < -40.0 && tone_gain(solo, 14000.0, 0.1) < -40.0
+}
+
+test "whatever Horizonte does, the sum of both sides stays as it was" {
+    let (l, r) = (noise(0.2, 48000, 4), noise(0.2, 48000, 9))
+    for f in [Fx.fresh("horizonte").with("width", 2.0).with("air", 6.0), Fx.fresh("horizonte").with("width", 0.0), Fx.fresh("horizonte").with("bloom", 1.0).with("guard", 1.0)] {
+        let pass = Line.new([f.clone()], 64)
+        let (x, y) = pass.run(l, r)
+        for i in 0..47000u64 { assert (x[i] + y[i] - l[i] - r[i]).abs() < 0.0001 }
+    }
+    // Under the corner only the middle is left, and over it nothing moves.
+    let f = Fx.fresh("horizonte").with("mono", 150.0)
+    for q in [(40.0f64, -100.0f64, -35.0f64), (2000.0, -0.3, 0.3)] {
+        let a = sine(q.0, 0.2, 48000)
+        let b: Vec<f32> = [0.0 - v for v in a]
+        let pass = Line.new([f.clone()], 64)
+        let (x, y) = pass.run(a, b)
+        let d = half(x, y, -1.0) - half(a, b, -1.0)
+        assert d > q.1 && d < q.2
+    }
+    assert tone_gain(f, 150.0, 0.2).abs() < 0.05
+    // A sound with one side comes out with two that are not the same.
+    let m = noise(0.2, 48000, 3)
+    let b = Line.new([Fx.fresh("horizonte").with("bloom", 0.7)], 64)
+    let _ = b.run(m, m)
+    assert b.show(0, WIDE_ALIKE) < 0.9 && b.show(0, WIDE_ALIKE) > 0.0
+    // Sides that fight are brought closer.
+    let against: Vec<f32> = [0.0 - m[i] * 0.8 + l[i] * 0.2 for i in 0..48000]
+    let (free, calm) = (Line.new([Fx.fresh("horizonte").with("width", 1.5)], 64), Line.new([Fx.fresh("horizonte").with("width", 1.5).with("guard", 1.0)], 64))
+    let _ = free.run(m, against)
+    let _ = calm.run(m, against)
+    assert calm.show(0, WIDE_NOW) < free.show(0, WIDE_NOW) * 0.5
+}
+
+test "nothing passes Techo, not even between samples" {
+    let l = noise(0.5, 48000, 5)
+    for i in 0..48000u64 { l[i] = l[i] * (if i % 6000 < 900 { 1.0 } else { 0.15 }) + (if i / 27 % 2 == 0 { 0.2 } else { -0.2 }) }
+    let probe: Vec<f32> = Vec.filled(OVER_TABLE + 32, 0.0)
+    over_table(mut probe, 0)
+    for style in 0..3u64 { for c in [-0.1f64, -1.0, -3.0] {
+        let b = Line.new([Fx.fresh("techo").with("push", 18.0).with("ceiling", c).with("style", style.to_f64())], 64)
+        let x = b.run(l, l).0
+        let (a, t) = (gain_to_db(top_of(x)), gain_to_db(true_top(probe, x)))
+        if a > c + 0.01 || t > c + 0.1 { dbg("Techo $style $c: muestras $a, real $t") }
+        assert a <= c + 0.01 && t <= c + 0.1 && b.show(0, RACK_HELD) > 3.0
+    } }
+}
+
+test "Testigo reads what the standard says and changes nothing" {
+    // Music that changes: loud, quiet, silence. Against the meter of the studio, which works with twice the precision.
+    let x: Vec<f32> = []
+    let raw = noise(0.4, 48000 * 24, 8)
+    for i in 0..raw.len() { let s = i / 48000; x.push(raw[i] * (if s % 8 < 4 { 1.0 } else if s % 8 < 7 { 0.2 } else { 0.0 }) + (std.f64.sin(i.to_f64() * 0.0065) * 0.1).to_f32()) }
+    let b = Line.new([Fx.fresh("testigo")], 128)
+    let (y, _r) = b.run(x, x)
+    for i in 0..y.len() { assert y[i] == x[i] }
+    let probe: Vec<f32> = Vec.filled(OVER_TABLE + 32, 0.0)
+    over_table(mut probe, 0)
+    let m = Loudness.new(48000)
+    m.add(y, y)
+    let q = m.report()
+    let told: Vec<f64> = [b.show(0, k) for k in 0..7]
+    dbg("Testigo $told contra $q")
+    assert near(told[0], q.moment, 0.15) && near(told[1], q.short, 0.15) && near(told[2], q.whole, 0.1) && near(told[3], q.range, 0.3) && near(told[4], gain_to_db(true_top(probe, x)), 0.05) && near(q.peak, told[4], 0.05) && told[5] > 0.999 && near(told[6], 24.0, 0.2)
+    // The signal of the standard: 1 kHz at -20 dBFS on both sides is -20 LUFS.
+    let c = Line.new([Fx.fresh("testigo")], 64)
+    let _ = c.run(sine(997.0, 0.1, 240000), sine(997.0, 0.1, 240000))
+    assert near(c.show(0, TOLD_WHOLE), -20.0, 0.1)
+}
+
+/// Main output with one track that plays `x`, and the effects given.
+priv fn desk_of(fx: Vec<Fx>, n: u64) -> Plan fails { PlanError } {
+    let s = Session.starter("u", "u")
+    s.mix.click = false
+    let own: Vec<Fx> = []
+    let page: u64 = 0
+    for f in fx { let g = f.clone(); g.id = own.len() + 1; g.state = page; page += pages(g, 48000); own.push(move g) }
+    s.mix.strips = [Strip { id: "master", name: "m", kind: "master", slot: 0, hw: 1, fx: own }, Strip { id: "t", name: "t", kind: "track", slot: 1, out: "master", wide: true }]
+    s.mix.clips = [Clip { id: "c", strip: "t", take: 1, file: "f", start: 0, frames: n }]
+    build_plan(s, Transport { play: true }, ["master"], [MediaRef { file: "f", offset: 0, frames: n, wide: true }], 1)?
+}
+/// What goes to the speakers and what goes to files, left side.
+priv fn both_ways(p: Plan, x: Vec<f32>, n: u64) -> (Vec<f32>, Vec<f32>) {
+    let media = x.clone()
+    for v in x { media.push(v) }
+    let r = Rig.new(n)
+    let (hw, tap): (Vec<f32>, Vec<f32>) = ([], [])
+    for _k in 0..x.len() / n { assert r.block(p, media, []) == 0; for i in 0..n { hw.push(r.hw[i]); tap.push(r.taps[i]) } }
+    (hw, tap)
+}
+
+test "Umbral changes what you hear and never what is saved" {
+    let x = sine(1000.0, 0.25, 48000)
+    let still = both_ways(desk_of([], 48000)?, x, 64)
+    for f in [Fx.fresh("umbral").with("volume", -12.0), Fx.fresh("umbral").with("dim", 1.0), Fx.fresh("umbral").with("cut", 1.0), Fx.fresh("umbral").with("speakers", 2.0)] {
+        let (hw, tap) = both_ways(desk_of([f.clone()], 48000)?, x, 64)
+        for i in 0..tap.len() { assert tap[i] == still.1[i] }
+        let d = loud(hw, 24000, 47000) - loud(tap, 24000, 47000)
+        if f.at("volume") < 0.0 { assert near(d, -12.0, 0.02) } else if f.at("dim") > 0.5 { assert near(d, -20.0, 0.02) } else if f.at("cut") > 0.5 { assert d < -100.0 } else { assert d.abs() < 6.0 && d.abs() > 0.2 }
+    }
+    // Small speakers have no lows.
+    for q in [(1u64, 40.0f64), (2, 150.0)] { assert tone_gain(Fx.fresh("umbral").with("speakers", q.0.to_f64()), q.1, 0.2) < -15.0 }
+    let m = Line.new([Fx.fresh("umbral").with("mono", 1.0)], 64)
+    let (l, r) = m.run(noise(0.2, 24000, 2), noise(0.2, 24000, 7))
+    for i in 0..23000u64 { assert (l[i] - r[i]).abs() < 0.000001 }
+}
+test "Sin rack puts the untouched sound in place at the same time, and just as loud when asked" {
+    let x = noise(0.1, 96000, 3)
+    let chain: Vec<Fx> = [Fx.fresh("bulbo").with("low_up", 4.0), Fx.fresh("techo").with("push", 6.0)]
+    for even in [0.0f64, 1.0] {
+        let all: Vec<Fx> = [f.clone() for f in chain]
+        all.push(Fx.fresh("umbral").with("raw", 1.0).with("even", even))
+        let p = desk_of(all, 96000)?
+        let (hw, tap) = both_ways(p, x, 64)
+        let late = p.ints[H_DOOR_LATE]
+        assert late == OVER_DELAY + 240 + PEAK_DELAY
+        if even == 0.0 { for i in 48000..95000u64 { assert (hw[i] - x[i - late]).abs() < 0.0001 } } else { assert near(loud(hw, 60000, 95000), loud(tap, 60000, 95000), 0.3) }
+        assert loud(tap, 60000, 95000) > loud(x, 60000, 95000) + 4.0
+    }
+}
+test "Umbral goes on the main output, once, and stays when the chain changes" {
+    let st = Studio.new(Session.starter("a", "a"))
+    assert ask(mut st, "1", op("fx_add", Args { targets: ["voz"], fx: "umbral" })).code == "wrong_place"
+    assert ask(mut st, "2", op("fx_add", Args { targets: ["master"], fx: "umbral" })).ok
+    assert ask(mut st, "3", op("fx_add", Args { targets: ["master"], fx: "umbral" })).code == "wrong_place"
+    assert ask(mut st, "4", op("chain_set", Args { targets: ["master"], chain: ["techo push=3"] })).ok
+    let i = st.session.mix.find("master").unwrap_or(0)
+    assert st.session.mix.strips[i].fx.len() == 2 && st.session.mix.strips[i].fx[1].kind == "umbral"
+}
+test "the whole rack runs without taking memory" {
+    let all: Vec<Fx> = [Fx.fresh(k) for k in RACK]
+    let p = desk_of(all, 48000)?
+    let x = noise(0.2, 96000, 3)
+    let r = Rig.new(64)
+    let _ = r.block(p, x, [])
+    let before = std.perf.heap_allocs()
+    for _k in 0..600u64 { let _ = r.block(p, x, []) }
+    assert std.perf.heap_allocs() == before
+}

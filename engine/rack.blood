@@ -1,0 +1,711 @@
+/// The machines of the rack: seven that shape the sound, one that measures it and one that decides
+/// how you hear it. Each works out what the parts of its kind of machine do, from published theory.
+/// Runs on the audio thread. None of them imitates the machine of any maker, and every number was
+/// chosen here and is checked by `rack_tests.blood`.
+///
+/// Valves and transistors work at four times the rate. Where the part that bends the sound is small,
+/// only what it adds goes through the filters of the oversampling, so the rest stays untouched.
+namespace bdaw
+
+/// Memory of most of them: numbers that move, the table and lines of the oversampling, eight filters
+/// and a crossover.
+priv const RK_TAB: u64 = 64
+priv const RK_OVER: u64 = RK_TAB + OVER_TABLE
+priv const RK_BANDS: u64 = RK_OVER + 2 * OVER_LEN
+priv const RK_SPLIT: u64 = RK_BANDS + 8 * EQ_BAND_LEN
+const RACK_LEN: u64 = RK_SPLIT + SPLIT_LEN
+
+// What the window reads of the ones that hold the sound back: decibels, what comes in and what goes out.
+pub const RACK_HELD: u64 = 0
+pub const RACK_IN: u64 = 1
+pub const RACK_OUT: u64 = 2
+/// How bright the lamp of Luciérnaga is, and how warm its cell got.
+pub const RACK_GLOW: u64 = 3
+pub const RACK_HEAT: u64 = 4
+
+/// A valve that rests at `b` with `x` on its grid. A gain of one for quiet sound; it gives in softly,
+/// sooner on one side, which is where its even harmonics come from.
+@inline
+priv fn valve(x: f32, b: f32) -> f32 { let t = soft(b); (soft(x + b) - t) / (1.0 - t * t) }
+
+/// Both channels at `w` through a valve pushed `d`, and through the iron of its transformer: the lower
+/// the note, the more it fills the core. `iron` from 0 to 1. Comes out `OVER_DELAY` samples late.
+priv fn valve_stage(d0: f32, d1: f32, b: f32, iron: f32, c: Now, o: u64, mut z: [f32], mut w: [f32]) {
+    let n = c.n
+    let pos = z[o].to_u64()
+    let core = 1.0 - std.f32.exp(-6.2831853 * 40.0 / c.rate)
+    for ch in 0..2u64 {
+        let m = o + RK_OVER + ch * OVER_LEN
+        let flux = z[o + 2 + ch]
+        let step = (d1 - d0) / n.to_f32()
+        let d = d0
+        for i in 0..n {
+            d += step
+            let k = (pos + i) & 15
+            let was = z[m + k]
+            z[m + k] = w[ch * n + i]
+            let x = over_up(o + RK_TAB, z, m, k)
+            let e: [f32; 4] = [0.0; 4]
+            if d > 0.0001 { for t in 0..4u64 { e[t] = valve(x[t] * d, b) / d - x[t] } }
+            let y = was + over_down(o + RK_TAB, mut z, m + 16, pos + i, e)
+            flux += (y - flux) * core
+            let f = flux * 1.6
+            w[ch * n + i] = y - iron * f * f * f / (1.0 + f * f)
+        }
+        z[o + 2 + ch] = flux
+    }
+    z[o] = ((pos + n) & 0xFFFF).to_f32()
+}
+
+/// Mean of both channels as a needle shows it, in VU: 0 is a sine of -18 dBFS.
+@inline
+priv fn needle_in(at: u64, from: u64, c: Now, mut z: [f32], w: [f32]) -> f32 {
+    let k = pace(130.0, c.rate, 1.0)
+    let (a, b) = (z[at], z[at + 1])
+    for i in 0..c.n { a += ((w[from + i].abs() + w[from + c.n + i].abs()) * 0.5 - a) * k; b += (a - b) * k }
+    z[at] = a
+    z[at + 1] = b
+    std.f32.max(-60.0, to_db(b / 0.11333))
+}
+
+// ---- Bulbo: a passive equaliser with valves behind it
+
+/// The four curves of Bulbo as shape, order, Hz, dB and width. Lifting and lowering the lows at once
+/// does not cancel out: the cut starts higher, so it leaves a hollow over the note that was lifted.
+pub fn bulb_curves(low: u64, up: f64, down: f64, high: u64, wide: f64, bright: f64, cut: u64, dark: f64) -> [[f64; 5]; 4] {
+    let lf = [20.0f64, 30.0, 60.0, 100.0][low]
+    let hf = [3000.0f64, 4000.0, 5000.0, 8000.0, 10000.0, 12000.0, 16000.0][high]
+    let (g, a, t) = (1.35 * up, 1.05 * down, 1.6 * dark)
+    [
+        [1.0, 1.0, lf * std.f64.pow(10.0, g / 40.0), g, 1.0], [1.0, 1.0, lf * 2.0 * std.f64.pow(10.0, a / 40.0), -a, 1.0]
+        // Narrow it reaches higher, as the coil of a real one does.
+        [0.0, 2.0, hf, bright * (1.75 - 0.55 * wide), 2.6 * std.f64.pow(0.16, wide)], [3.0, 1.0, [5000.0f64, 10000.0, 20000.0][cut] * 0.55 * std.f64.pow(10.0, t / 40.0), -t, 1.0]
+    ]
+}
+/// Its response in dB at `hz`, for the drawing and the tests.
+pub fn bulb_db(f: Fx, rate: u64, hz: f64) -> f64 {
+    let v = f.values
+    let sum = 0.0
+    for s in bulb_curves(v[V0].to_u64(), v[V0 + 1], v[V0 + 2], v[V0 + 3].to_u64(), v[V0 + 4], v[V0 + 5], v[V0 + 6].to_u64(), v[V0 + 7]) {
+        let c: [f64; 40] = [0.0; 40]
+        let n = design(s[0].to_u64(), rate.to_f64(), s[2], s[3], s[4], s[1].to_u64(), mut c)
+        for i in 0..n { sum += section_db(c, i * 5, std.f64.TAU * hz / rate.to_f64()) }
+    }
+    sum
+}
+
+fn run_bulb(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let a = V0
+    let (drive, warm) = (from_db(v[a + 8]), v[a + 9])
+    if first_time(mut z, h) { over_table(mut z, o + RK_TAB); z[o + 1] = drive; z[o + 4] = warm }
+    z[h + Z_SHOW + RACK_IN] = needle_in(o + 8, 0, c, mut z, w)
+    let (d0, k0) = (z[o + 1], z[o + 4])
+    let k = pace(12.0, c.rate, c.n.to_f32())
+    z[o + 1] += (drive - d0) * k
+    z[o + 4] += (warm - k0) * k
+    let set = bulb_curves(v[a].to_u64(), v[a + 1].to_f64(), v[a + 2].to_f64(), v[a + 3].to_u64(), v[a + 4].to_f64(), v[a + 5].to_f64(), v[a + 6].to_u64(), v[a + 7].to_f64())
+    for b in 0..4u64 {
+        let m = o + RK_BANDS + b * EQ_BAND_LEN
+        band_design(set[b][0].to_f32(), set[b][1].to_u64(), set[b][2].to_f32(), set[b][3].to_f32(), set[b][4].to_f32(), k, c.rate, m, mut z)
+        for ch in 0..2u64 { band_run(m, ch, ch * c.n, (ch + 1) * c.n, mut z, mut w) }
+    }
+    // What the coils take away the valves give back, and that is where the colour comes from.
+    valve_stage(d0 * k0 * 0.9, z[o + 1] * z[o + 4] * 0.9, 0.16, 0.35 * z[o + 4] * std.f32.min(4.0, z[o + 1]), c, o, mut z, mut w)
+    dc_out(o + 12, c, mut z, mut w)
+    z[h + Z_SHOW + RACK_OUT] = needle_in(o + 10, 0, c, mut z, w)
+    z[h + Z_SHOW + RACK_GLOW] = unit((z[h + Z_SHOW + RACK_IN] + v[a + 8] + 20.0) / 26.0) * z[o + 4]
+    0.0
+}
+
+// ---- Relámpago: a transistor as a resistor, the quickest there is
+
+/// Seconds for each place of its two time knobs, which turn towards quicker as they always did.
+pub fn bolt_attack(x: f64) -> f64 { 0.0008 * std.f64.pow(0.025, (x - 1.0) / 6.0) }
+pub fn bolt_release(x: f64) -> f64 { 1.1 * std.f64.pow(0.05 / 1.1, (x - 1.0) / 6.0) }
+/// It has no knob for this: more input is more compression.
+priv const BOLT_AT: f32 = -16.0
+
+fn run_bolt(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let tab = o + RK_TAB
+    let (gi, go) = (from_db(v[a]), from_db(v[a + 1]))
+    if first_time(mut z, h) { over_table(mut z, tab); z[o + 1] = gi; z[o + 2] = go }
+    let mode = v[a + 4].to_u64()
+    let all = mode == 4
+    let slope = 1.0 - 1.0 / [4.0f32, 8.0, 12.0, 20.0, 20.0][mode]
+    let knee = [8.0f32, 6.5, 5.0, 3.5, 2.0][mode]
+    let quick = c.rate * 4.0
+    let (att, rel) = (bolt_attack(v[a + 2].to_f64()).to_f32() * 1000.0 * (if all { 1.6 } else { 1.0 }), bolt_release(v[a + 3].to_f64()).to_f32() * 1000.0)
+    let (ka, kr, sa, sr) = (pace(att, quick, 1.0), pace(rel * (if all { 0.5 } else { 1.0 }), quick, 1.0), pace(250.0, quick, 1.0), pace(rel * 2.2, quick, 1.0))
+    // All the buttons at once: the transistor leaves its quiet region.
+    let d: f32 = if all { 0.75 } else { 0.18 }
+    let low = v[a + 5] > 20.5
+    let kl = 1.0 - std.f32.exp(-6.2831853 * v[a + 5] / quick)
+    let glide = c.coef
+    let pos = z[o].to_u64()
+    z[h + Z_SHOW + RACK_IN] = needle_in(o + 8, 0, c, mut z, w) + v[a]
+    let (e, slow, g1, g2) = (z[o + 4], z[o + 5], z[o + 1], z[o + 2])
+    let (l0, l1) = (z[o + 6], z[o + 7])
+    let worst: f32 = 0.0
+    let (m0, m1) = (o + RK_OVER, o + RK_OVER + OVER_LEN)
+    for i in 0..n {
+        g1 += (gi - g1) * glide
+        g2 += (go - g2) * glide
+        let k = (pos + i) & 15
+        z[m0 + k] = w[i] * g1
+        z[m1 + k] = w[n + i] * g1
+        let (x, y) = (over_up(tab, z, m0, k), over_up(tab, z, m1, k))
+        let side = std.f32.max(w[4 * n + i].abs(), w[5 * n + i].abs()) * g1
+        for t in 0..4u64 {
+            let (p, q) = (x[t], y[t])
+            if low { l0 += (p - l0) * kl; l1 += (q - l1) * kl; p -= l0; q -= l1 }
+            let want = over_knee(to_db(if c.side { side } else { std.f32.max(p.abs(), q.abs()) }) - BOLT_AT, knee) * slope
+            // What stays pressed for long takes longer to let go.
+            let long = want * 0.35
+            slow += (long - slow) * (if long > slow { sa } else { sr })
+            let f = std.f32.max(0.0, want - slow)
+            e += (f - e) * (if f > e { ka } else { kr })
+            let gr = e + slow
+            worst = std.f32.max(worst, gr)
+            let g = from_db(-gr)
+            // The more it holds, the further the transistor is from being a plain resistor.
+            let bias = 0.04 + 0.22 * (1.0 - g)
+            x[t] = valve(x[t] * g * d, bias) / d
+            y[t] = valve(y[t] * g * d, bias) / d
+        }
+        w[i] = over_down(tab, mut z, m0 + 16, pos + i, x) * g2
+        w[n + i] = over_down(tab, mut z, m1 + 16, pos + i, y) * g2
+    }
+    z[o] = ((pos + n) & 0xFFFF).to_f32()
+    z[o + 4] = e; z[o + 5] = slow; z[o + 1] = g1; z[o + 2] = g2; z[o + 6] = l0; z[o + 7] = l1
+    top_back(c, o + RK_BANDS, mut z, mut w)
+    dc_out(o + 12, c, mut z, mut w)
+    z[h + Z_SHOW] = worst
+    z[h + Z_SHOW + RACK_OUT] = needle_in(o + 10, 0, c, mut z, w)
+    worst
+}
+/// Gives back what the filters of the oversampling take from the last tones.
+priv fn top_back(c: Now, m: u64, mut z: [f32], mut w: [f32]) {
+    if c.rate >= 50000.0 { return }
+    band_design(0.0, 2, 20000.0, 3.5, 5.0, 1.0, c.rate, m, mut z)
+    for ch in 0..2u64 { band_run(m, ch, ch * c.n, (ch + 1) * c.n, mut z, mut w) }
+}
+
+// ---- Luciérnaga: a lamp that lights a cell
+
+fn run_glow(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let hold = v[a + 2] > 0.5
+    let thr = -4.0 - 3.4 * v[a]
+    let (slope, knee): (f32, f32) = if hold { (0.92, 6.0) } else { (0.68, 14.0) }
+    let gain = from_db(v[a + 1])
+    if first_time(mut z, h) { over_table(mut z, o + RK_TAB); z[o + 1] = gain; z[o + 7] = v[a + 4] }
+    z[h + Z_SHOW + RACK_IN] = needle_in(o + 8, 0, c, mut z, w)
+    let s = STEP.to_f32()
+    let (rms, ka, kr, sa, kh) = (pace(4.0, c.rate, 1.0), pace(10.0, c.rate, s), pace(60.0, c.rate, s), pace(350.0, c.rate, s), pace(4000.0, c.rate, s))
+    let (f, slow, heat, lev) = (z[o + 4], z[o + 5], z[o + 6], z[o + 16])
+    // The cell remembers: the longer it was lit, the lazier it goes dark.
+    let sr = pace(500.0 + 3500.0 * std.f32.min(1.0, heat / 8.0), c.rate, s)
+    let more = v[a + 3] * 2.0
+    let kp = 1.0 - std.f32.exp(-6.2831853 * 1200.0 / c.rate)
+    let (p0, p1) = (z[o + 17], z[o + 18])
+    let g = z[o + 1]
+    let now = from_db(-z[o + 19]) * g
+    let worst: f32 = 0.0
+    let i: u64 = 0
+    while i < n {
+        let e = std.num.min(n, i + STEP)
+        for k in i..e {
+            let (x, y) = (w[4 * n + k], w[5 * n + k])
+            // With emphasis it sees the highs more than the lows.
+            p0 += (x - p0) * kp
+            p1 += (y - p1) * kp
+            x += (x - p0) * more
+            y += (y - p1) * more
+            lev += (std.f32.max(x * x, y * y) - lev) * rms
+        }
+        let want = over_knee(0.5 * to_db(2.0 * lev) - thr, knee) * slope
+        f += (want - f) * (if want > f { ka } else { kr })
+        let long = want * 0.5
+        slow += (long - slow) * (if long > slow { sa } else { sr })
+        heat += (want - heat) * kh
+        let gr = std.f32.max(f, slow)
+        worst = std.f32.max(worst, gr)
+        g += (gain - g) * (1.0 - std.f32.exp(-(e - i).to_f32() * 1000.0 / (10.0 * c.rate)))
+        let to = from_db(-gr) * g
+        let step = (to - now) / (e - i).to_f32()
+        for k in i..e { now += step; w[k] = w[k] * now; w[n + k] = w[n + k] * now }
+        z[o + 19] = gr
+        i = e
+    }
+    z[o + 1] = g; z[o + 4] = f; z[o + 5] = slow; z[o + 6] = heat; z[o + 16] = lev; z[o + 17] = p0; z[o + 18] = p1
+    let was = z[o + 7]
+    z[o + 7] += (v[a + 4] - was) * pace(12.0, c.rate, n.to_f32())
+    valve_stage(was * 0.55, z[o + 7] * 0.55, 0.2, 0.2 * z[o + 7], c, o, mut z, mut w)
+    dc_out(o + 12, c, mut z, mut w)
+    z[h + Z_SHOW] = worst
+    z[h + Z_SHOW + RACK_OUT] = needle_in(o + 10, 0, c, mut z, w)
+    z[h + Z_SHOW + RACK_GLOW] = unit(f / 14.0)
+    z[h + Z_SHOW + RACK_HEAT] = unit(heat / 8.0)
+    worst
+}
+
+// ---- Pegamento: the one that makes a mix sound like one thing
+
+fn run_glue(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let slope = 1.0 - 1.0 / [1.5f32, 2.0, 4.0, 10.0][v[a + 1].to_u64()]
+    let auto = v[a + 3] > 3.5
+    let gain = from_db(v[a + 4] + (if v[a + 6] > 0.5 { -v[a] * slope * 0.45 } else { 0.0 }))
+    if first_time(mut z, h) { z[o + 1] = gain }
+    z[h + Z_SHOW + RACK_IN] = needle_in(o + 8, 0, c, mut z, w)
+    if v[a + 5] > 20.5 { let f = svf_high(v[a + 5], c.rate, 0.7071); for ch in 0..2u64 { svf(f, mut w, (4 + ch) * n, (5 + ch) * n, mut z, o + 16 + ch * 2) } }
+    let ka = pace([0.1f32, 0.3, 1.0, 3.0, 10.0, 30.0][v[a + 2].to_u64()], c.rate, 1.0)
+    // On its own it lets go of hits at once and of what lasts slowly.
+    let kr = pace([100.0f32, 300.0, 600.0, 1200.0, 90.0][v[a + 3].to_u64()], c.rate, 1.0)
+    let (sa, sr) = (pace(300.0, c.rate, 1.0), pace(1400.0, c.rate, 1.0))
+    let (e, slow, g) = (z[o + 4], z[o + 5], z[o + 1])
+    let worst: f32 = 0.0
+    for i in 0..n {
+        let want = over_knee(to_db(std.f32.max(w[4 * n + i].abs(), w[5 * n + i].abs())) - v[a], 5.0) * slope
+        let long = if auto { want * 0.6 } else { 0.0 }
+        slow += (long - slow) * (if long > slow { sa } else if auto { sr } else { kr })
+        let f = std.f32.max(0.0, want - slow)
+        e += (f - e) * (if f > e { ka } else { kr })
+        let gr = e + slow
+        worst = std.f32.max(worst, gr)
+        g += (gain - g) * c.coef
+        let y = from_db(-gr) * g
+        w[i] = w[i] * y
+        w[n + i] = w[n + i] * y
+    }
+    z[o + 4] = e; z[o + 5] = slow; z[o + 1] = g
+    z[h + Z_SHOW] = worst
+    z[h + Z_SHOW + RACK_OUT] = needle_in(o + 10, 0, c, mut z, w)
+    worst
+}
+
+// ---- Trío: three bands that add up to the original
+
+/// Decibels held in each band, then how loud each one comes out, in dB.
+pub const TRIO_HELD: u64 = 0
+pub const TRIO_OUT: u64 = 3
+
+fn run_trio(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let hz: [f32; 5] = [v[a], v[a + 1], 0.0, 0.0, 0.0]
+    // What drives it splits like the sound. Its own memory, so another strip can drive it.
+    split(hz, 3, c.rate, n, mut z, o + RK_SPLIT, mut w, 6 * n)
+    turn_dry(hz, 3, c, mut z, o + RK_SPLIT, mut w)
+    if c.side {
+        // The ear passes through simpler filters: nobody hears them.
+        let _ = std.slice.copy_within(mut w, 12 * n, 4 * n, 2 * n)
+        let _ = std.slice.copy_within(mut w, 14 * n, 4 * n, 2 * n)
+        let _ = std.slice.copy_within(mut w, 16 * n, 4 * n, 2 * n)
+        let (lo, hi) = ([svf_low(hz[0], c.rate, 0.7071), svf_low(hz[1], c.rate, 0.7071)], [svf_high(hz[0], c.rate, 0.7071), svf_high(hz[1], c.rate, 0.7071)])
+        for ch in 0..2u64 {
+            let m = o + RK_BANDS + ch * 8
+            svf(lo[0], mut w, (12 + ch) * n, (13 + ch) * n, mut z, m)
+            svf(hi[0], mut w, (14 + ch) * n, (15 + ch) * n, mut z, m + 2)
+            svf(lo[1], mut w, (14 + ch) * n, (15 + ch) * n, mut z, m + 4)
+            svf(hi[1], mut w, (16 + ch) * n, (17 + ch) * n, mut z, m + 6)
+        }
+    }
+    for i in 0..2 * n { w[i] = 0.0 }
+    let slope = 1.0 - 1.0 / [1.5f32, 2.0, 3.0, 5.0][v[a + 2].to_u64()]
+    let speed = [2.0f32, 1.0, 0.5][v[a + 3].to_u64()]
+    let alone = v[a + 6] == 1.0 || v[a + 9] == 1.0 || v[a + 12] == 1.0
+    let fresh = first_time(mut z, h)
+    let most: f32 = 0.0
+    for b in 0..3u64 {
+        let p = a + 4 + b * 3
+        let at = (6 + 2 * b) * n
+        let ear = if c.side { (12 + 2 * b) * n } else { at }
+        let state = v[p + 2].to_u64()
+        // A low note needs time to be known; a high one does not.
+        let (ka, kr) = (pace([25.0f32, 12.0, 4.0][b] * speed, c.rate, 1.0), pace([220.0f32, 140.0, 90.0][b] * speed, c.rate, 1.0))
+        let to = from_db(v[p + 1])
+        let on: f32 = if (if alone { state == 1 } else { state != 2 }) { 1.0 } else { 0.0 }
+        let m = o + 16 + b * 4
+        if fresh { z[m + 1] = to; z[m + 2] = on }
+        let (e, g, u) = (z[m], z[m + 1], z[m + 2])
+        let (worst, top): (f32, f32) = (0.0, 0.0)
+        for i in 0..n {
+            let want = over_knee(to_db(std.f32.max(w[ear + i].abs(), w[ear + n + i].abs())) - v[p], 8.0) * slope
+            e += (want - e) * (if want > e { ka } else { kr })
+            worst = std.f32.max(worst, e)
+            g += (to - g) * c.coef
+            u += (on - u) * c.coef
+            let y = from_db(-e) * g * u
+            let (l, r) = (w[at + i] * y, w[at + n + i] * y)
+            top = std.f32.max(top, std.f32.max(l.abs(), r.abs()))
+            w[i] += l
+            w[n + i] += r
+        }
+        z[m] = e; z[m + 1] = g; z[m + 2] = u
+        z[m + 3] = std.f32.max(top, z[m + 3] * std.f32.exp(-n.to_f32() / (0.25 * c.rate)))
+        z[h + Z_SHOW + TRIO_HELD + b] = worst
+        z[h + Z_SHOW + TRIO_OUT + b] = std.f32.max(-90.0, to_db(z[m + 3]))
+        most = std.f32.max(most, worst)
+    }
+    most
+}
+
+// ---- Horizonte: how wide, without breaking what one speaker hears
+
+/// How alike both sides are, from -1 to 1, and the width it is really using.
+pub const WIDE_ALIKE: u64 = 0
+pub const WIDE_NOW: u64 = 1
+
+/// Only the sides change here, so the sum of both channels is always the one that came in.
+fn run_horizon(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let hz = v[a]
+    let on: f32 = if hz > 20.5 { 1.0 } else { 0.0 }
+    let guard = v[a + 4] > 0.5
+    if first_time(mut z, h) { z[o + 1] = v[a + 1]; z[o + 2] = on; z[o + 3] = v[a + 3]; z[o + 7] = 1.0 }
+    for i in 0..n { let (l, r) = (w[i], w[n + i]); w[i] = (l + r) * 0.5; w[n + i] = (l - r) * 0.5 }
+    // A side out of the middle: the same sound with its phase turned here and there. It cancels out in mono.
+    let _ = std.slice.copy_within(mut w, 6 * n, 0, n)
+    svf(svf_high(260.0, c.rate, 0.6), mut w, 6 * n, 7 * n, mut z, o + 16)
+    let turns: [f32; 5] = [420.0, 970.0, 2150.0, 4600.0, 9300.0]
+    for k in 0..5u64 { svf(svf_all(turns[k], c.rate, 0.55), mut w, 6 * n, 7 * n, mut z, o + 18 + k * 2) }
+    let bloom = z[o + 3]
+    for i in 0..n { bloom += (v[a + 3] - bloom) * c.coef; w[n + i] += w[6 * n + i] * bloom * 0.8 }
+    z[o + 3] = bloom
+    // Under the corner the sides go away, and everything else turns its phase the same.
+    let f = z[o + 2]
+    if on > 0.0 || f > 0.0001 {
+        let (cut, turn) = (svf_high(std.f32.max(hz, 21.0), c.rate, 0.70710677), svf_all(std.f32.max(hz, 21.0), c.rate, 0.70710677))
+        let _ = std.slice.copy_within(mut w, 7 * n, 0, 2 * n)
+        svf(turn, mut w, 7 * n, 8 * n, mut z, o + 32)
+        svf(cut, mut w, 8 * n, 9 * n, mut z, o + 34)
+        svf(cut, mut w, 8 * n, 9 * n, mut z, o + 36)
+        let _ = std.slice.copy_within(mut w, 10 * n, DRY * n, 2 * n)
+        for ch in 0..2u64 { svf(turn, mut w, (10 + ch) * n, (11 + ch) * n, mut z, o + 38 + ch * 2) }
+        for i in 0..n {
+            f += (on - f) * c.coef
+            w[i] = lerp(w[i], w[7 * n + i], f)
+            w[n + i] = lerp(w[n + i], w[8 * n + i], f)
+            for ch in 0..2u64 { w[(DRY + ch) * n + i] = lerp(w[(DRY + ch) * n + i], w[(10 + ch) * n + i], f) }
+        }
+        z[o + 2] = if on == 0.0 && f < 0.0002 { 0.0 } else { f }
+    }
+    let m = o + RK_BANDS
+    band_design(3.0, 2, 7000.0, v[a + 2], 0.8, pace(12.0, c.rate, n.to_f32()), c.rate, m, mut z)
+    band_run(m, 0, n, 2 * n, mut z, mut w)
+    // When both sides start to fight each other it closes just enough.
+    let calm: f32 = if guard { unit((z[o + 6] + 0.35) / 0.45) } else { 1.0 }
+    z[o + 7] += (calm - z[o + 7]) * pace(if calm < z[o + 7] { 60.0 } else { 900.0 }, c.rate, n.to_f32())
+    let to = if v[a + 1] > 1.0 { 1.0 + (v[a + 1] - 1.0) * z[o + 7] } else { v[a + 1] }
+    if guard { to = to * (0.4 + 0.6 * z[o + 7]) }
+    let g = z[o + 1]
+    let (ll, rr, lr): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for i in 0..n {
+        g += (to - g) * c.coef
+        let (x, s) = (w[i], w[n + i] * g)
+        let (l, r) = (x + s, x - s)
+        w[i] = l
+        w[n + i] = r
+        ll += l * l
+        rr += r * r
+        lr += l * r
+    }
+    z[o + 1] = g
+    let k = pace(300.0, c.rate, n.to_f32())
+    z[o + 8] += (ll / n.to_f32() - z[o + 8]) * k
+    z[o + 9] += (rr / n.to_f32() - z[o + 9]) * k
+    z[o + 10] += (lr / n.to_f32() - z[o + 10]) * k
+    z[o + 6] = alike(z[o + 8], z[o + 9], z[o + 10])
+    z[h + Z_SHOW + WIDE_ALIKE] = z[o + 6]
+    z[h + Z_SHOW + WIDE_NOW] = g
+    0.0
+}
+/// Correlation of two channels from their energies. Silence counts as alike.
+@inline
+priv fn alike(ll: f32, rr: f32, lr: f32) -> f32 { if ll + rr < 0.0000000001 { 1.0 } else { std.f32.max(-1.0, std.f32.min(1.0, lr / std.f32.sqrt(std.f32.max(0.00000000000001, ll * rr)))) } }
+
+// ---- Techo: the last one
+
+/// The same engine as Maximizador, with only what the last machine of a chain needs.
+fn run_roof(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let a = V0
+    let style = v[a + 3].to_u64()
+    let set: [f32; 20] = [
+        0.0, 0.0, 0.0, 0.0, 0.0, v[a], v[a + 1], [1.0f32, 2.0, 5.0][style], 1.0, v[a + 4]
+        [5.0f32, 3.0, 2.0][style], 60.0, v[a + 2], 0.75, 1.0, [0.0f32, 0.35, 0.0][style], 0.0, 0.0, v[a + 5], 1.0
+    ]
+    let held = run_limit(set, c, h, o, mut z, mut w)
+    z[h + Z_SHOW + RACK_OUT] = std.f32.max(-90.0, to_db(std.f32.max(peak(w[0..c.n]), peak(w[c.n..2 * c.n]))))
+    held
+}
+
+// ---- Testigo: it only listens
+
+/// Loudness over 400 ms, over 3 s and of everything, its range, the highest between samples, how alike
+/// both sides are, the seconds heard, the loudest 400 ms and 3 s, and the level of each side in dB.
+pub const TOLD_MOMENT: u64 = 0
+pub const TOLD_SHORT: u64 = 1
+pub const TOLD_WHOLE: u64 = 2
+pub const TOLD_RANGE: u64 = 3
+pub const TOLD_PEAK: u64 = 4
+pub const TOLD_ALIKE: u64 = 5
+pub const TOLD_SECS: u64 = 6
+pub const TOLD_MOST: u64 = 7
+pub const TOLD_SIDE: u64 = 9
+
+priv const TB: u64 = 750
+priv const TW_FILT: u64 = 16
+priv const TW_LAST: u64 = 24
+priv const TW_LINE: u64 = 64
+priv const TW_TAB: u64 = 96
+priv const TW_MANY: u64 = TW_TAB + OVER_TABLE
+priv const TW_WIDE: u64 = TW_MANY + TB
+const WITNESS_LEN: u64 = TW_WIDE + TB
+
+@inline
+priv fn loudness(e: f32) -> f32 { if e < 0.000000000001 { -120.0 } else { -0.691 + 4.342944819 * std.f32.ln(e) } }
+@inline
+priv fn told_bin(l: f32) -> u64 { std.num.min(TB - 1, ((l + 70.0) * 10.0).to_u64()) }
+
+/// Loudness as ITU-R BS.1770 and EBU R 128 ask for it, anywhere in a chain. The sound passes untouched.
+fn run_witness(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], w: [f32]) -> f32 {
+    let n = c.n
+    let play: f32 = if c.play { 1.0 } else { 0.0 }
+    let again = z[o + 1] != v[V0 + 1] || v[V0 + 2] > 0.5 && c.play && z[o + 2] == 0.0
+    if first_time(mut z, h) || again {
+        std.slice.fill(mut z[o..o + TW_TAB], 0.0)
+        std.slice.fill(mut z[o + TW_MANY..o + WITNESS_LEN], 0.0)
+        over_table(mut z, o + TW_TAB)
+        z[o + 1] = v[V0 + 1]
+        for k in 0..12u64 { z[h + Z_SHOW + k] = if k == TOLD_RANGE || k == TOLD_ALIKE || k == TOLD_SECS { 0.0 } else { -120.0 } }
+    }
+    z[o + 2] = play
+    // Both filters as the standard gives them, in the structure that keeps its precision at 38 Hz.
+    let k1 = std.f32.tan(3.1415927 * 1681.9745 / c.rate)
+    let (q1, vh) = (1.0f32 / 0.70717525, 1.5848647f32)
+    let vb: f32 = 1.2587209
+    let shelf: [f32; 5] = [k1, q1, vh, (vb - vh) * q1, 1.0 - vh]
+    let pass = svf_high(38.135470, c.rate, 0.50032704)
+    // The standard leaves this one a hair over a gain of one.
+    let hair = 1.0 + pass[0] * pass[1] + pass[0] * pass[0]
+    // The filters write over what they read, and here the sound may not change.
+    let far = std.num.max(1, (c.rate / 10.0).to_u64())
+    let i: u64 = 0
+    while i < n {
+        let e = std.num.min(n, i + 64)
+        let room: [f32; 64] = [0.0; 64]
+        let sum: f32 = 0.0
+        for ch in 0..2u64 {
+            for k in i..e { room[k - i] = w[ch * n + k] }
+            svf(shelf, mut room, 0, e - i, mut z, o + TW_FILT + ch * 4)
+            svf(pass, mut room, 0, e - i, mut z, o + TW_FILT + ch * 4 + 2)
+            for k in 0..e - i { sum += room[k] * room[k] }
+        }
+        z[o + 3] += sum * hair * hair
+        z[o + 4] += (e - i).to_f32()
+        i = e
+        if z[o + 4] >= far.to_f32() { told_step(h, o, mut z) }
+    }
+    let pos = z[o].to_u64()
+    let top = z[o + 5]
+    let (ll, rr, lr): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for i in 0..n {
+        for ch in 0..2u64 {
+            let x = w[ch * n + i]
+            let m = o + TW_LINE + ch * 16
+            z[m + ((pos + i) & 15)] = x
+            let u = over_up(o + TW_TAB, z, m, (pos + i) & 15)
+            for t in 0..4u64 { top = std.f32.max(top, u[t].abs()) }
+            top = std.f32.max(top, x.abs())
+        }
+        ll += w[i] * w[i]
+        rr += w[n + i] * w[n + i]
+        lr += w[i] * w[n + i]
+    }
+    z[o] = ((pos + n) & 0xFFFF).to_f32()
+    z[o + 5] = top
+    let k = pace(300.0, c.rate, n.to_f32())
+    z[o + 8] += (ll / n.to_f32() - z[o + 8]) * k
+    z[o + 9] += (rr / n.to_f32() - z[o + 9]) * k
+    z[o + 10] += (lr / n.to_f32() - z[o + 10]) * k
+    for ch in 0..2u64 {
+        let y = std.f32.max(peak(w[ch * n..(ch + 1) * n]), z[o + 11 + ch] * std.f32.exp(-n.to_f32() / (0.35 * c.rate)))
+        z[o + 11 + ch] = y
+        z[h + Z_SHOW + TOLD_SIDE + ch] = std.f32.max(-120.0, to_db(y))
+    }
+    z[h + Z_SHOW + TOLD_ALIKE] = alike(z[o + 8], z[o + 9], z[o + 10])
+    z[h + Z_SHOW + TOLD_PEAK] = std.f32.max(-120.0, to_db(top))
+    0.0
+}
+/// Closes a stretch of 100 ms. How many had each loudness is kept in tenths of a unit, so a song of any
+/// length takes the same memory.
+priv fn told_step(h: u64, o: u64, mut z: [f32]) {
+    let count = z[o + 6].to_u64()
+    z[o + TW_LAST + count % 30] = z[o + 3] / z[o + 4]
+    z[o + 3] = 0.0
+    z[o + 4] = 0.0
+    count += 1
+    // It counts to a multiple of 30 and goes on from there.
+    z[o + 6] = (if count >= 6000 { 3000 } else { count }).to_f32()
+    z[o + 7] += 0.1
+    let s = h + Z_SHOW
+    z[s + TOLD_SECS] = z[o + 7]
+    if count >= 4 {
+        let e: f32 = 0.0
+        for k in 0..4u64 { e += z[o + TW_LAST + (count + 29 - k) % 30] }
+        let l = loudness(e / 4.0)
+        z[s + TOLD_MOMENT] = l
+        z[s + TOLD_MOST] = std.f32.max(z[s + TOLD_MOST], l)
+        if l >= -70.0 { z[o + TW_MANY + told_bin(l)] += 1.0 }
+    }
+    if count >= 30 {
+        let e: f32 = 0.0
+        for k in 0..30u64 { e += z[o + TW_LAST + k] }
+        let l = loudness(e / 30.0)
+        z[s + TOLD_SHORT] = l
+        z[s + TOLD_MOST + 1] = std.f32.max(z[s + TOLD_MOST + 1], l)
+        if l >= -70.0 { z[o + TW_WIDE + told_bin(l)] += 1.0 }
+    }
+    // Twice: the second time without what is 10 under the first.
+    let gate: u64 = 0
+    let whole: f32 = -120.0
+    for turn in 0..2u64 {
+        let (sum, many) = (0.0f64, 0.0f64)
+        for b in gate..TB {
+            let q = z[o + TW_MANY + b].to_f64()
+            if q > 0.0 { sum += q * std.f64.pow(10.0, (-70.0 + (b.to_f64() + 0.5) / 10.0 + 0.691) / 10.0); many += q }
+        }
+        if many == 0.0 { break }
+        whole = loudness((sum / many).to_f32())
+        if turn == 0 { gate = if whole > -60.0 { told_bin(whole - 10.0) } else { 0 } }
+    }
+    z[s + TOLD_WHOLE] = whole
+    let from = if whole > -50.0 { told_bin(whole - 20.0) } else { 0 }
+    let total: f32 = 0.0
+    for b in from..TB { total += z[o + TW_WIDE + b] }
+    let (lo, hi, seen) = (0u64, 0u64, 0.0f32)
+    for b in from..TB {
+        seen += z[o + TW_WIDE + b]
+        if lo == 0 && seen * 10.0 > total { lo = b }
+        if hi == 0 && total > 0.0 && seen * 100.0 >= total * 95.0 { hi = b }
+    }
+    z[s + TOLD_RANGE] = if total > 1.0 && hi > lo { (hi - lo).to_f32() / 10.0 } else { 0.0 }
+}
+
+// ---- Umbral: what you hear, never what is saved
+
+/// Level of each side as it leaves for the speakers, in dB.
+pub const DOOR_SIDE: u64 = 0
+/// Samples of the sound from before the chain that it can keep: the longest wait of a chain and a block.
+priv const PAST: u64 = 32768
+priv const D_BANDS: u64 = 64
+priv const D_PAST: u64 = D_BANDS + 5 * EQ_BAND_LEN
+const DOOR_LEN: u64 = D_PAST + 2 * PAST
+const DOOR_RAW: u64 = V0 + 4
+
+/// Volume, dim, mono and the speakers it pretends to be. It works on the way to the hardware, after
+/// what is measured, exported and sent to other devices.
+fn run_door(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let vol = if v[a + 3] > 0.5 || v[a] <= -59.9 { 0.0 } else { from_db(v[a] - (if v[a + 1] > 0.5 { 20.0 } else { 0.0 })) }
+    let which = v[a + 6].to_u64()
+    let small: f32 = if which > 0 { 1.0 } else { 0.0 }
+    let one: f32 = if v[a + 2] > 0.5 || which == 2 { 1.0 } else { 0.0 }
+    if first_time(mut z, h) { z[o + 1] = vol; z[o + 2] = one; z[o + 3] = small }
+    let mono = z[o + 2]
+    for i in 0..n {
+        mono += (one - mono) * c.coef
+        let m = (w[i] + w[n + i]) * 0.5
+        w[i] = lerp(w[i], m, mono)
+        w[n + i] = lerp(w[n + i], m, mono)
+    }
+    z[o + 2] = mono
+    let f = z[o + 3]
+    if small > 0.0 || f > 0.0001 {
+        let _ = std.slice.copy_within(mut w, 6 * n, 0, 2 * n)
+        // shape, order, hz, dB, width. The last choice stays while it fades out.
+        if which > 0 { z[o + 4] = which.to_f32() }
+        let set: [[f32; 5]; 5] = if z[o + 4] < 1.5 {
+            // A pair of small speakers on a table: no deep lows, a chest and a present middle.
+            [[2.0, 3.0, 82.0, 0.0, 1.0], [0.0, 2.0, 140.0, 2.5, 1.2], [0.0, 2.0, 420.0, -1.5, 1.0], [0.0, 2.0, 2600.0, 2.0, 0.9], [4.0, 2.0, 16500.0, 0.0, 1.0]]
+        } else {
+            // A telephone held in the hand.
+            [[2.0, 4.0, 430.0, 0.0, 1.0], [0.0, 2.0, 1050.0, 3.5, 1.4], [0.0, 2.0, 2100.0, -3.0, 2.0], [0.0, 2.0, 3600.0, 5.0, 1.4], [4.0, 4.0, 11500.0, 0.0, 1.0]]
+        }
+        for b in 0..5u64 {
+            let m = o + D_BANDS + b * EQ_BAND_LEN
+            band_design(set[b][0], set[b][1].to_u64(), set[b][2], set[b][3], set[b][4], 1.0, c.rate, m, mut z)
+            for ch in 0..2u64 { band_run(m, ch, (6 + ch) * n, (7 + ch) * n, mut z, mut w) }
+        }
+        for i in 0..n { f += (small - f) * c.coef; for ch in 0..2u64 { w[ch * n + i] = lerp(w[ch * n + i], w[(6 + ch) * n + i], f) } }
+        z[o + 3] = if small == 0.0 && f < 0.0002 { 0.0 } else { f }
+    }
+    let g = z[o + 1]
+    for i in 0..n { g += (vol - g) * c.coef; w[i] = w[i] * g; w[n + i] = w[n + i] * g }
+    z[o + 1] = if vol == 0.0 && g < 0.000001 { 0.0 } else { g }
+    for ch in 0..2u64 {
+        let y = std.f32.max(peak(w[ch * n..(ch + 1) * n]), z[o + 5 + ch] * std.f32.exp(-n.to_f32() / (0.35 * c.rate)))
+        z[o + 5 + ch] = y
+        z[h + Z_SHOW + DOOR_SIDE + ch] = std.f32.max(-120.0, to_db(y))
+    }
+    0.0
+}
+
+/// Where the record at `x` of `floats` keeps its own memory in the state, or zero when it is off.
+priv fn door_home(floats: [f32], x: u64, pool: u64, state: [f32]) -> u64 {
+    let h = pool + floats[x + R_PAGE].to_u64() * PAGE
+    if floats[x + R_ON] == 0.0 || h + floats[x + R_SIZE].to_u64() > state.len() || state[h] != floats[x + R_TAG] { return 0 }
+    // `HEAD`, then two numbers of a line that it does not use.
+    h + HEAD + 2
+}
+/// Keeps the sound of the main output from before its chain.
+fn door_keep(floats: [f32], x: u64, c: Now, pool: u64, mut z: [f32], w: [f32]) {
+    let o = door_home(floats, x, pool, z)
+    if o == 0 { return }
+    let p = z[o + 10].to_u64()
+    for ch in 0..2u64 { for i in 0..c.n { z[o + D_PAST + ch * PAST + ((p + i) & (PAST - 1))] = w[ch * c.n + i] } }
+}
+/// After the fader: puts that sound in the place of the finished one, at the same time and, if asked,
+/// just as loud, so only the difference that matters is heard.
+fn door_swap(floats: [f32], x: u64, c: Now, pool: u64, late: u64, gl: f32, gr: f32, mut z: [f32], mut w: [f32]) {
+    let o = door_home(floats, x, pool, z)
+    if o == 0 { return }
+    let n = c.n
+    let to: f32 = if floats[x + R_HEAD + DOOR_RAW] > 0.5 { 1.0 } else { 0.0 }
+    let p = z[o + 10].to_u64()
+    z[o + 10] = ((p + n) & (PAST - 1)).to_f32()
+    let back = p + PAST - std.num.min(late, PAST - n)
+    let (e0, e1): (f32, f32) = (0.0, 0.0)
+    for ch in 0..2u64 {
+        let (was, new) = (z[o + 11 + ch], if ch == 0 { gl } else { gr })
+        let step = (new - was) / n.to_f32()
+        for i in 0..n {
+            was += step
+            let y = z[o + D_PAST + ch * PAST + ((back + i) & (PAST - 1))] * was
+            w[(6 + ch) * n + i] = y
+            e0 += y * y
+            e1 += w[ch * n + i] * w[ch * n + i]
+        }
+        z[o + 11 + ch] = new
+    }
+    let k = pace(900.0, c.rate, n.to_f32())
+    z[o + 13] += (e0 / n.to_f32() - z[o + 13]) * k
+    z[o + 14] += (e1 / n.to_f32() - z[o + 14]) * k
+    let same = if floats[x + R_HEAD + DOOR_RAW + 1] > 0.5 && z[o + 13] > 0.0000000001 { std.f32.max(0.06, std.f32.min(16.0, std.f32.sqrt(z[o + 14] / z[o + 13]))) } else { 1.0 }
+    let (a, g) = (z[o + 15], if z[o + 16] == 0.0 { same } else { z[o + 16] })
+    if to == 0.0 && a < 0.0001 { z[o + 15] = 0.0; z[o + 16] = same; return }
+    for i in 0..n {
+        a += (to - a) * c.coef
+        g += (same - g) * c.coef
+        for ch in 0..2u64 { w[ch * n + i] = lerp(w[ch * n + i], w[(6 + ch) * n + i] * g, a) }
+    }
+    z[o + 15] = a
+    z[o + 16] = g
+}

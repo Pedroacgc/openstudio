@@ -127,6 +127,7 @@ priv fn hands(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: st
     if d.sel.len() != 1 || d.sel[0] == id || d.region(d.sel[0]).start != 60 * sec { bad.push("copiar y pegar") }
     for x in d.wound(live, door) { bad.push(x.clone()) }
     for kind in ["tamborazo", "volt"] { for x in d.drummed(live, door, kind) { bad.push("$kind: $x") } }
+    for x in d.racked(live, door) { bad.push(x.clone()) }
     for x in d.keyed(live, door) { bad.push(x.clone()) }
     d.act(live, door, .Rename { aim: .Strip { strip: 0 } })
     d.act(live, door, .Typed { text: " Coro alto " })
@@ -266,6 +267,50 @@ priv fn Desk.wound(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, doo
     if d.deck.zero != -14.0 || d.deck.grip.is_some() { bad.push("cambiar la referencia de las agujas") }
     d.act(live, door, .FxOff { id })
     d.look(live, door)
+    bad
+}
+
+/// Every control of every machine of the rack, taken with the hand on the main output.
+priv fn Desk.racked(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>) -> Vec<str> needs { Audio, std.sys.Random } {
+    let bad: Vec<str> = []
+    let (w, h): (f32, f32) = (1156.0, 600.0)
+    let .Some(m) = d.s.mix.find("master") else { return ["encontrar la salida principal"] }
+    let ids: Vec<u64> = []
+    for kind in bdaw.RACK {
+        d.act(live, door, .NewFx { strip: m, kind: kind.clone() })
+        d.look(live, door)
+        let id = d.lens.id
+        ids.push(id)
+        let all = ctls_of(kind)
+        for i in 0..all.len() {
+            let fx = d.rack_fx()
+            d.rack.size = 0.0
+            d.rack.at = 0
+            d.roll_rack(fx, Audio.now(), w, h)
+            let p = ctl_place(d.rack, fx, id, i, w, h)
+            let was = match d.the_fx(id) { .Some(f) => if all[i].form == 6 { if f.on { 1.0f64 } else { 0.0 } } else { f.at(all[i].key) }, .None => { bad.push("poner $kind"); return bad } }
+            d.act(live, door, .RackDown { x: p.0, y: p.1, w, h, twice: false })
+            d.act(live, door, .RackMove { x: p.0, y: p.1 + (if d.rack.live.any({ v => v.id == id && v.dials[i] > 0.5 }) { 90.0f32 } else { -90.0 }) / h, fine: false, h })
+            d.act(live, door, .RackUp)
+            d.look(live, door)
+            let now = match d.the_fx(id) { .Some(f) => if all[i].form == 6 { if f.on { 1.0f64 } else { 0.0 } } else { f.at(all[i].key) }, .None => was }
+            if now == was || d.lens.id != id { bad.push("mover ${all[i].key} en ${bdaw.fx_name(kind)}") }
+        }
+    }
+    // From one machine to another with a click, and the whole cabinet with two.
+    d.act(live, door, .RackAll)
+    let fx = d.rack_fx()
+    d.rack.size = 0.0
+    d.rack.at = 0
+    d.roll_rack(fx, Audio.now(), w, h)
+    let p = ctl_place(d.rack, fx, ids[0], 0, w, h)
+    d.act(live, door, .RackDown { x: p.0, y: p.1, w, h, twice: false })
+    d.act(live, door, .RackUp)
+    if d.lens.id != ids[0] || !d.rack.all { bad.push("pasar de un equipo a otro") }
+    d.act(live, door, .RackAll)
+    let gone = d.rack.all
+    if gone { bad.push("acercarse a un equipo") }
+    for id in ids { d.act(live, door, .FxOff { id }); d.look(live, door) }
     bad
 }
 

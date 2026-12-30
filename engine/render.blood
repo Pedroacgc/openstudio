@@ -41,7 +41,11 @@ pub const H_LANES: u64 = 25
 /// Effects made by others: how many, and where their records are.
 pub const H_PLUGS: u64 = 26
 pub const H_PLUGS_AT: u64 = 27
-pub const H_LEN: u64 = 28
+/// Umbral, between the mix and the speakers: where its chain is in `floats`, or zero, and how late the
+/// chain of the main output makes the sound.
+pub const H_DOOR: u64 = 28
+pub const H_DOOR_LATE: u64 = 29
+pub const H_LEN: u64 = 30
 
 pub const S_ACTIVE: u64 = 0
 pub const S_KIND: u64 = 1
@@ -312,9 +316,11 @@ pub fn render_block(
         let pre = std.f32.max(peak(work[0..n]), peak(work[n..2 * n]))
         meters[s * METER_SLOT] = pre
         meters[s * METER_SLOT + 2] = 0.0
+        let door = if ints[r + S_HW] == 1 && ints[H_DOOR] > 0 && ints[H_DOOR] < floats.len() && out_ch >= 2 { ints[H_DOOR] } else { 0 }
+        if door > 0 { door_keep(floats, door + 1, here(floats, coef, n, pos, playing, count, ints[H_BEAT], clock), POOL_AT, mut state, work) }
         let x = ints[r + S_FX]
         if x > 0 && x < floats.len() {
-            let now = Now { rate: floats[2], coef, n, pos, beat: floats[3], play: playing, side: false, count, tick: ints[H_BEAT], clock, late: ints[r + S_BEFORE] }
+            let now = Now { late: ints[r + S_BEFORE], ..here(floats, coef, n, pos, playing, count, ints[H_BEAT], clock) }
             meters[s * METER_SLOT + 2] = run_chain(floats, x, now, WATCH_AT, RINGS_AT, POOL_AT, ints, ints[r + S_LANE0], ints[r + S_LANEN], clock, mut state, mut work)
         }
 
@@ -373,14 +379,16 @@ pub fn render_block(
             let d = (out - 1) * 2 * n
             mix_const(mut scratch[d..d + 2 * n], work[0..2 * n], 1.0)
         }
-        let hw = ints[r + S_HW]
-        if hw > 0 && hw + 1 <= out_ch {
-            mix_const(mut hw_out[(hw - 1) * n..(hw + 1) * n], work[0..2 * n], 1.0)
-        }
         for t in 0..TAPS {
             if ints[H_TAP0 + t] == s + 1 && taps.len() >= (t + 1) * 2 * n {
                 let _ = std.slice.copy_from(mut taps[t * 2 * n..(t + 1) * 2 * n], work[0..2 * n])
             }
+        }
+        // From here on it is only for the speakers.
+        if door > 0 { door_swap(floats, door + 1, here(floats, coef, n, pos, playing, count, ints[H_BEAT], clock), POOL_AT, ints[H_DOOR_LATE], state[st] * state[st + 1], state[st] * state[st + 2], mut state, mut work) }
+        let hw = ints[r + S_HW]
+        if hw > 0 && hw + 1 <= out_ch {
+            mix_const(mut hw_out[(hw - 1) * n..(hw + 1) * n], work[0..2 * n], 1.0)
         }
     }
     if ints[H_BEAT] > 65536 {
@@ -391,11 +399,20 @@ pub fn render_block(
         // The count keeps the beat of the place where the music will start.
         if wait > 0 { metronome(ints, floats, pos + ints[H_WAIT], wait, 0, n, n, mut hw_out, mut taps) }
     }
+    // Umbral goes last, so it also turns down the metronome.
+    if ints[H_DOOR] > 0 && ints[H_DOOR] < floats.len() && out_ch >= 2 {
+        let _ = std.slice.copy_from(mut work[0..2 * n], hw_out[0..2 * n])
+        let _ = run_chain(floats, ints[H_DOOR], here(floats, coef, n, pos, playing, count, ints[H_BEAT], clock), WATCH_AT, RINGS_AT, POOL_AT, ints, 0, 0, clock, mut state, mut work)
+        let _ = std.slice.copy_from(mut hw_out[0..2 * n], work[0..2 * n])
+    }
     if wait > 0 { transport[T_WAIT] = wait - std.num.min(wait, n) }
     if back { transport[T_ROUND] = 1 }
     if playing { transport[T_POS] = if back { ints[H_FROM] + n - cut } else { pos + n } }
     0
 }
+
+@inline
+priv fn here(floats: [f32], coef: f32, n: u64, pos: u64, play: bool, count: f32, tick: u64, clock: Clock) -> Now { Now { rate: floats[2], coef, n, pos, beat: floats[3], play, side: false, count, tick, clock } }
 
 /// Where a block is on the timeline: from `cut` on it goes on from the start of the cycle.
 @derive(Copy)
