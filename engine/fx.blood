@@ -37,9 +37,10 @@ pub struct Param {
     pub group: str = ""
 }
 
-pub const FX_KINDS: [str; 24] = [
+pub const FX_KINDS: [str; 33] = [
     "eq", "comp", "limit", "multi", "deess", "gate", "sat", "delay", "reverb", "filter", "excite", "image"
     "impact", "lowend", "shaper", "stable", "match", "rebal", "tape", "vinteq", "mod", "util", "denoise", "reel"
+    "bulbo", "relampago", "luciernaga", "pegamento", "trio", "horizonte", "techo", "testigo", "umbral"
 ]
 
 // The same order, for the audio thread.
@@ -67,7 +68,21 @@ const K_MOD: u64 = 20
 const K_UTIL: u64 = 21
 const K_DENOISE: u64 = 22
 const K_REEL: u64 = 23
-const K_PLUG: u64 = 24
+/// The machines of the rack. See `rack.blood`.
+const K_BULB: u64 = 24
+const K_BOLT: u64 = 25
+const K_GLOW: u64 = 26
+const K_GLUE: u64 = 27
+const K_TRIO: u64 = 28
+const K_HORIZON: u64 = 29
+const K_ROOF: u64 = 30
+const K_WITNESS: u64 = 31
+const K_DOOR: u64 = 32
+const K_PLUG: u64 = 33
+
+/// The machines of the rack from top to bottom, in the order the sound usually goes through them.
+pub const RACK: [str; 9] = ["bulbo", "relampago", "luciernaga", "trio", "pegamento", "horizonte", "techo", "testigo", "umbral"]
+pub fn in_rack(kind: str) -> bool { RACK.find_index({ k => k == kind }).is_some() }
 
 pub fn fx_name(kind: str) -> str {
     match kind {
@@ -75,6 +90,7 @@ pub fn fx_name(kind: str) -> str {
         "sat" => "Saturación", "delay" => "Delay", "reverb" => "Reverb", "filter" => "Filtro", "excite" => "Excitador", "image" => "Imagen estéreo"
         "impact" => "Impacto", "lowend" => "Graves", "shaper" => "Suavizador", "stable" => "Balance", "match" => "Igualar tono", "rebal" => "Rebalance"
         "tape" => "Cinta", "reel" => "Carrete", "vinteq" => "EQ de bulbos", "mod" => "Modulación", "util" => "Utilería", "denoise" => "Quitar ruido", "au" => "Plugin"
+        "bulbo" => "Bulbo", "relampago" => "Relámpago", "luciernaga" => "Luciérnaga", "pegamento" => "Pegamento", "trio" => "Trío", "horizonte" => "Horizonte", "techo" => "Techo", "testigo" => "Testigo", "umbral" => "Umbral"
         _ => kind.clone()
     }
 }
@@ -91,12 +107,16 @@ pub fn fx_about(kind: str) -> str {
         "shaper" => "Calma resonancias molestas", "stable" => "Corrige el tono solo, conforme cambia la música", "match" => "Copia el tono de una referencia"
         "rebal" => "Sube o baja voz, bajo y batería ya mezclados (aproximado)", "tape" => "Color de cinta magnética", "reel" => "Máquina de cinta vintage en 3D", "vinteq" => "Curvas anchas de ecualizador pasivo"
         "mod" => "Chorus, flanger, phaser, trémolo y vibrato", "util" => "Ganancia, polaridad, mono y ancho", "denoise" => "Baja el ruido de fondo parejo"
+        "bulbo" => "Ecualizador pasivo con bulbos, en 3D", "relampago" => "Compresor de transistor, el más rápido, en 3D", "luciernaga" => "Compresor óptico, suave y sin prisa, en 3D"
+        "pegamento" => "Compresor de mezcla que une todo, en 3D", "trio" => "Compresor de tres bandas, en 3D", "horizonte" => "Imagen estéreo que cuida el mono, en 3D"
+        "techo" => "Limitador final de pico real, en 3D", "testigo" => "Medidor de volumen, pico real y estéreo, en 3D", "umbral" => "Control de escucha. No se guarda al exportar, en 3D"
         _ => ""
     }
 }
 
 /// Family it is listed under.
 pub fn fx_family(kind: str) -> str {
+    if in_rack(kind) { return "Rack 3D" }
     match kind {
         "eq" | "vinteq" | "filter" | "match" | "shaper" | "stable" => "Tono"
         "comp" | "limit" | "multi" | "deess" | "gate" | "impact" => "Dinámica"
@@ -248,6 +268,22 @@ pub fn fx_params(kind: str) -> Vec<Param> {
         "mod" => under(mut out, "Movimiento", [pick("type", "Tipo", 0.0, "Chorus,Flanger,Phaser,Trémolo,Paneo,Vibrato"), pick("sync", "Tempo", 0.0, "Libre,1/1,1/2,1/4,1/8,1/16"), l("rate", "Velocidad", 0.02, 20.0, 0.8, "Hz"), pct("depth", "Profundidad", 0.5), n("feed", "Realimentar", -0.95, 0.95, 0.0, "%"), n("spread", "Entre lados", 0.0, 180.0, 90.0, "°"), pct("mix", "Nivel", 0.5)])
         "util" => under(mut out, "Ajustes", [n("gain", "Ganancia", -60.0, 24.0, 0.0, "dB"), sw("flip_l", "Invertir izquierda", 0.0), sw("flip_r", "Invertir derecha", 0.0), sw("swap", "Cambiar lados", 0.0), sw("mono", "Mono", 0.0), n("width", "Ancho", 0.0, 2.0, 1.0, "%"), n("balance", "Balance", -1.0, 1.0, 0.0, "%"), sw("dc", "Quitar DC", 0.0)])
         "denoise" => under(mut out, "Ruido", [n("amount", "Bajar", 0.0, 30.0, 10.0, "dB"), n("offset", "Sensibilidad", -12.0, 12.0, 3.0, "dB"), pct("smooth", "Suavidad", 0.5), pct("speed", "Adaptarse", 0.3)])
+        "bulbo" => {
+            under(mut out, "Graves", [pick("low_hz", "Graves en", 2.0, "20,30,60,100"), n("low_up", "Subir graves", 0.0, 10.0, 0.0, "n"), n("low_down", "Bajar graves", 0.0, 10.0, 0.0, "n")])
+            under(mut out, "Agudos", [pick("high_hz", "Agudos en", 4.0, "3000,4000,5000,8000,10000,12000,16000"), pct("high_wide", "Ancho", 0.6), n("high_up", "Subir agudos", 0.0, 10.0, 0.0, "n"), pick("cut_hz", "Recortar en", 1.0, "5000,10000,20000"), n("high_down", "Recortar agudos", 0.0, 10.0, 0.0, "n")])
+            under(mut out, "Bulbos", [n("drive", "Empuje", -12.0, 18.0, 0.0, "dB"), pct("warm", "Calor", 0.3)])
+        }
+        "relampago" => under(mut out, "Compresor", [n("in", "Entrada", 0.0, 30.0, 6.0, "dB"), n("level", "Nivel", -24.0, 12.0, -3.0, "dB"), n("attack", "Ataque", 1.0, 7.0, 3.0, "n"), n("release", "Soltar", 1.0, 7.0, 5.0, "n"), pick("ratio", "Razón", 0.0, "4,8,12,20,Todos"), l("sc_low", "Ignorar graves", 20.0, 300.0, 20.0, "Hz")])
+        "luciernaga" => under(mut out, "Compresor", [n("red", "Reducción", 0.0, 10.0, 3.0, "n"), n("gain", "Ganancia", 0.0, 20.0, 0.0, "dB"), pick("mode", "Modo", 0.0, "Comprimir,Limitar"), pct("bright", "Énfasis", 0.0), pct("warm", "Calor", 0.35)])
+        "pegamento" => under(mut out, "Compresor", [n("threshold", "Umbral", -30.0, 0.0, -14.0, "dB"), pick("ratio", "Razón", 1.0, "1.5,2,4,10"), pick("attack", "Ataque ms", 4.0, "0.1,0.3,1,3,10,30"), pick("release", "Soltar s", 4.0, "0.1,0.3,0.6,1.2,Auto"), n("gain", "Ganancia", -6.0, 18.0, 0.0, "dB"), l("sc_low", "Ignorar graves", 20.0, 250.0, 60.0, "Hz"), sw("auto_gain", "Nivel automático", 0.0)])
+        "trio" => {
+            under(mut out, "Bandas", [l("f1", "Corte grave", 60.0, 500.0, 160.0, "Hz"), l("f2", "Corte agudo", 1000.0, 9000.0, 3500.0, "Hz"), pick("ratio", "Razón", 1.0, "1.5,2,3,5"), pick("speed", "Rapidez", 1.0, "Lenta,Media,Rápida")])
+            for b in [("low", "Graves", -16.0f64), ("mid", "Medios", -18.0f64), ("high", "Agudos", -24.0f64)] { under(mut out, b.1, [n("${b.0}_threshold", "Umbral", -40.0, 0.0, b.2, "dB"), n("${b.0}_gain", "Ganancia", -6.0, 6.0, 0.0, "dB"), pick("${b.0}_state", "Banda", 0.0, "Normal,Sola,Callada")]) }
+        }
+        "horizonte" => under(mut out, "Imagen", [l("mono", "Mono abajo de", 20.0, 300.0, 20.0, "Hz"), n("width", "Ancho", 0.0, 2.0, 1.0, "%"), n("air", "Aire a los lados", 0.0, 6.0, 0.0, "dB"), pct("bloom", "Abrir mono", 0.0), sw("guard", "Cuidar el mono", 0.0)])
+        "techo" => under(mut out, "Limitador", [n("push", "Empuje", 0.0, 18.0, 0.0, "dB"), n("ceiling", "Techo", -3.0, -0.1, -1.0, "dB"), l("release", "Soltar", 10.0, 1000.0, 120.0, "ms"), pick("style", "Estilo", 0.0, "Transparente,Con golpe,Firme"), sw("unity", "Oír al mismo volumen", 0.0), pick("dither", "Dither", 0.0, "No,24 bits,20 bits,16 bits")])
+        "testigo" => under(mut out, "Medidor", [n("goal", "Meta", -30.0, -6.0, -14.0, "LUFS"), sw("again", "Medir de nuevo", 0.0), sw("fresh", "Empezar al reproducir", 0.0)])
+        "umbral" => under(mut out, "Escucha", [n("volume", "Monitores", -60.0, 6.0, 0.0, "dB"), sw("dim", "Bajito", 0.0), sw("mono", "Mono", 0.0), sw("cut", "Silencio", 0.0), sw("raw", "Sin rack", 0.0), sw("even", "Al mismo volumen", 1.0), pick("speakers", "Bocinas", 0.0, "Estudio,Chicas,Celular")])
         "au" => {}
         _ => return []
     }
@@ -363,10 +399,10 @@ priv fn in_samples(ms: f64, rate: f64) -> u64 { std.f64.round(ms * rate / 1000.0
 pub fn fx_latency(f: Fx, rate: u64) -> u64 {
     let r = rate.to_f64()
     match f.kind {
-        "limit" => in_samples(5.0, r) + PEAK_DELAY
+        "limit" | "techo" => in_samples(5.0, r) + PEAK_DELAY
         "comp" => in_samples(f.at("look"), r), "deess" => in_samples(f.at("look"), r), "gate" => in_samples(f.at("look"), r)
         "sat" => if f.at("fine") > 0.5 { OVER_DELAY } else { 0 }
-        "excite" | "tape" | "reel" => OVER_DELAY
+        "excite" | "tape" | "reel" | "bulbo" | "relampago" | "luciernaga" => OVER_DELAY
         "au" => std.num.min(PLUG_LATE, f.wait + f.trip)
         _ => fx_bins(f)
     }
@@ -378,12 +414,13 @@ pub fn fx_size(f: Fx, rate: u64) -> u64 {
     let r = rate.to_f64()
     let own = match f.kind {
         "eq" => EQ_LEN + stft_len(fx_bins(f))
-        "comp" => COMP_LEN, "limit" => LIMIT_LEN, "multi" => 512, "deess" | "gate" => GATE_LEN
+        "comp" => COMP_LEN, "limit" | "techo" => LIMIT_LEN, "multi" => 512, "deess" | "gate" => GATE_LEN
         "sat" | "excite" => SAT_LEN
         "delay" => 2 * pow2((5.1 * r).to_u64()) + DELAY_LEN
         "reverb" => REVERB_LEN
         "image" => 4096 + 512, "tape" => TAPE_LEN, "reel" => reel_len(rate), "mod" => 2 * 8192 + 256
         "vinteq" => 24 * EQ_BAND_LEN
+        "bulbo" | "relampago" | "luciernaga" | "pegamento" | "trio" | "horizonte" => RACK_LEN, "testigo" => WITNESS_LEN, "umbral" => DOOR_LEN
         "shaper" | "stable" | "match" | "rebal" | "denoise" | "lowend" => stft_len(fx_bins(f))
         _ => 512
     }
@@ -450,6 +487,10 @@ priv fn add_fx(mut m: Mix, mut next_id: u64, i: u64, kind: str, at: u64, rate: u
 /// Puts a finished effect at place `at` of a chain.
 priv fn put_fx(mut m: Mix, mut next_id: u64, i: u64, move f: Fx, at: u64, rate: u64) -> u64 fails { Refused } {
     if m.strips[i].fx.len() >= MAX_CHAIN { fail no("too_big", "Caben $MAX_CHAIN efectos en un canal") }
+    if f.kind == "umbral" {
+        if m.strips[i].hw != 1 { fail no("wrong_place", "Umbral controla lo que escuchas: va en la salida principal") }
+        if m.strips[i].fx.find_index({ x => x.kind == "umbral" }).is_some() { fail no("wrong_place", "La salida principal ya tiene un Umbral") }
+    }
     let .Some(state) = free_place(m, pages(f, rate), rate) else { fail no("too_big", "Se llenó la memoria de efectos. Usa un bus para compartir uno") }
     f.state = state
     f.id = next_id
