@@ -6,6 +6,6 @@ Cuenta qué versión usas (el commit), cómo se repite y qué permite hacer. Ope
 
 ## Límites que ya conocemos
 
-- `--lan` abre la página de control a tu red **sin cifrar**. Úsalo solo en una red tuya.
+- «Acceso por Wi-Fi» y `--lan` abren la página de control a tu red **sin cifrar**. Úsalos solo en una red tuya. Empieza apagado en cada sesión, y desde la ventana solo se abre en direcciones privadas de Wi-Fi o cable.
 - El TLS y la criptografía de Blood no están auditados.
 - Un programa que corre con tu usuario puede controlar una sesión abierta.

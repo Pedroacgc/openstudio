@@ -14,6 +14,7 @@ def check(name, ok, detail=""):
     if not ok: fails.append(name)
 
 class Studio:
+    host = "127.0.0.1"
     def __init__(self, folder, *extra, window=False):
         with socket.socket() as free: free.bind(("127.0.0.1", 0)); self.port = free.getsockname()[1]
         self.id = 0
@@ -26,7 +27,7 @@ class Studio:
             m = re.search(r"#([0-9a-f]+)", line)
             if m: self.code = m.group(1); break
     def post(self, code, origin=None):
-        r = urllib.request.Request(f"http://127.0.0.1:{self.port}/pair", json.dumps({"code": code}).encode(), {"Origin": origin or f"http://127.0.0.1:{self.port}"})
+        r = urllib.request.Request(f"http://{self.host}:{self.port}/pair", json.dumps({"code": code}).encode(), {"Origin": origin or f"http://{self.host}:{self.port}"})
         try:
             with urllib.request.urlopen(r) as a: return a.status, a.headers.get("Set-Cookie", "")
         except urllib.error.HTTPError as e: return e.code, ""
@@ -35,9 +36,9 @@ class Studio:
         self.cookie = cookie.split(";")[0]
         return status, cookie
     def ws(self, origin=None, cookie=None):
-        s = socket.create_connection(("127.0.0.1", self.port)); s.settimeout(5)
+        s = socket.create_connection((self.host, self.port)); s.settimeout(5)
         key = base64.b64encode(os.urandom(16)).decode()
-        s.sendall((f"GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nOrigin: {origin or f'http://127.0.0.1:{self.port}'}\r\nUpgrade: websocket\r\n"
+        s.sendall((f"GET /ws HTTP/1.1\r\nHost: {self.host}:{self.port}\r\nOrigin: {origin or f'http://{self.host}:{self.port}'}\r\nUpgrade: websocket\r\n"
                    f"Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\nCookie: {self.cookie if cookie is None else cookie}\r\n\r\n").encode())
         head = b""
         while b"\r\n\r\n" not in head:
@@ -511,6 +512,30 @@ def phones():
     check("los demás siguen y el quitado no vuelve", ana.ws() != 101 and beto.do("fader_set", targets=[second], db=-2)["ok"])
     boss.kill()
 
+def network():
+    """The local network opens on request, lets a device in with its code, and closing it cuts that device off."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as x:
+        try: x.connect(("192.0.2.1", 9)); ip = x.getsockname()[0]
+        except OSError: ip = ""
+    if not re.match(r"(192\.168|10|172\.(1[6-9]|2\d|3[01]))\.", ip): print("      sin red local: no se probó abrirla"); return
+    def reach(port, host=None):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"http://{ip}:{port}/", headers={"Host": host} if host else {}), timeout=1) as a: return a.status
+        except urllib.error.HTTPError as e: return e.code
+        except OSError: return 0
+    s = Studio(tmp / "red-cerrada", "--sim"); time.sleep(0.5)
+    check("la red local empieza cerrada", reach(s.port) == 0 and s.pair()[0] == 204); s.kill()
+    s = Studio(tmp / "red", "--sim", "--check", "red", "--seconds", "8", window=True); end = time.time() + 2.5
+    while not reach(s.port) and time.time() < end: time.sleep(0.05)
+    check("al abrirla responde en la dirección de la red y solo con su nombre", reach(s.port) == 200 and reach(s.port, "otro.sitio") == 421)
+    s.host = ip; check("un celular entra por la red con su código", s.pair()[0] == 204 and s.ws() == 101); s.until("session"); s.send({"kind": "name", "name": "Ana"})
+    try:
+        while True: s.frame()
+    except (ConnectionError, TimeoutError) as e: cut = isinstance(e, ConnectionError)
+    time.sleep(0.5); check("al cerrarla se corta y deja de responder", cut and reach(s.port) == 0)
+    s.host = "127.0.0.1"; who = subprocess.run([BIN.with_name("openstudioctl"), "--session", tmp / "red", "devices"], capture_output=True, text=True).stdout
+    check("en esta computadora sigue abierta y recuerda el nombre", s.ws() == 101 and '"Ana"' in who, who.strip()); s.kill()
+
 def right_input(uid_in):
     """Another program sends a click to the chosen input device. Channel 1 of the take must have it."""
     s = Studio(tmp / "entrada", *extra); s.pair(); s.ws(); s.until("session"); s.do("record_start"); time.sleep(0.3)
@@ -554,7 +579,7 @@ try:
     if ONLY: globals()[ONLY]()
     else:
      with ThreadPoolExecutor() as pool:
-        jobs = [pool.submit(soak, int(sys.argv[sys.argv.index('--soak') + 1]), '--no-window' not in sys.argv)] if '--soak' in sys.argv else [pool.submit(flow), pool.submit(drums), pool.submit(full_disk), pool.submit(terminal), pool.submit(phones), pool.submit(editing), pool.submit(sound), pool.submit(takes), pool.submit(curves), pool.submit(stems), pool.submit(plugins), pool.submit(first_window), *([pool.submit(device_cut)] if sim else [])]
+        jobs = [pool.submit(soak, int(sys.argv[sys.argv.index('--soak') + 1]), '--no-window' not in sys.argv)] if '--soak' in sys.argv else [pool.submit(flow), pool.submit(drums), pool.submit(full_disk), pool.submit(terminal), pool.submit(phones), pool.submit(network), pool.submit(editing), pool.submit(sound), pool.submit(takes), pool.submit(curves), pool.submit(stems), pool.submit(plugins), pool.submit(first_window), *([pool.submit(device_cut)] if sim else [])]
         for job in jobs: job.result()
         if not sim and '--soak' not in sys.argv: right_input(extra[1]); round_trip(); other_rate(extra[1], extra[3])
 finally:

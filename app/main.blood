@@ -21,7 +21,7 @@ pub struct Options {
     pub rate: u64 = 48000
     pub port: u64 = 8787
     pub silent: u64 = 0
-    /// Address of this computer on the local network. Empty keeps the server on this computer.
+    /// Opens the local network from the start, at this address. Empty waits until a person opens it in the window.
     pub lan: str = ""
     pub seconds: u64 = 0
     pub headless: bool = false
@@ -160,15 +160,13 @@ priv fn studio(o: Options) -> (u8, str)
     let rc = start_audio(o, rate)
     if rc != 0 { return (1, audio_words(rc, rate)) }
     for n in core.notes { say(n) }
-    let ip = if o.lan == "" { std.sys.Ipv4Addr.LOCALHOST } else {
-        match (try std.sys.Ipv4Addr.parse(o.lan)) { .Ok(x) => x, .Err(_) => return (2, "Dirección no válida") }
-    }
+    if o.lan != "" && (try std.sys.Ipv4Addr.parse(o.lan)).is_err() { return (2, "Dirección no válida") }
     let here = if o.lan == "" { "127.0.0.1" } else { o.lan.clone() }
-    let hosts: Vec<str> = ["$here:${o.port}"]
-    if o.lan == "" { hosts.push("localhost:${o.port}") }
-    let door = std.sync.Shared.new_mutex(Door.new(hosts))
+    let entry = Door.new(o.port)
+    if o.lan != "" && o.lan != "127.0.0.1" { entry.fixed = o.lan.clone(); entry.wanted = true }
+    let door = std.sync.Shared.new_mutex(move entry)
     let live = std.sync.Shared.new_mutex(move core)
-    match (try std.sys.Net.listen(std.sys.SocketAddr.V4 { ip, port: o.port.to_u16() }, std.sys.ListenOptions {})) {
+    match (try std.sys.Net.listen(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: o.port.to_u16() }, std.sys.ListenOptions {})) {
         .Err(_) => { why = "El puerto ${o.port} está ocupado. Cierra la otra ventana de OpenStudio"; rc = 1 }
         .Ok(listener) => {
             let now = Audio.now()
@@ -189,7 +187,8 @@ priv fn studio(o: Options) -> (u8, str)
                 let e: std.tasks.Task<(), std.tasks.NoError> = fork { listen_master(live) }
                 let j: std.tasks.Task<(), std.tasks.NoError> = fork { worker(live, home) }
                 let s: std.tasks.Task<(), std.tasks.NoError> = fork { serve(live, door, listener) }
-                let l: std.tasks.Task<(), std.tasks.NoError> = fork { if mine is .Some(m) { serve_local(live, door, "http://$here:${o.port}/", m, secret) } }
+                let p: std.tasks.Task<(), std.tasks.NoError> = fork { porch(live, door) }
+                let l: std.tasks.Task<(), std.tasks.NoError> = fork { if mine is .Some(m) { serve_local(live, door, m, secret) } }
                 let end = Audio.now() + o.seconds * 1_000_000_000
                 if o.headless {
                     let hole = if o.hole_ms == 0 { std.u64.MAX } else { Audio.now() + o.hole_ms * 1_000_000 }
@@ -199,7 +198,7 @@ priv fn studio(o: Options) -> (u8, str)
                     }
                 } else {
                     let stop_at = if o.seconds == 0 { 0 } else { end }
-                    let shown = window(live, door, "http://$here:${o.port}/", stop_at, o.phone_panel, o.check, (o.wide.to_f32(), o.tall.to_f32()))
+                    let shown = window(live, door, stop_at, o.phone_panel, o.check, (o.wide.to_f32(), o.tall.to_f32()))
                     if !shown { why = "No se pudo abrir la ventana"; rc = 1 }
                 }
                 std.sync.Shared.with_mutex(live, { mut c => c.stop() })
@@ -207,6 +206,7 @@ priv fn studio(o: Options) -> (u8, str)
                 (move e).join()
                 (move j).join()
                 (move s).join()
+                (move p).join()
                 (move l).join()
             }
             if lit != "" { std.sys.Fs.remove(lit) ?? () }

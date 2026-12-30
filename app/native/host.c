@@ -2,16 +2,21 @@
 #include "plug.h"
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <mach/mach_time.h>
 #include <mach/thread_policy.h>
 #include <mach/mach.h>
 #include <math.h>
+#include <net/if.h>
+#include <netinet/in.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #define MAX_BLOCK 4096u
@@ -716,6 +721,38 @@ uint64_t bdawn_now(void) { return now_ns(); }
 uint64_t bdawn_disk_free(const char *path) {
     struct statvfs v;
     return statvfs(path, &v) ? 0 : (uint64_t)v.f_bavail * v.f_frsize;
+}
+
+/* Address of this computer that a phone on the same network can reach, as text, or 0 bytes. Only private
+   ranges of Wi-Fi and Ethernet (en*), so a public address, a VPN or a virtual machine never opens. */
+uint64_t bdawn_lan(uint8_t *out, size_t cap) {
+    struct in_addr main = {0}, best = {0};
+    struct sockaddr_in far = {.sin_len = sizeof far, .sin_family = AF_INET, .sin_port = htons(9)}, near;
+    /* Connecting a datagram socket sends nothing: it only asks which address the default route uses. */
+    inet_pton(AF_INET, "192.0.2.1", &far.sin_addr);
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    socklen_t len = sizeof near;
+    if (fd >= 0) {
+        if (!connect(fd, (struct sockaddr *)&far, sizeof far) && !getsockname(fd, (struct sockaddr *)&near, &len)) main = near.sin_addr;
+        close(fd);
+    }
+    struct ifaddrs *all;
+    if (getifaddrs(&all)) return 0;
+    for (struct ifaddrs *a = all; a; a = a->ifa_next) {
+        if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET || strncmp(a->ifa_name, "en", 2)) continue;
+        if ((a->ifa_flags & (IFF_UP | IFF_RUNNING)) != (IFF_UP | IFF_RUNNING)) continue;
+        struct in_addr x = ((struct sockaddr_in *)(void *)a->ifa_addr)->sin_addr;
+        uint32_t h = ntohl(x.s_addr);
+        if (h >> 24 != 10 && h >> 20 != 0xAC1 && h >> 16 != 0xC0A8) continue;
+        if (!best.s_addr || x.s_addr == main.s_addr) best = x;
+    }
+    freeifaddrs(all);
+    char text[INET_ADDRSTRLEN];
+    if (!best.s_addr || !inet_ntop(AF_INET, &best, text, sizeof text)) return 0;
+    size_t n = strlen(text);
+    if (n > cap) return 0;
+    memcpy(out, text, n);
+    return n;
 }
 
 /* Incident `i` as six words: block, ns since start, wall, cpu, start delay, hole in frames. */

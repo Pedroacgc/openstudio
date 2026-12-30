@@ -421,3 +421,27 @@ test "the shapes of the rack are whole" {
         for x in s.1.v { assert std.f32.is_finite(x) }
     }
 }
+
+test "the phone panel opens the network with one press and shows a code only once it is open" {
+    let d = bdaw_app.Desk.new("http://127.0.0.1:8787/")
+    d.phone = true
+    d.code = "0123456789abcdef"
+    let side = ui.key("all").child("root").child("work").child("side")
+    for lan in ["", "192.168.1.20"] {
+        d.lan = lan.clone()
+        d.wanted = lan != ""
+        d.guests = [bdaw_app.Caller { id: "celular-1", name: "Ana", role: "musico", does: "Músico, Audífonos 1", state: "Conectado hace 2 min", online: true }]
+        for size in [(390.0f32, 780.0f32), (1180.0, 720.0)] {
+            let w = ui.Scene.open<bdaw_app.Msg>(64, size.0, size.1)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(d, mut sh, ui.OutlineText {}, bdaw_app.draw_desk)
+            assert w.rect_of(side.child("card").child("qr")).is_some() == (lan != "")
+            let .Some(r) = w.rect_of(side.child("net")) else { assert false; return }
+            assert r.x >= 0.0 && r.x + r.w <= size.0
+            let got: Vec<bdaw_app.Msg> = []
+            w.input_with(mut got, .Down { x: r.x + 20.0, y: r.y + 20.0 }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+            w.input_with(mut got, .Up { x: r.x + 20.0, y: r.y + 20.0 }, { _g, mut v => bdaw_app.draw_desk(d, mut v) }, { mut g, move m, move c => g.push(m); c })
+            assert got.len() == 1 && got[0] == bdaw_app.Msg.Share { on: lan == "" }
+        }
+    }
+}

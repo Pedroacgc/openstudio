@@ -1,0 +1,3 @@
+- Conecta un celular con un QR sin salir de la ventana: enciende «Acceso por Wi-Fi», elige el papel y escanea. Empieza apagado en cada sesión.
+- Lista de conectados con nombre, papel, qué escucha cada quien y desde cuándo, con un botón para quitar a uno o a todos.
+- Cada persona escribe su nombre en su celular y así aparece en el estudio.
