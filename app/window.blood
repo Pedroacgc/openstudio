@@ -247,7 +247,7 @@ pub struct Frame {
 pub fn frame_of(d: Desk, w: f32, h: f32) -> Frame {
     let thin = w < 760.0
     let single = thin || h < 540.0
-    let top: f32 = if thin { 104.0 } else { 56.0 }
+    let top: f32 = if thin { 104.0 + LIGHTS_H } else { 56.0 }
     let foot: f32 = if single && d.said == "" { 0.0 } else { 25.0 }
     let open = d.sides()
     let docks = !single && w - (if open { 300.0 } else { 0.0 }) >= 900.0
@@ -324,9 +324,9 @@ priv fn draw_foot(d: Desk, f: Frame, mut v: ui.View<Msg>) {
     let real = d.st[ST_KIND] == 1
     let hurt = d.st[ST_OVERLOADS] + d.st[ST_GAPS] + d.st[ST_CAPTURE_LOST]
     let load = d.st[ST_P99]
-    v.row("foot", ui.Box { h: .Fixed { pt: f.foot }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0), style: panel(mut v, 0x121315) }) { mut v =>
+    v.row("foot", ui.Box { h: .Fixed { pt: f.foot }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0), style: panel(mut v, 0x1E1F1B) }) { mut v =>
         let _ = v.paint_rect(block(0.0, 0.0, v.vp().w, 1.0, rgb(LINE), 0.0))
-        let (text, ink): (str, u32) = if d.said != "" { (d.said.clone(), AMBER) } else if hint != "" { (hint, 0xC6C8CB) } else { ("Espacio reproduce, R graba, T divide en el cursor. Con ? ves todos los atajos", 0x7A7E83) }
+        let (text, ink): (str, u32) = if d.said != "" { (d.said.clone(), AMBER) } else if hint != "" { (hint, 0xC8C9C5) } else { ("Espacio reproduce, R graba, T divide en el cursor. Con ? ves todos los atajos", 0x7E7F7B) }
         v.text_box("hint", text, .Fill, .Fixed { pt: 15.0 }, words(mut v, 11.0, ink, ui.FACE_REGULAR))
         if !f.thin {
             if real && hurt > 0 { v.text("hurt", "$hurt cortes de audio", words(mut v, 11.0, RED, ui.FACE_SEMIBOLD)) }
@@ -338,7 +338,7 @@ priv fn draw_foot(d: Desk, f: Frame, mut v: ui.View<Msg>) {
 
 priv fn transport(d: Desk, mut v: ui.View<Msg>) {
     tap(mut v, "start", .Start, "Volver al inicio (Enter)", false, GREEN, INK, 36.0, 36.0, .Start)
-    if v.vp().w >= 980.0 {
+    if v.vp().w >= 1060.0 || (v.vp().w >= 480.0 && v.vp().w < 760.0) {
         tap(mut v, "back", .Rewind, "Un compás atrás (coma)", false, GREEN, INK, 36.0, 36.0, .Bars { by: -1 })
         tap(mut v, "ahead", .Forward, "Un compás adelante (punto)", false, GREEN, INK, 36.0, 36.0, .Bars { by: 1 })
     }
@@ -362,7 +362,7 @@ priv fn draw_lcd(d: Desk, w: f32, mut v: ui.View<Msg>) {
     let left = count_left(d)
     let place = if left > 0 { "-$left" } else { "${whole / d.s.mix.beats + 1}.${whole % d.s.mix.beats + 1}" }
     let clock = clock_words(d.st[ST_POS], d.s.rate)
-    v.row("lcd", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 44.0 }, gap: 0.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(if d.tr.rec > 0 { 0x271214 } else { WELL })), radius: 9.0 }) }) { mut v =>
+    v.row("lcd", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 44.0 }, gap: 0.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(if d.tr.rec > 0 { 0x33170E } else { WELL })), radius: 9.0 }) }) { mut v =>
         if w <= 200.0 {
             v.col("small", ui.Box { gap: 1.0 }) { mut v =>
                 v.text_box("clock", clock, .Fixed { pt: 120.0 }, .Hug, words(mut v, 16.0, ink, ui.FACE_TABULAR_MONO))
@@ -395,7 +395,7 @@ priv fn draw_lcd(d: Desk, w: f32, mut v: ui.View<Msg>) {
 
 priv fn face_of(mut v: ui.View<Msg>, big: str, size: f32, ink: u32, small: str, w: f32) {
     let _ = v.paint_text(big, ui.PaintText { at: ui.Rect { x: 0.0, y: 15.0 - size * 0.55, w, h: size + 6.0 }, color: rgb(ink), font: face_mid(size, ui.FACE_TABULAR_MONO) })
-    let _ = v.paint_text(small, ui.PaintText { at: ui.Rect { x: 0.0, y: 28.0, w, h: 12.0 }, color: rgb(0x7A7E83), font: face_mid(9.0, ui.FACE_REGULAR) })
+    let _ = v.paint_text(small, ui.PaintText { at: ui.Rect { x: 0.0, y: 28.0, w, h: 12.0 }, color: rgb(0x7E7F7B), font: face_mid(9.0, ui.FACE_REGULAR) })
 }
 priv fn cell(mut v: ui.View<Msg>, key: str, w: f32, big: str, size: f32, ink: u32, small: str) {
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
@@ -413,14 +413,14 @@ priv fn undo_knobs(d: Desk, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_top(d: Desk, f: Frame, mut v: ui.View<Msg>) {
-    let bar = panel(mut v, 0x1B1C1F)
+    let bar = panel(mut v, 0x262723)
     if f.thin {
-        v.row("top", ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0), style: bar }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed { pt: 60.0 + LIGHTS_H }, align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0, top: LIGHTS_H, right: 10.0, bottom: 0.0 }, style: bar }) { mut v =>
             transport(d, mut v)
             v.space()
             draw_lcd(d, 146.0, mut v)
         }
-        v.row("tabs", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 5.0, pad: ui.Insets.xy(10.0, 0.0), style: panel(mut v, 0x1B1C1F) }) { mut v =>
+        v.row("tabs", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 5.0, pad: ui.Insets.xy(10.0, 0.0), style: panel(mut v, 0x262723) }) { mut v =>
             seg(mut v, "t", "Pistas", "Ver las pistas", !d.tab && !d.panel, 0.0, 34.0, .Tab { mixer: false })
             seg(mut v, "m", "Mezcla", "Ver la mezcla", d.tab && !d.panel, 0.0, 34.0, .Tab { mixer: true })
             tap(mut v, "loop", .Loop, "Ciclo: repite un tramo y guarda cada vuelta como una toma", d.s.cues.cycle.on, CAP, INK, 36.0, 34.0, .Loop)
@@ -431,19 +431,20 @@ priv fn draw_top(d: Desk, f: Frame, mut v: ui.View<Msg>) {
         }
         return
     }
-    let lcd: f32 = if v.vp().w >= 900.0 { 344.0 } else { 146.0 }
-    v.row("top", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0), style: bar }) { mut v =>
+    let lcd: f32 = if v.vp().w >= 980.0 { 344.0 } else { 146.0 }
+    v.row("top", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, gap: 12.0, pad: ui.Insets { left: LIGHTS_W, top: 0.0, right: 12.0, bottom: 0.0 }, style: bar }) { mut v =>
         let _ = v.paint_rect(block(0.0, 55.0, v.vp().w, 1.0, rgb(BG), 0.0))
         v.row("left", ui.Box { align: .Center, gap: 3.0 }) { mut v =>
+            if v.vp().w >= 1240.0 { mark(mut v, 32.0); v.spacer("gap0", .Fixed { pt: 8.0 }, .Hug) }
             tap(mut v, "inspect", .Inspect, "Mostrar u ocultar los ajustes del canal (I)", f.inspect > 0.0 || (d.panel && !f.docks), CAP, INK, 36.0, 36.0, .Inspect { docks: f.docks })
             tap(mut v, "mixer", .Mixer, "Mostrar u ocultar el mezclador (X)", f.mixer > 0.0, CAP, INK, 36.0, 36.0, .Mixer { single: f.single })
             v.spacer("gap", .Fixed { pt: 14.0 }, .Hug)
             transport(d, mut v)
-            if v.vp().w >= 1240.0 && d.s.name.len() > 1 { v.spacer("gap2", .Fixed { pt: 16.0 }, .Hug); v.text_box("name", d.s.name, .Fixed { pt: 200.0 }, .Fixed { pt: 17.0 }, words(mut v, 13.0, DIM, ui.FACE_MEDIUM)) }
+            if v.vp().w >= 1440.0 && d.s.name.len() > 1 { v.spacer("gap2", .Fixed { pt: 16.0 }, .Hug); v.text_box("name", d.s.name, .Fixed { pt: 160.0 }, .Fixed { pt: 17.0 }, words(mut v, 13.0, DIM, ui.FACE_MEDIUM)) }
         }
         draw_lcd(d, lcd, mut v)
         v.row("right", ui.Box { align: .Center, gap: 3.0, justify: .End }) { mut v =>
-            if v.vp().w >= 1120.0 { cue_knobs(d, 36.0, mut v) }
+            if v.vp().w >= 1270.0 { cue_knobs(d, 36.0, mut v) }
             if v.vp().w >= 820.0 { tap(mut v, "curves", .Curve, "Automatización: curvas que mueven los controles solos (A)", d.curves, CAP, INK, 36.0, 36.0, .Curves) }
             tap(mut v, "click", .Metronome, "Metrónomo (K). Se oye al reproducir y al grabar, y nunca queda grabado", d.s.mix.click, CAP, INK, 36.0, 36.0, .Click)
             v.space()
@@ -456,7 +457,7 @@ priv fn draw_top(d: Desk, f: Frame, mut v: ui.View<Msg>) {
 }
 
 priv fn item(mut v: ui.View<Msg>, ix: u64, i: Icon, label: str, keys: str, ink: u32, move msg: Msg) {
-    v.row_ix(ix, ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x393C41)) }) }) { mut v =>
+    v.row_ix(ix, ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x41423E)) }) }) { mut v =>
         v.on_click(move msg)
         v.describe_label(label)
         icon(mut v, "i", i, 17.0, 18.0, 28.0, rgb(ink))
@@ -482,7 +483,7 @@ priv fn draw_menu(d: Desk, aim: Aim, x: f32, y: f32, mut v: ui.View<Msg>) {
         v.on_click(.Shut)
         v.decorative()
         v.col("at", ui.Box { w: .Fixed { pt: left + w }, h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.col("list", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 0.0, pad: ui.Insets.all(6.0), style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x26282B)), radius: 10.0, border_w: 1.0, border: .Some(rgb(0x3D4045)), shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.55 }) }) { mut v =>
+            v.col("list", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 0.0, pad: ui.Insets.all(6.0), style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x30312D)), radius: 10.0, border_w: 1.0, border: .Some(rgb(0x454642)), shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.55 }) }) { mut v =>
                 match aim {
                     .New => {
                         item(mut v, 0, .Wave, "Pista de audio", "Cmd Opción A", INK, .Add { kind: "track" })
@@ -509,7 +510,7 @@ priv fn draw_menu(d: Desk, aim: Aim, x: f32, y: f32, mut v: ui.View<Msg>) {
                         if s.kind == "track" { item(mut v, 7, .Wide, if s.wide { "Hacerla mono" } else { "Hacerla estéreo" }, "", if s.wide { GREEN } else { INK }, .Stereo { strip }) }
                         item(mut v, 5, .Lock, if s.locked { "Quitar protección" } else { "Proteger de cambios" }, "", if s.locked { GREEN } else { INK }, .Guard { strip })
                         item(mut v, 8, .Curve, if d.curves { "Ocultar las curvas" } else { "Ver las curvas" }, "A", INK, .Curves)
-                        if s.kind != "master" { item(mut v, 6, .Trash, "Borrar canal", "", 0xFF7D82, .Remove { strip }) }
+                        if s.kind != "master" { item(mut v, 6, .Trash, "Borrar canal", "", 0xFF8A6A, .Remove { strip }) }
                     }
                     .Out { strip } => {
                         let all = d.outs(strip)
@@ -555,7 +556,7 @@ priv fn draw_menu(d: Desk, aim: Aim, x: f32, y: f32, mut v: ui.View<Msg>) {
                         item(mut v, 1, .Copy, "Duplicar", "Cmd D", INK, .Twice)
                         item(mut v, 2, .Copy, "Copiar", "Cmd C", INK, .Keep)
                         item(mut v, 3, .Pencil, "Cambiar nombre", "", INK, .Rename { aim: .Clip { id: id.clone() } })
-                        item(mut v, 4, .Trash, "Quitar de la pista", "Supr", 0xFF7D82, .Erase)
+                        item(mut v, 4, .Trash, "Quitar de la pista", "Supr", 0xFF8A6A, .Erase)
                     }
                 }
             }
@@ -571,7 +572,7 @@ priv fn draw_naming(d: Desk, aim: Aim, text: str, mut v: ui.View<Msg>) {
         v.on_click(.Shut)
         v.decorative()
         v.col("mid", ui.Box { w: .Fixed { pt: v.vp().w }, h: .Hug, align: .Center, pad: ui.Insets { left: 0.0, top: v.vp().h * 0.3, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.col("card", ui.Box { w: .Fixed { pt: 320.0 }, h: .Hug, gap: 12.0, pad: ui.Insets.all(16.0), style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x26282B)), radius: 12.0, border_w: 1.0, border: .Some(rgb(0x3D4045)), shadow_blur: 36.0, shadow_dy: 14.0, shadow_alpha: 0.6 }) }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: 320.0 }, h: .Hug, gap: 12.0, pad: ui.Insets.all(16.0), style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgb(0x30312D)), radius: 12.0, border_w: 1.0, border: .Some(rgb(0x454642)), shadow_blur: 36.0, shadow_dy: 14.0, shadow_alpha: 0.6 }) }) { mut v =>
                 v.text("t", match aim { .Strip { strip } => "Nombre del canal", .Clip { id } => "Nombre de la región", .Preset { id } => "Nombre del ajuste", _ => "Tempo, en golpes por minuto" }, words(mut v, 13.0, INK, ui.FACE_SEMIBOLD))
                 v.field("f", "Nombre", text, ui.FieldSpec { w: .Fixed { pt: 288.0 }, h: .Fixed { pt: 34.0 }, style: field_style(mut v) }, { move s => Msg.Typed { text: s } })
                 v.on_key(.Enter, ui.Mods {}, .Named)

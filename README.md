@@ -1,3 +1,5 @@
+<img src="site/icono.svg" width="88" alt="Logo de OpenStudio: cuatro teclas, naranja, turquesa, amarilla y azul">
+
 # OpenStudio
 
 [English](README.en.md) · [Página](https://openstudio.fronios.dev) · [Versiones](CHANGELOG.md) · [Cómo colaborar](CONTRIBUTING.md) · [Licencia MIT](LICENSE)

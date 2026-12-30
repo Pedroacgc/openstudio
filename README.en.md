@@ -1,3 +1,5 @@
+<img src="site/icono.svg" width="88" alt="OpenStudio logo: four keys, orange, turquoise, yellow and blue">
+
 # OpenStudio
 
 [Español](README.md) · [Website](https://openstudio.fronios.dev) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

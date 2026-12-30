@@ -5,7 +5,7 @@ namespace bdaw_app
 const BAND_H: f32 = 14.0
 const PUNCH_H: f32 = 11.0
 const TAKE_H: f32 = 34.0
-const PUNCH: u32 = 0xE5656B
+const PUNCH: u32 = 0xFF6A45
 
 /// How tall the ruler is: the punch has its own row while it is on.
 pub fn ruler_h(d: Desk) -> f32 { if d.s.cues.punch.on { 44.0 + PUNCH_H } else { 44.0 } }
@@ -33,7 +33,7 @@ pub fn stretched(d: Desk, was: bdaw.Stretch, a: f64, b: f64, per: f32) -> bdaw.S
 
 /// Draws the cycle and the punch on the ruler, as they would be if the hand let go now.
 pub fn draw_stretches(d: Desk, s: Span, lane_w: f32, mut v: ui.View<Msg>) {
-    let _ = v.paint_rect(block(0.0, 0.0, lane_w, BAND_H, rgb(0x131416), 0.0))
+    let _ = v.paint_rect(block(0.0, 0.0, lane_w, BAND_H, rgb(0x1F201C), 0.0))
     let sets: [(bdaw.Stretch, u32, f32, f32, str); 2] = [(d.s.cues.cycle, CAP, 0.0, BAND_H, "Ciclo"), (d.s.cues.punch, PUNCH, BAND_H, PUNCH_H, "Punch")]
     for k in 0..2u64 {
         let c = sets[k].0
@@ -99,19 +99,19 @@ pub fn draw_takes(d: Desk, f: Frame, i: u64, s: Span, at: f32, lane_w: f32, mut 
     for n in 0..all.len() {
         let c = all[n]
         v.row_ix(5000 + i * 200 + n, ui.Box { h: .Fixed { pt: TAKE_H } }) { mut v =>
-            v.row("head", ui.Box { w: .Fixed { pt: f.head }, h: .Fill, align: .Center, gap: 2.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: panel(mut v, 0x1B1D22) }) { mut v =>
+            v.row("head", ui.Box { w: .Fixed { pt: f.head }, h: .Fill, align: .Center, gap: 2.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: panel(mut v, 0x272824) }) { mut v =>
                 let _ = v.paint_rect(block(0.0, 0.0, 3.0, TAKE_H, rgb(tint).with_alpha(0.5), 0.0))
                 let _ = v.paint_rect(block(0.0, TAKE_H - 1.0, f.head, 1.0, rgb(BG), 0.0))
-                v.text_box("n", if f.head > 200.0 || c.name != "" { take_words(c) } else if c.lap > 0 { "${c.take}.${c.lap}" } else { "${c.take}" }, .Fill, .Fixed { pt: 15.0 }, words(mut v, 11.5, 0xC6C8CB, ui.FACE_MEDIUM))
+                v.text_box("n", if f.head > 200.0 || c.name != "" { take_words(c) } else if c.lap > 0 { "${c.take}.${c.lap}" } else { "${c.take}" }, .Fill, .Fixed { pt: 15.0 }, words(mut v, 11.5, 0xC8C9C5, ui.FACE_MEDIUM))
                 bare(mut v, "use", .Check, "Usar toda la ${take_words(c)}", INK, 24.0, .Pick1 { take: c.id.clone() })
                 bare(mut v, "off", .Trash, "Quitar ${take_words(c)} de la lista. El audio se queda en la carpeta", DIM, 24.0, .DropTake { take: c.id.clone() })
             }
-            v.stack("lane", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(rgb(0x0C0D0E)) }) }) { mut v =>
-                let _ = v.paint_rect(block(0.0, TAKE_H - 1.0, lane_w, 1.0, rgb(0x17181A), 0.0))
+            v.stack("lane", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(rgb(0x191A16)) }) }) { mut v =>
+                let _ = v.paint_rect(block(0.0, TAKE_H - 1.0, lane_w, 1.0, rgb(0x232420), 0.0))
                 let x = (c.start.to_f32() / rate - s.left) * s.per
                 let w = std.f32.max(2.0, c.frames.to_f32() / rate * s.per)
-                let _ = v.paint_rect(block(x, 3.0, w, TAKE_H - 7.0, ui.Color.over_srgb(rgb(0x0C0D0E), rgb(tint), 0.13), 4.0))
-                for wv in d.waves { if wv.file == c.file { small_wave(wv.peaks, c, x, w, lane_w, 0x6C7075, mut v) } }
+                let _ = v.paint_rect(block(x, 3.0, w, TAKE_H - 7.0, ui.Color.over_srgb(rgb(0x191A16), rgb(tint), 0.13), 4.0))
+                for wv in d.waves { if wv.file == c.file { small_wave(wv.peaks, c, x, w, lane_w, 0x70716D, mut v) } }
                 for h in heard {
                     let o = d.s.mix.clips[h.clip]
                     if o.file != c.file || o.start + c.offset != c.start + o.offset { continue }
@@ -121,8 +121,8 @@ pub fn draw_takes(d: Desk, f: Frame, i: u64, s: Span, at: f32, lane_w: f32, mut 
                     let part = bdaw.Clip { start: a, offset: c.offset + a - c.start, frames: b - a, ..c.clone() }
                     let px = (a.to_f32() / rate - s.left) * s.per
                     let pw = std.f32.max(2.0, (b - a).to_f32() / rate * s.per)
-                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: px, y: 3.0, w: pw, h: TAKE_H - 7.0 }, fill: ui.Color.over_srgb(rgb(0x0C0D0E), rgb(tint), 0.45), radius: 4.0, border_w: 1.0, border_color: rgb(tint) })
-                    for wv in d.waves { if wv.file == c.file { small_wave(wv.peaks, part, px, pw, lane_w, 0xF1F2F4, mut v) } }
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: px, y: 3.0, w: pw, h: TAKE_H - 7.0 }, fill: ui.Color.over_srgb(rgb(0x191A16), rgb(tint), 0.45), radius: 4.0, border_w: 1.0, border_color: rgb(tint) })
+                    for wv in d.waves { if wv.file == c.file { small_wave(wv.peaks, part, px, pw, lane_w, 0xF2F3EF, mut v) } }
                 }
                 if d.swipe is .Some(q) { if q.0 == c.id {
                     let (a, b) = d.swiped(c, q.1, q.2, s.per)

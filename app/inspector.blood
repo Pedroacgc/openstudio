@@ -121,24 +121,24 @@ priv fn draw_link(d: Desk, s: bdaw.Strip, k: u64, w: f32, mut v: ui.View<Msg>) {
     let f = s.fx[k]
     let hue = fx_hue(f.kind)
     let name = f.label()
-    v.row("link", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 30.0 }, align: .Center, gap: 1.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 3.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 6.0, bg: .Some(rgb(if d.lens.id == f.id { 0x34373B } else { 0x1F2123 })) }) }) { mut v =>
-        bare(mut v, "on", .Power, if f.on { "Apagar $name" } else { "Encender $name" }, if f.on { REST } else { 0x55585D }, 24.0, .FxOn { id: f.id, on: !f.on })
-        v.row("open", ui.Box { w: .Fixed { pt: w - 98.0 }, h: .Fixed { pt: 26.0 }, align: .Center, gap: 6.0, style: v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x34373B)) }) }) { mut v =>
+    v.row("link", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 30.0 }, align: .Center, gap: 1.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 3.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 6.0, bg: .Some(rgb(if d.lens.id == f.id { 0x3D3E3A } else { 0x2A2B27 })) }) }) { mut v =>
+        bare(mut v, "on", .Power, if f.on { "Apagar $name" } else { "Encender $name" }, if f.on { REST } else { 0x595A56 }, 24.0, .FxOn { id: f.id, on: !f.on })
+        v.row("open", ui.Box { w: .Fixed { pt: w - 98.0 }, h: .Fixed { pt: 26.0 }, align: .Center, gap: 6.0, style: v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x3D3E3A)) }) }) { mut v =>
             v.on_click(.OpenFx { id: f.id })
             v.describe_label("Abrir $name: ${bdaw.fx_about(f.kind)}")
-            icon(mut v, "i", icon_fx(f.kind), 17.0, 20.0, 26.0, rgb(if f.on { hue } else { 0x55585D }))
+            icon(mut v, "i", icon_fx(f.kind), 17.0, 20.0, 26.0, rgb(if f.on { hue } else { 0x595A56 }))
             v.text_box("n", name, .Fill, .Fixed { pt: 16.0 }, words(mut v, 12.0, if f.on { INK } else { DIM }, ui.FACE_MEDIUM))
         }
-        if k > 0 { bare(mut v, "up", .Up, "Que $name suene antes", 0x6C7075, 22.0, .FxMove { id: f.id, down: false }) } else { v.spacer("up", .Fixed { pt: 22.0 }, .Hug) }
-        if k + 1 < s.fx.len() { bare(mut v, "down", .Down, "Que $name suene después", 0x6C7075, 22.0, .FxMove { id: f.id, down: true }) } else { v.spacer("down", .Fixed { pt: 22.0 }, .Hug) }
-        bare(mut v, "x", .Close, "Quitar $name", 0x6C7075, 22.0, .FxOff { id: f.id })
+        if k > 0 { bare(mut v, "up", .Up, "Que $name suene antes", 0x70716D, 22.0, .FxMove { id: f.id, down: false }) } else { v.spacer("up", .Fixed { pt: 22.0 }, .Hug) }
+        if k + 1 < s.fx.len() { bare(mut v, "down", .Down, "Que $name suene después", 0x70716D, 22.0, .FxMove { id: f.id, down: true }) } else { v.spacer("down", .Fixed { pt: 22.0 }, .Hug) }
+        bare(mut v, "x", .Close, "Quitar $name", 0x70716D, 22.0, .FxOff { id: f.id })
     }
 }
 
 priv fn secs_words(d: Desk, n: u64) -> str { let t = n * 10 / d.s.rate; "${t / 10}.${t % 10} s" }
 
 priv fn draw_region_panel(d: Desk, c: bdaw.Clip, w: f32, mut v: ui.View<Msg>) {
-    v.col("region", ui.Box { w: .Fixed { pt: w }, gap: 7.0, pad: ui.Insets.all(9.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0x202225)) }) }) { mut v =>
+    v.col("region", ui.Box { w: .Fixed { pt: w }, gap: 7.0, pad: ui.Insets.all(9.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0x2B2C28)) }) }) { mut v =>
         v.row("h", ui.Box { align: .Center, gap: 2.0 }) { mut v =>
             v.text_box("n", if d.sel.len() > 1 { "${d.sel.len()} regiones" } else if c.name != "" { c.name.clone() } else { "${name_in(d.s.mix, c.strip)}, toma ${c.take}" }, .Fill, .Fixed { pt: 16.0 }, words(mut v, 12.0, INK, ui.FACE_SEMIBOLD))
             bare(mut v, "cut", .Cut, "Cortar en el cursor (T)", INK, 24.0, .Cut)
@@ -146,7 +146,7 @@ priv fn draw_region_panel(d: Desk, c: bdaw.Clip, w: f32, mut v: ui.View<Msg>) {
             bare(mut v, "del", .Trash, "Quitar la región. El audio se queda en la carpeta (Suprimir)", INK, 24.0, .Erase)
         }
         v.row("g", ui.Box {}) { mut v => v.text("t", "Ganancia", words(mut v, 11.0, DIM, ui.FACE_REGULAR)); v.space(); v.text("n", "${db_words(c.db)} dB", words(mut v, 11.0, INK, ui.FACE_TABULAR_MONO)) }
-        slide(mut v, "gain", w - 18.0, ((c.db + 24.0) / 48.0).to_f32(), 0.5, 0x85898E, "Ganancia de la región, sin mover el fader", { t => Msg.Gain { db: if std.f32.abs(t - 0.5) < 0.012 { 0.0 } else { t * 48.0 - 24.0 } } })
+        slide(mut v, "gain", w - 18.0, ((c.db + 24.0) / 48.0).to_f32(), 0.5, 0x898A86, "Ganancia de la región, sin mover el fader", { t => Msg.Gain { db: if std.f32.abs(t - 0.5) < 0.012 { 0.0 } else { t * 48.0 - 24.0 } } })
         v.text("f", "Dura ${secs_words(d, c.frames)}, entra en ${secs_words(d, c.fade_in)}, sale en ${secs_words(d, c.fade_out)}", words(mut v, 10.0, DIM, ui.FACE_REGULAR))
     }
 }

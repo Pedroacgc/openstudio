@@ -72,7 +72,7 @@ pub fn draw_curve(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32,
     let trace: Vec<bdaw.Dot> = []
     for r in d.rides { if r.0 == t.id && r.1 == key { trace = r.2.clone() } }
     v.row_ix(900000 + i, ui.Box { h: .Fixed { pt: CURVE_H } }) { mut v =>
-        v.col("head", ui.Box { w: .Fixed { pt: f.head }, h: .Fill, justify: .Center, gap: 5.0, pad: ui.Insets { left: if wide { 24.0 } else { 10.0 }, top: 0.0, right: 10.0, bottom: 0.0 }, style: panel(mut v, 0x1B1D22) }) { mut v =>
+        v.col("head", ui.Box { w: .Fixed { pt: f.head }, h: .Fill, justify: .Center, gap: 5.0, pad: ui.Insets { left: if wide { 24.0 } else { 10.0 }, top: 0.0, right: 10.0, bottom: 0.0 }, style: panel(mut v, 0x272824) }) { mut v =>
             let _ = v.paint_rect(block(0.0, 0.0, 3.0, CURVE_H, rgb(tint).with_alpha(0.5), 0.0))
             let _ = v.paint_rect(block(0.0, CURVE_H - 1.0, f.head, 1.0, rgb(BG), 0.0))
             let room = f.head - (if wide { 34.0 } else { 20.0 })
@@ -84,25 +84,25 @@ pub fn draw_curve(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32,
                 if lane.is_some() { bare(mut v, "wipe", .Trash, "Quitar esta curva de ${t.name}", DIM, 22.0, .WipeCurve { strip: i }) }
             }
         }
-        v.stack("lane", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(rgb(0x0C0D0E)) }) }) { mut v =>
+        v.stack("lane", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(rgb(0x191A16)) }) }) { mut v =>
             let (beat, fine, mark) = lines
             let k = std.f32.floor(s.left * s.per / beat / mark)
             while true {
                 let x = k * mark * beat - s.left * s.per
                 if x > lane_w { break }
-                let _ = v.paint_rect(block(x, 0.0, 1.0, CURVE_H, rgb(0x1C1E20), 0.0))
+                let _ = v.paint_rect(block(x, 0.0, 1.0, CURVE_H, rgb(0x272824), 0.0))
                 k += 1.0
             }
-            let _ = v.paint_rect(block(0.0, CURVE_H - 1.0, lane_w, 1.0, rgb(0x1D1F21), 0.0))
+            let _ = v.paint_rect(block(0.0, CURVE_H - 1.0, lane_w, 1.0, rgb(0x282925), 0.0))
             // Where it does nothing: 0 dB, the centre.
             let rest = if c.lo < 0.0 && c.hi > 0.0 { Option.Some(c.place(0.0)) } else { Option<f64>.None }
-            if rest is .Some(r) { let _ = v.paint_rect(block(0.0, curve_y(r), lane_w, 1.0, rgb(0x26282B), 0.0)) }
+            if rest is .Some(r) { let _ = v.paint_rect(block(0.0, curve_y(r), lane_w, 1.0, rgb(0x30312D), 0.0)) }
             let (dots, held): (Vec<bdaw.Dot>, u64) = if d.pull is .Some(p) { if p.strip == t.id && p.key == key { (p.dots.clone(), if p.free { 99999999 } else { p.at }) } else { (if lane is .Some(n) { t.lanes[n].dots.clone() } else { [] }, 99999999) } } else { (if lane is .Some(n) { t.lanes[n].dots.clone() } else { [] }, 99999999) }
-            let ink = if alive || d.pull.is_some() { rgb(tint) } else { rgb(0x7C8085) }
+            let ink = if alive || d.pull.is_some() { rgb(tint) } else { rgb(0x80817D) }
             let base = curve_y(c.place(c.set))
             if dots.len() == 0 {
-                let _ = v.paint_rect(block(0.0, base, lane_w, 1.5, rgb(0x6C7075), 0.0))
-                if d.pull.is_none() && trace.len() == 0 { let _ = v.paint_text("Haz clic para poner puntos, o arrastra con Alt para dibujar", ui.PaintText { at: ui.Rect { x: 12.0, y: if base > CURVE_H / 2.0 { base - 19.0 } else { base + 5.0 }, w: lane_w - 20.0, h: 14.0 }, color: rgb(0x7A7E83), font: face(11.0, ui.FACE_REGULAR) }) }
+                let _ = v.paint_rect(block(0.0, base, lane_w, 1.5, rgb(0x70716D), 0.0))
+                if d.pull.is_none() && trace.len() == 0 { let _ = v.paint_text("Haz clic para poner puntos, o arrastra con Alt para dibujar", ui.PaintText { at: ui.Rect { x: 12.0, y: if base > CURVE_H / 2.0 { base - 19.0 } else { base + 5.0 }, w: lane_w - 20.0, h: 14.0 }, color: rgb(0x7E7F7B), font: face(11.0, ui.FACE_REGULAR) }) }
             }
             let pts = corners(d, c, dots, s, lane_w)
             let red = corners(d, c, trace, s, lane_w)
@@ -122,12 +122,12 @@ pub fn draw_curve(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32,
                     if !mine && x - last < 5.0 { continue }
                     last = x
                     let r: f32 = if mine { 5.5 } else { 4.0 }
-                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - r, y: y - r, w: 2.0 * r, h: 2.0 * r }, fill: if mine { rgb(INK) } else { rgb(0x0C0D0E) }, radius: r, border_w: 1.8, border_color: if mine { rgb(tint) } else { ink } })
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - r, y: y - r, w: 2.0 * r, h: 2.0 * r }, fill: if mine { rgb(INK) } else { rgb(0x191A16) }, radius: r, border_w: 1.8, border_color: if mine { rgb(tint) } else { ink } })
                     if mine {
                         let text = control_words(c, dots[n].v)
                         let tx = if x > lane_w - 90.0 { x - 84.0 } else { x + 10.0 }
                         let ty = if y > CURVE_H / 2.0 { y - 20.0 } else { y + 5.0 }
-                        let _ = v.paint_rect(block(tx, ty, 74.0, 16.0, rgb(0x26282B), 5.0))
+                        let _ = v.paint_rect(block(tx, ty, 74.0, 16.0, rgb(0x30312D), 5.0))
                         let _ = v.paint_text(text, ui.PaintText { at: ui.Rect { x: tx, y: ty + 1.0, w: 74.0, h: 14.0 }, color: rgb(INK), font: face_mid(10.5, ui.FACE_MEDIUM) })
                     }
                 }

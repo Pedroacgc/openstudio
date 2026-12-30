@@ -31,22 +31,18 @@ def draw_icon():
         img[..., :3] = (rgb * a + img[..., :3] * img[..., 3:] * (1 - a)) / np.maximum(out, 1e-6)
         img[..., 3:] = out
 
-    # The system expects the body on an 824 square with room for its shadow.
+    # The same drawing as site/icono.svg, whose side is 64. The system expects the body on an 824 square with room for its shadow.
     body, d = box(512, 512, 412, 412, 186)
     _, sh = box(512, 526, 412, 412, 186)
     over([0, 0, 0], 0.32 * np.clip(1 - sh / 34, 0, 1) ** 2)
-    t = np.clip((y - 100) / 824, 0, 1)[..., None]
-    red = np.array([255, 112, 96]) / 255 * (1 - t) + np.array([150, 14, 38]) / 255 * t
-    glow = np.exp(-(((x - 512) / 430) ** 2 + ((y - 190) / 260) ** 2))[..., None]
-    over(np.clip(red + 0.13 * glow, 0, 1), body)
-    over([1, 1, 1], body * np.clip(1 - np.abs(d + 4) / 4, 0, 1) * np.clip((420 - y) / 400, 0, 1) * 0.55)
-    for k, h in enumerate([0.11, 0.27, 0.46, 0.31, 0.58, 0.38, 0.22, 0.13]):
-        cx = 512 + (k - 3.5) * 82
-        soft, ds = box(cx, 524, 24, h * 512, 24)
-        over([0.25, 0, 0.05], 0.35 * np.clip(1 - ds / 20, 0, 1) ** 2 * body)
-        bar, _ = box(cx, 512, 24, h * 512, 24)
-        f = np.clip((y - 250) / 520, 0, 1)[..., None]
-        over(np.array([1.0, 0.985, 0.96]) * (1 - f) + np.array([1.0, 0.86, 0.80]) * f, bar)
+    over(np.array([0x2B, 0x2B, 0x28]) / 255, body)
+    over([1, 1, 1], body * np.clip(1 - np.abs(d + 4) / 4, 0, 1) * np.clip((420 - y) / 400, 0, 1) * 0.22)
+    u = 824 / 64
+    at = lambda k: 100 + k * u
+    for k, rgb in enumerate([(0xF2, 0x70, 0x1C), (0x46, 0xB9, 0xC4), (0xF0, 0xDC, 0x1E), (0x4D, 0x7D, 0xFF)]):
+        cx = at(14 + 12 * k)
+        over(np.array(rgb) / 255, box(cx, at(32), 5 * u, 16 * u, 2 * u)[0])
+        over(np.array([0x1C, 0x1B, 0x12]) / 255, box(cx, at(22), 2.2 * u, 2.2 * u, 2.2 * u)[0])
     raw = (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)
     rows = b"".join(b"\0" + raw[i].tobytes() for i in range(n))
     chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
