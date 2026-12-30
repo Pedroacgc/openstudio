@@ -36,7 +36,7 @@ fn Line.run(mut b: Line, l: Vec<f32>, r: Vec<f32>) -> (Vec<f32>, Vec<f32>) {
             ring_write(mut b.state, 0, 4096, 7.0, b.at.to_f32(), n, b.work)
         }
         for k in 0..n { b.work[k] = l[i + k]; b.work[n + k] = r[i + k] }
-        let c = Now { rate: 48000.0, coef: glide_coef(R).to_f32(), n, pos: i, beat: 24000.0, play: true, side: false, count: b.at.to_f32() }
+        let c = Now { rate: 48000.0, coef: glide_coef(R).to_f32(), n, pos: i, beat: 24000.0, play: true, side: false, count: b.at.to_f32(), tick: 24000 << 16, clock: Clock { pos: i, cut: n, from: 0, to: 0, round: false, play: true, n } }
         let _ = run_chain(b.floats, 0, c, RING_HEAD + 8192, 0, LINE_POOL, [], 0, 0, Clock { pos: 0, cut: 0, from: 0, to: 0, round: false, play: false, n: 0 }, mut b.state, mut b.work)
         for k in 0..n { x.push(b.work[k]); y.push(b.work[n + k]) }
         i += n

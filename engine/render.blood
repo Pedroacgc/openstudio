@@ -65,7 +65,9 @@ pub const S_WIDE: u64 = 14
 pub const S_LANE0: u64 = 15
 pub const S_LANEN: u64 = 16
 pub const S_LATE: u64 = 17
-pub const S_LEN: u64 = 18
+/// How late the sound comes to its first effect.
+pub const S_BEFORE: u64 = 18
+pub const S_LEN: u64 = 19
 
 pub const N_DST: u64 = 0
 pub const N_POST: u64 = 1
@@ -312,7 +314,7 @@ pub fn render_block(
         meters[s * METER_SLOT + 2] = 0.0
         let x = ints[r + S_FX]
         if x > 0 && x < floats.len() {
-            let now = Now { rate: floats[2], coef, n, pos, beat: floats[3], play: playing, side: false, count }
+            let now = Now { rate: floats[2], coef, n, pos, beat: floats[3], play: playing, side: false, count, tick: ints[H_BEAT], clock, late: ints[r + S_BEFORE] }
             meters[s * METER_SLOT + 2] = run_chain(floats, x, now, WATCH_AT, RINGS_AT, POOL_AT, ints, ints[r + S_LANE0], ints[r + S_LANEN], clock, mut state, mut work)
         }
 

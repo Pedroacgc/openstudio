@@ -162,9 +162,7 @@ priv fn draw_short(x: Short, k: u64, mut v: ui.View<Msg>) {
 
 /// Where the last region ends, in samples.
 fn Desk.last(d: Desk) -> u64 {
-    let end: u64 = 0
-    for c in d.s.mix.clips { end = std.num.max(end, c.end()) }
-    end
+    d.s.ends()
 }
 
 priv fn Desk.tell(mut d: Desk, text: str) needs { Audio } { d.said = text.clone(); d.said_at = Audio.now() }

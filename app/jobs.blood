@@ -94,8 +94,7 @@ priv fn play_taps(live: std.sync.Shared<std.sync.Mutex<Core>>, s: bdaw.Session, 
     // Effects look at their curves once in each block.
     let n: u64 = 1024
     for t in x.mix.strips { if t.lanes.len() > 0 { n = 128 } }
-    let end: u64 = 0
-    for c in x.mix.clips { end = std.num.max(end, c.end()) }
+    let end = x.ends()
     if end == 0 { return .None }
     let (doors, bad) = bounce_plugs(live, mut x, n)
     if bad != "" {
@@ -258,8 +257,7 @@ priv fn export_apart(live: std.sync.Shared<std.sync.Mutex<Core>>, s: bdaw.Sessio
     let want: Vec<(str, str)> = []
     for x in s.mix.strips { if x.kind == "track" || x.kind == "bus" { want.push((x.id.clone(), "${if want.len() < 9 { "0" } else { "" }}${want.len() + 1} ${file_name(x.name)}")) } }
     // Few at a time when the song is long, to keep memory low.
-    let end: u64 = 1
-    for c in s.mix.clips { end = std.num.max(end, c.end()) }
+    let end = std.num.max(1, s.ends())
     let most = std.num.max(1, std.num.min(bdaw.TAPS - 1, 50_000_000 / end))
     let at: u64 = 0
     let made: u64 = 0

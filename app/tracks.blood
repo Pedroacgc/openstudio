@@ -15,6 +15,7 @@ pub fn span_of(d: Desk, w: f32) -> Span {
     for c in d.s.mix.clips { end = std.num.max(end, c.start + c.frames) }
     for c in d.s.mix.takes { end = std.num.max(end, c.end()) }
     if d.s.cues.cycle.on { end = std.num.max(end, d.s.cues.cycle.to) }
+    if d.s.mix.clips.len() == 0 { end = std.num.max(end, d.s.ends()) }
     // Grows in steps, so nothing shrinks little by little while recording.
     let need = end.to_f32() / rate * 1.08
     let all = need

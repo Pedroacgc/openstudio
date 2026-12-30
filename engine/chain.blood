@@ -25,7 +25,9 @@ const R_SIDE_LEN: u64 = 7
 const R_WAIT: u64 = 8
 const R_LATE: u64 = 9
 const R_SEEN: u64 = 10
-const R_HEAD: u64 = 11
+/// The last pad a hand touched on a drum machine, or zero.
+const R_TAP: u64 = 11
+const R_HEAD: u64 = 12
 
 // Start of the memory of an effect.
 const HEAD: u64 = 64
@@ -52,13 +54,17 @@ const RING_HEAD: u64 = 16
 
 /// What every effect may need to know about the moment.
 @derive(Copy)
-struct Now { rate: f32, coef: f32, n: u64, pos: u64, beat: f32, play: bool, side: bool, count: f32 }
+struct Now { rate: f32, coef: f32, n: u64, pos: u64, beat: f32, play: bool, side: bool, count: f32
+    /// A beat in parts of 65536 of a sample, where the block is on the timeline, how late the sound comes
+    /// to this effect, and the last pad a hand touched.
+    tick: u64, clock: Clock, late: u64 = 0, tap: u64 = 0 }
 
 /// Runs the chain at `x` of `floats` on the first two channels of `w`. Returns how much its dynamics
 /// hold the sound back, from 0 to 1.
 fn run_chain(floats: [f32], x: u64, c: Now, watch: u64, rings: u64, pool: u64, ints: [u64], lane0: u64, lanen: u64, clock: Clock, mut state: [f32], mut w: [f32]) -> f32 {
     let held: f32 = 0.0
     let at = x + 1
+    let late = c.late
     for _k in 0..floats[x].to_u64() {
         let len = floats[at + R_LEN].to_u64()
         if len < R_HEAD + V0 || at + len > floats.len() { return held }
@@ -68,26 +74,27 @@ fn run_chain(floats: [f32], x: u64, c: Now, watch: u64, rings: u64, pool: u64, i
             if floats[at + R_SEEN] != 0.0 { watch_it(mut state, watch, w, c.n, 0) }
             let show: f32 = 0.0
             if lanen > 0 && lane_in(ints, lane0, lanen, at, at + len) && len <= R_MOST {
-                let own: [f32; 400] = [0.0; 400]
+                let own: [f32; 448] = [0.0; 448]
                 let _ = std.slice.copy_from(mut own[0..len], floats[at..at + len])
                 for k in 0..lanen {
                     let q = lane0 + k * A_LEN
                     let x = ints[q + A_ARG]
                     if ints[q + A_WHAT] == W_FX && x >= at && x < at + len { own[x - at] = lane_real(ints[q + A_SHAPE], lane_raw(ints, q, clock.at(0, ints[q + A_LATE], 0))) }
                 }
-                show = run_fx(own[0..len], c, rings, from, size, mut state, mut w)
-            } else { show = run_fx(floats[at..at + len], c, rings, from, size, mut state, mut w) }
+                show = run_fx(own[0..len], Now { late, ..c }, rings, from, size, mut state, mut w)
+            } else { show = run_fx(floats[at..at + len], Now { late, ..c }, rings, from, size, mut state, mut w) }
             if floats[at + R_SEEN] != 0.0 { watch_it(mut state, watch, w, c.n, 2) }
             let kind = floats[at + R_KIND].to_u64()
             if kind == K_COMP || kind == K_LIMIT || kind == K_DEESS || kind == K_GATE { held = 1.0 - (1.0 - held) * from_db(-std.f32.max(0.0, show)) }
         }
+        late += floats[at + R_LATE].to_u64()
         at += len
     }
     held
 }
 
 /// Longest record of an effect that can follow curves.
-const R_MOST: u64 = 400
+const R_MOST: u64 = 448
 @inline
 priv fn lane_in(ints: [u64], lane0: u64, lanen: u64, from: u64, to: u64) -> bool {
     for k in 0..lanen { let q = lane0 + k * A_LEN; if ints[q + A_WHAT] == W_FX && ints[q + A_ARG] >= from && ints[q + A_ARG] < to { return true } }
@@ -180,7 +187,7 @@ priv fn run_fx(r: [f32], c0: Now, rings: u64, h: u64, size: u64, mut s: [f32], m
     }
     let side = r[R_SIDE] != 0.0
     if side { ring_read(s, rings + (r[R_SIDE].to_u64() - 1) * PAGE, r[R_SIDE_LEN].to_u64(), r[R_WAIT].to_u64(), n, mut w, 4) } else { let _ = std.slice.copy_within(mut w, 4 * n, 0, 2 * n) }
-    let c = Now { side, ..c0 }
+    let c = Now { side, tap: r[R_TAP].to_u64(), ..c0 }
     let show = run_kind(r[R_KIND].to_u64(), v, c, h, own, mut s, mut w)
     if place > 0 {
         for i in 0..n {
@@ -246,6 +253,7 @@ priv fn run_kind(kind: u64, v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut 
         K_IMAGE => run_image(v, c, h, o, mut z, mut w)
         K_IMPACT => run_impact(v, c, h, o, mut z, mut w)
         K_UTIL => run_util(v, c, h, o, mut z, mut w)
+        K_GOLPE => run_golpe(v, c, h, o, mut z, mut w)
         K_PLUG => run_plug(v, c, h, o, mut z, mut w)
         _ => run_stft(kind, v, c, h, o, mut z, mut w)
     }

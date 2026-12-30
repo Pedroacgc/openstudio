@@ -100,7 +100,7 @@ pub fn Mix.control(m: Mix, i: u64, key: str, rate: u64) -> Option<Control> {
 
 priv fn fx_control(f: Fx, ps: Vec<Param>, n: u64) -> Control {
     let p = ps[n]
-    let band = if p.group.starts_with("Banda") { " (${p.group})" } else { "" }
+    let band = if p.group.starts_with("Banda") || p.group.starts_with("Pad ") { " (${p.group})" } else { "" }
     Control {
         key: "fx:${f.id}:${p.key}", label: "${f.label()}: ${p.label}$band", unit: p.unit.clone(), lo: p.lo, hi: p.hi
         shape: if p.unit == "on" { M_STEP } else if p.log { M_LOG } else { M_LINE }, set: f.values[n]
@@ -109,7 +109,7 @@ priv fn fx_control(f: Fx, ps: Vec<Param>, n: u64) -> Control {
 
 priv fn fx_moves(f: Fx, ps: Vec<Param>, n: u64, rate: u64) -> bool {
     let p = ps[n]
-    if p.unit == "pick" || p.unit == "n" && p.key == "bands" || p.key == "look" { return false }
+    if p.unit == "pick" || p.unit == "steps" || p.unit == "n" && p.key == "bands" || p.key == "look" { return false }
     // A band that is off is left out of the plan, so it cannot be turned on by a curve.
     if p.key.ends_with(".on") { return false }
     if p.unit != "on" && p.key != "b1.range" && !p.key.ends_with(".range") { return true }
