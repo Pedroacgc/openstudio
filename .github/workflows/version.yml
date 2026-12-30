@@ -1,0 +1,40 @@
+name: Versión
+
+# After the tests pass on main, publishes the number in VERSION if it isn't out yet.
+on:
+  workflow_run:
+    workflows: [Pruebas]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: version
+
+jobs:
+  publicar:
+    # Only pushes to main itself: a fork can also have a branch called main.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Publicar si es nueva
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          python3 tools/version.py revisar
+          v="$(cat VERSION)"
+          if gh api "repos/$GH_REPO/git/ref/tags/v$v" >/dev/null 2>&1; then echo "v$v ya existe"; exit 0; fi
+          python3 tools/version.py notas "$v" > "$RUNNER_TEMP/notas.md"
+          gh release create "v$v" --target "$SHA" --title "OpenStudio $v" --notes-file "$RUNNER_TEMP/notas.md"
