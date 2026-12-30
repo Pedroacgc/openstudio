@@ -321,6 +321,25 @@ def stems():
         size = (folder / "mezclas/mezcla-4.m4a").stat().st_size * 8 / (len(mix) / 2 / rate) / 1000; check("AAC se lee fuera y queda en su lugar", abs(len(m) - len(mix)) < 4096 and e < 0.5, f"diferencia {20 * math.log10(e):.0f} dB, {size:.0f} kbps")
     s.kill()
 
+def drums():
+    """A session with nothing but a drum machine: written with orders, saved, and exported with its length and its hits."""
+    rate = 48000
+    for kind in ("tamborazo", "volt"):
+        folder = tmp / f"ritmo-{kind}"; s = Studio(folder, *extra); s.pair(); s.ws(); s.until("session")
+        ctl = lambda *a: subprocess.run([BIN.with_name("openstudioctl"), "--session", folder, *map(str, a)], capture_output=True, text=True).stdout
+        s.do("fx_add", targets=["voz"], fx=kind); s.do("fx_set", targets=["voz"], fx=kind, param="glue", value=0)
+        ok = all(s.do("beat_set", targets=["voz"], fx=kind, param=p, label=l)["ok"] for p, l in (("A1", "X-------X-------"), ("A10", "----x-------3---")))
+        s.do("click_set", on=False); time.sleep(0.8)
+        bpm = json.loads((folder / "session.json").read_text())["mix"]["bpm"]; step = rate * 15 / bpm
+        ctl("export", 32); out = []
+        for _ in range(40):
+            time.sleep(0.25); out = sorted((folder / "mezclas").glob("*.wav"))
+            if out: time.sleep(0.5); break
+        d = out[-1].read_bytes() if out else b"data" + bytes(4); at = d.index(b"data") + 8; xs = struct.unpack(f"<{(len(d) - at) // 4}f", d[at:])[::2]
+        top = lambda k: max((abs(x) for x in xs[int(k * step):int(k * step) + 1200]), default=0)
+        check(f"{kind}: una sesión con solo ritmo se exporta con sus golpes y su largo", ok and len(xs) >= 8 * 16 * step - 2 and min(top(0), top(4), top(8), top(12), top(16)) > 0.1 and max(abs(x) for x in xs[int(4 * step) - 600:int(4 * step) - 20]) < 0.7 * top(4),
+              f"{len(xs) / rate:.1f} s, {[round(top(k), 2) for k in (0, 4, 8, 12, 16)]}"); s.kill()
+
 def plugins():
     """Audio Units in processes of their own: in place, with their settings, and with the studio going on when one fails."""
     rate = 48000; order = tmp / "ordenes.txt"; folder = tmp / "plugins"; env = os.environ; env["BDAW_PLUG_TEST"] = str(order); order.write_text("gain 0.5\nlatency 960\n")
@@ -535,7 +554,7 @@ try:
     if ONLY: globals()[ONLY]()
     else:
      with ThreadPoolExecutor() as pool:
-        jobs = [pool.submit(soak, int(sys.argv[sys.argv.index('--soak') + 1]), '--no-window' not in sys.argv)] if '--soak' in sys.argv else [pool.submit(flow), pool.submit(full_disk), pool.submit(terminal), pool.submit(phones), pool.submit(editing), pool.submit(sound), pool.submit(takes), pool.submit(curves), pool.submit(stems), pool.submit(plugins), pool.submit(first_window), *([pool.submit(device_cut)] if sim else [])]
+        jobs = [pool.submit(soak, int(sys.argv[sys.argv.index('--soak') + 1]), '--no-window' not in sys.argv)] if '--soak' in sys.argv else [pool.submit(flow), pool.submit(drums), pool.submit(full_disk), pool.submit(terminal), pool.submit(phones), pool.submit(editing), pool.submit(sound), pool.submit(takes), pool.submit(curves), pool.submit(stems), pool.submit(plugins), pool.submit(first_window), *([pool.submit(device_cut)] if sim else [])]
         for job in jobs: job.result()
         if not sim and '--soak' not in sys.argv: right_input(extra[1]); round_trip(); other_rate(extra[1], extra[3])
 finally:

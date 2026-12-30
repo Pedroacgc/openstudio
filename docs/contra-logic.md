@@ -64,7 +64,7 @@ Comparado con el índice de la [guía de Logic Pro 13](https://support.apple.com
 
 ## Componer
 
-Logic trae instrumentos, sonidos, editor de notas, secuenciador, partitura, músicos virtuales, separación de voces y asistente. Nosotros no tenemos nada de MIDI. Es la parte más grande y la que menos ayuda a grabar, mezclar y masterizar, así que va al final: entrada MIDI, editor de notas, sampler y un sintetizador.
+Logic trae instrumentos, sonidos, editor de notas, secuenciador, partitura, músicos virtuales, separación de voces y asistente. Nosotros tenemos dos cajas de ritmos con secuenciador y nada de MIDI. Es la parte más grande y la que menos ayuda a grabar, mezclar y masterizar, así que va al final: entrada MIDI, editor de notas, sampler y un sintetizador.
 
 ## Confianza
 

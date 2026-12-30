@@ -1,0 +1,226 @@
+/// Voltaje 16: the second drum machine, with the sounds of analogue circuits. It keeps time, patterns
+/// and place in the chain as Tamborazo 16 does, and only how it sounds and its fills are its own.
+///
+/// Each voice is worked out while it plays, as the circuit it stands for would do it: tuned rings that
+/// die away, noise through a filter, and six squares that are never in tune. There is no recording in
+/// here. Measures of a circuit are facts; the names, the front and the rhythms were made for this program.
+namespace bdaw
+
+pub const VOLT_NAMES: [str; 16] = [
+    "Bombo", "Tarola", "Palmas", "Contra cerrado", "Contra abierto", "Maracas", "Tom grave", "Tom medio"
+    "Tom agudo", "Aro", "Platillo", "Cencerro", "Conga grave", "Conga media", "Conga aguda", "Claves"
+]
+const VOLT_PANS: [f64; 16] = [0.0, 0.0, 0.1, 0.2, 0.2, -0.3, -0.35, 0.0, 0.35, -0.2, 0.3, 0.3, -0.4, -0.15, 0.4, -0.25]
+/// How loud each voice comes out before anyone moves it.
+priv const VOLT_GAINS: [f32; 16] = [1.05, 0.66, 0.82, 0.95, 0.52, 0.46, 0.80, 0.72, 0.66, 0.55, 0.66, 1.00, 0.66, 0.60, 0.55, 0.50]
+
+/// Notes of the six squares, in Hz.
+priv const VOLT_METAL: [f32; 6] = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0]
+
+/// Rhythms to begin with, written here.
+pub fn volt_grooves() -> Vec<(str, str, Vec<(u64, u64, str)>)> {
+    [
+        ("Primer voltaje", "p1.decay=1.6 glue=0.2 fill=2", [
+            (0, 0, "X-----x-x-------"), (0, 1, "----X-------X---"), (0, 3, "x-x-x-x-x-xox-x-"), (0, 4, "--------------x-"), (0, 11, "---o--o---------")
+            (7, 0, "X-----x-x-------"), (7, 1, "----X-----x-xxXX"), (7, 3, "x-x-x-x---------"), (7, 8, "--------xx------"), (7, 7, "----------xx----"), (7, 6, "------------xx--")])
+        ("Neón mojado", "p1.decay=2.2 p2.snap=0.7 glue=0.3 swing=0.08", [
+            (0, 0, "X--x----x-x-----"), (0, 2, "----X-------X--o"), (0, 3, "xoxoxoxoxoxoxoxo"), (0, 4, "------x---------"), (0, 11, "x--x--x---x-x---"), (0, 15, "--x--x-----x----")])
+        ("Sobremesa", "swing=0.35 human=0.3 p1.decay=0.9 glue=0.15", [
+            (0, 0, "X------ox-------"), (0, 9, "----x--o----x---"), (0, 5, "xoxoxoxoxoxoxoxo"), (0, 12, "------x-------x-"), (0, 13, "---x-------x----"), (0, 14, "x----x--x----x--"), (0, 15, "x-----x-----x---")])
+        ("Graves en la calle", "p1.decay=3.6 p1.drive=0.25 glue=0.35 song=1", [
+            (0, 0, "X-----X----x----"), (0, 1, "--------X-------"), (0, 2, "--------x-------"), (0, 3, "x-x-x-x-x-3-x-x-")
+            (1, 0, "X--X------X-----"), (1, 1, "--------X-----o-"), (1, 2, "--------x-------"), (1, 3, "x-x-4-x-x-x-x-3-"), (1, 4, "------------x---")])
+        ("Máquina feliz", "glue=0.25 fill=1", [
+            (0, 0, "X---X---X---X---"), (0, 2, "----X-------X---"), (0, 4, "--X---X---X---X-"), (0, 3, "x--xx--xx--xx--x"), (0, 11, "x--x--x-x--x--x-")
+            (7, 0, "X---X---X---X---"), (7, 2, "----X-------X-XX"), (7, 4, "--X---X---X-----"), (7, 12, "--------x-x-----"), (7, 14, "---------x-xx-x-")])
+        ("Eléctrico lento", "p1.decay=1.8 p10.level=2 glue=0.2 human=0.15", [
+            (0, 0, "X---------x-----"), (0, 9, "----X-------X---"), (0, 3, "x---x---x---x-o-"), (0, 10, "x---------------"), (0, 13, "-------o--o-----"), (0, 5, "--o---o---o---o-")])
+        ("Seis por ocho", "steps=11 glue=0.2", [
+            (0, 0, "X-----x-----"), (0, 1, "------X-----"), (0, 3, "x-x-x-x-x-x-"), (0, 15, "x--x--x-x-x-"), (0, 12, "----x-----xx")])
+        ("Caja vacía", "", [])
+    ]
+}
+
+/// One square without the hard edges that fold back into the sound.
+@inline
+priv fn square(at: f32, by: f32) -> f32 {
+    let half = if at < 0.5 { at + 0.5 } else { at - 0.5 }
+    (if at < 0.5 { 1.0 } else { -1.0 }) + edge(at, by) - edge(half, by)
+}
+@inline
+priv fn edge(at: f32, by: f32) -> f32 {
+    if at < by { let t = at / by; t + t - t * t - 1.0 } else if at > 1.0 - by { let t = (at - 1.0) / by; t * t + t + t + 1.0 } else { 0.0 }
+}
+/// An amplifier of one transistor, which bends one side more than the other.
+@inline
+priv fn bent(x: f32) -> f32 { if x >= 0.0 { soft(x * 1.25) * 0.8 } else { soft(x * 0.7) * 0.9 } }
+
+/// Two rings and how they bend: note of the first, of the second, level of the second, seconds each
+/// lasts, how much higher it is while loud, and level and top of its noise.
+priv const VOLT_RINGS: [[f32; 8]; 16] = [
+    [49.4, 0.0, 0.0, 0.130, 0.0, 0.15, 0.0, 0.0]
+    [173.0, 336.0, 0.62, 0.026, 0.018, 0.05, 0.0, 0.0]
+    [0.0; 8]
+    [0.0; 8]
+    [0.0; 8]
+    [0.0; 8]
+    [88.0, 0.0, 0.0, 0.087, 0.0, 0.10, 0.5, 402.0]
+    [133.0, 0.0, 0.0, 0.056, 0.0, 0.10, 0.5, 482.0]
+    [184.0, 0.0, 0.0, 0.043, 0.0, 0.10, 0.5, 723.0]
+    [455.0, 1667.0, 0.9, 0.0045, 0.0045, 0.0, 0.0, 0.0]
+    [0.0; 8]
+    [0.0; 8]
+    [184.0, 0.0, 0.0, 0.078, 0.0, 0.08, 0.0, 0.0]
+    [279.0, 0.0, 0.0, 0.052, 0.0, 0.08, 0.0, 0.0]
+    [402.0, 0.0, 0.0, 0.040, 0.0, 0.08, 0.0, 0.0]
+    [2500.0, 0.0, 0.0, 0.011, 0.0, 0.0, 0.0, 0.0]
+]
+
+/// Adds samples `a` to `b` of a voice to channels 14 and 15, as `sound` does for the other machine.
+fn volt_sound(v: [f32], c: Now, o: u64, pad: u64, a: u64, b: u64, mut z: [f32], mut w: [f32]) {
+    let y = o + pad * G_VOICE
+    if resting(c, y, a, b, mut z, mut w) { return }
+    let n = c.n
+    let r = c.rate
+    let q = G_PADS + pad * G_PAD
+    let snap = 2.0 * unit(v[q + D_KIT])
+    let tune = std.f32.exp(v[q + D_TUNE] * 0.0577622650)
+    let long = v[q + D_DECAY]
+    let age = z[y + Y_AGE]
+    let (x, nl, nr, t1, t2, t3) = (6 * n, 7 * n, 8 * n, 9 * n, 10 * n, 11 * n)
+    let ms = 1000.0 / r
+    let f = y + Y_FILTERS
+    std.slice.fill(mut w[x + a..x + b], 0.0)
+    std.slice.fill(mut w[nl + a..nl + b], 0.0)
+    std.slice.fill(mut w[nr + a..nr + b], 0.0)
+    let s = VOLT_RINGS[pad]
+
+    // Noise, the same for both sides: these circuits had one of it.
+    let seed = z[y + Y_SEED].to_u64()
+    for i in a..b { seed = (seed * 1140671485 + 12820163) & 0xFFFFFF; w[t1 + i] = seed.to_f32() * 0.00000011920929 - 1.0 }
+    z[y + Y_SEED] = seed.to_f32()
+
+    if s[0] > 0.0 {
+        let (ka, kb) = (fall(s[3] * long, r), fall(s[4] * long, r))
+        let kc = fall(if pad == 0 { 0.0009 } else { 0.0005 }, r)
+        let kn = fall(s[3] * 1.7 * long, r)
+        for i in a..b {
+            let m = (age + (i - a).to_f32()) * ms
+            let e = z[y + Y_BODY]
+            // The kick starts high for as long as its pulse lasts, then sighs down to its note.
+            let rise = if pad == 0 { if m < 4.5 { 1.54 } else { 1.54 * std.f32.exp(-(m - 4.5) / 0.7) } } else { 0.0 }
+            let by = std.f32.min(0.45, s[0] * tune * (1.0 + s[5] * e + rise) / r)
+            z[y + Y_ONE] = wrap(z[y + Y_ONE] + by)
+            let u = wave(z[y + Y_ONE]) * e
+            if pad != 0 || m >= 5.0 { z[y + Y_BODY] = e * ka }
+            if s[2] > 0.0 {
+                z[y + Y_TWO] = wrap(z[y + Y_TWO] + std.f32.min(0.45, s[1] * tune * (1.0 + s[5] * e) / r))
+                u += wave(z[y + Y_TWO]) * z[y + Y_FALL] * s[2]
+                z[y + Y_FALL] *= kb
+            }
+            if pad != 1 && pad < 6 || pad > 8 { u += z[y + Y_CLICK] * snap * (if pad == 0 { 0.28 } else { 0.2 }) }
+            z[y + Y_CLICK] *= kc
+            w[x + i] = u
+            if s[6] > 0.0 { w[t1 + i] *= z[y + Y_NOISE]; z[y + Y_NOISE] *= kn }
+        }
+        if z[y + Y_CLICK] < 0.0001 { z[y + Y_CLICK] = 0.0 }
+        if pad == 1 {
+            // The wires under the drum.
+            let k = fall(0.038 * long, r)
+            for i in a..b { w[t1 + i] *= z[y + Y_METAL]; z[y + Y_METAL] *= k }
+            svf(svf_high(2750.0, r, 0.73), mut w, t1 + a, t1 + b, mut z, f)
+            for i in a..b { w[x + i] = 0.8 * w[x + i] + 0.75 * snap * w[t1 + i] }
+        } else if s[6] > 0.0 {
+            svf(svf_low(s[7] * tune, r, 0.6), mut w, t1 + a, t1 + b, mut z, f)
+            for i in a..b { w[x + i] += 2.2 * s[6] * snap * w[t1 + i] }
+        } else if pad == 9 {
+            for i in a..b { w[x + i] = bent(w[x + i] * 2.2) }
+            svf(svf_high(590.0 * tune, r, 2.0), mut w, x + a, x + b, mut z, f)
+        }
+        if pad != 1 { z[y + Y_METAL] = 0.0 }
+        if s[6] == 0.0 { z[y + Y_NOISE] = 0.0 }
+    } else if pad == 2 {
+        // Three short bursts and one that is left to die, with a room behind them.
+        let kr = fall(0.078 * long, r)
+        svf(svf_band(1070.0 * tune, r, 1.6), mut w, t1 + a, t1 + b, mut z, f)
+        for i in a..b {
+            let m = (age + (i - a).to_f32()) * ms
+            let k = std.f32.min(3.0, std.f32.floor(m / 10.5))
+            let e = std.f32.exp(-(m - k * 10.5) / (if k < 3.0 { 3.6 } else { 15.0 * long }))
+            let room = if m < 31.0 { m / 31.0 } else { z[y + Y_NOISE] }
+            if m >= 31.0 { z[y + Y_NOISE] *= kr }
+            w[x + i] = 2.6 * w[t1 + i] * (e + 0.34 * snap * room)
+        }
+        z[y + Y_BODY] = 0.0
+        z[y + Y_METAL] = 0.0
+        z[y + Y_CLICK] = 0.0
+    } else if pad == 5 {
+        let kn = fall(0.013 * long, r)
+        svf(svf_high(std.f32.min(0.4 * r, 9500.0 * std.f32.sqrt(tune)), r, 1.6), mut w, t1 + a, t1 + b, mut z, f)
+        for i in a..b {
+            let m = (age + (i - a).to_f32()) * ms
+            let e = if m < 4.0 { m / 4.0 } else { z[y + Y_NOISE] }
+            if m >= 4.0 { z[y + Y_NOISE] *= kn }
+            w[x + i] = w[t1 + i] * (e + 0.35 * (snap - 1.0) * e * e)
+        }
+        z[y + Y_BODY] = 0.0
+        z[y + Y_METAL] = 0.0
+        z[y + Y_CLICK] = 0.0
+    } else {
+        // Six squares for the plates, and the last two alone for the cowbell.
+        let at: [f32; 6] = [0.0; 6]
+        let by: [f32; 6] = [0.0; 6]
+        for j in 0..6u64 { at[j] = z[y + Y_SQUARES + j]; by[j] = std.f32.min(0.2, VOLT_METAL[j] * tune / r) }
+        let first: u64 = if pad == 11 { 4 } else { 0 }
+        for i in a..b {
+            let sum: f32 = 0.0
+            for j in first..6u64 { at[j] = wrap(at[j] + by[j]); sum += square(at[j], by[j]) }
+            w[t1 + i] = sum * (if pad == 11 { 0.6 } else { 0.1666667 })
+        }
+        for j in 0..6u64 { z[y + Y_SQUARES + j] = at[j] }
+        let rise = pace(0.1, r, 1.0)
+        if pad == 11 {
+            let (kq, ks) = (fall(0.007, r), fall(0.045 * long, r))
+            for i in a..b { w[x + i] = bent(w[t1 + i]) * (0.35 * snap * z[y + Y_NOISE] + 0.4 * z[y + Y_METAL]) * 1.4; z[y + Y_NOISE] *= kq; z[y + Y_METAL] *= ks }
+            svf(svf_band(950.0 * tune, r, 1.0), mut w, x + a, x + b, mut z, f)
+        } else {
+            let high = std.f32.min(0.40 * r, 7100.0 * std.f32.sqrt(tune))
+            for i in a..b { w[t2 + i] = w[t1 + i] }
+            svf(svf_band(high, r, 4.0), mut w, t2 + a, t2 + b, mut z, f + 2)
+            if pad == 10 {
+                svf(svf_band(3440.0 * std.f32.sqrt(tune), r, 4.0), mut w, t1 + a, t1 + b, mut z, f)
+                // Low, middle and high die at their own pace.
+                let (kl, km, kh) = (fall(0.52 * long, r), fall(0.11 * long, r), fall(0.045 * long, r))
+                for i in a..b {
+                    z[y + Y_FM] += (1.0 - z[y + Y_FM]) * rise
+                    let g = z[y + Y_FM]
+                    let u = w[t2 + i] * 9.0
+                    w[x + i] = bent(w[t1 + i] * 6.0 * z[y + Y_METAL] * g)
+                    w[t2 + i] = bent(u * z[y + Y_FALL] * g)
+                    w[t3 + i] = bent(u * z[y + Y_FM_E] * g)
+                    z[y + Y_METAL] *= kl
+                    z[y + Y_FALL] *= km
+                    z[y + Y_FM_E] *= kh
+                }
+                svf(svf_high(2500.0, r, 0.9), mut w, x + a, x + b, mut z, f + 4)
+                svf(svf_high(8800.0, r, 1.2), mut w, t2 + a, t2 + b, mut z, f + 6)
+                svf(svf_high(10500.0, r, 1.6), mut w, t3 + a, t3 + b, mut z, f + 8)
+                for i in a..b { w[x + i] = 0.75 * w[x + i] + 0.9 * w[t2 + i] + 1.1 * snap * w[t3 + i] }
+            } else {
+                let k = fall((if pad == 3 { 0.022 } else { 0.195 }) * long, r)
+                for i in a..b {
+                    z[y + Y_FM] += (1.0 - z[y + Y_FM]) * rise
+                    w[x + i] = bent(w[t2 + i] * 9.0 * z[y + Y_METAL] * z[y + Y_FM])
+                    z[y + Y_METAL] *= k
+                }
+                // More of it lets less of the middle through.
+                svf(svf_high(std.f32.min(0.42 * r, (if pad == 3 { 8200.0 } else { 6200.0 }) + 1900.0 * snap), r, 1.6), mut w, x + a, x + b, mut z, f + 4)
+                for i in a..b { w[x + i] *= 1.5 }
+            }
+            z[y + Y_NOISE] = 0.0
+        }
+        z[y + Y_BODY] = 0.0
+        z[y + Y_CLICK] = 0.0
+    }
+    finish(v, c, o, pad, a, b, 0.0, VOLT_GAINS[pad], true, mut z, mut w)
+}

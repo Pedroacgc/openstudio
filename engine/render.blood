@@ -69,7 +69,9 @@ pub const S_WIDE: u64 = 14
 pub const S_LANE0: u64 = 15
 pub const S_LANEN: u64 = 16
 pub const S_LATE: u64 = 17
-pub const S_LEN: u64 = 18
+/// How late the sound comes to its first effect.
+pub const S_BEFORE: u64 = 18
+pub const S_LEN: u64 = 19
 
 pub const N_DST: u64 = 0
 pub const N_POST: u64 = 1
@@ -315,10 +317,10 @@ pub fn render_block(
         meters[s * METER_SLOT] = pre
         meters[s * METER_SLOT + 2] = 0.0
         let door = if ints[r + S_HW] == 1 && ints[H_DOOR] > 0 && ints[H_DOOR] < floats.len() && out_ch >= 2 { ints[H_DOOR] } else { 0 }
-        if door > 0 { door_keep(floats, door + 1, here(floats, coef, n, pos, playing, count), POOL_AT, mut state, work) }
+        if door > 0 { door_keep(floats, door + 1, here(floats, coef, n, pos, playing, count, ints[H_BEAT], clock), POOL_AT, mut state, work) }
         let x = ints[r + S_FX]
         if x > 0 && x < floats.len() {
-            let now = here(floats, coef, n, pos, playing, count)
+            let now = Now { late: ints[r + S_BEFORE], ..here(floats, coef, n, pos, playing, count, ints[H_BEAT], clock) }
             meters[s * METER_SLOT + 2] = run_chain(floats, x, now, WATCH_AT, RINGS_AT, POOL_AT, ints, ints[r + S_LANE0], ints[r + S_LANEN], clock, mut state, mut work)
         }
 
@@ -383,7 +385,7 @@ pub fn render_block(
             }
         }
         // From here on it is only for the speakers.
-        if door > 0 { door_swap(floats, door + 1, here(floats, coef, n, pos, playing, count), POOL_AT, ints[H_DOOR_LATE], state[st] * state[st + 1], state[st] * state[st + 2], mut state, mut work) }
+        if door > 0 { door_swap(floats, door + 1, here(floats, coef, n, pos, playing, count, ints[H_BEAT], clock), POOL_AT, ints[H_DOOR_LATE], state[st] * state[st + 1], state[st] * state[st + 2], mut state, mut work) }
         let hw = ints[r + S_HW]
         if hw > 0 && hw + 1 <= out_ch {
             mix_const(mut hw_out[(hw - 1) * n..(hw + 1) * n], work[0..2 * n], 1.0)
@@ -400,7 +402,7 @@ pub fn render_block(
     // Umbral goes last, so it also turns down the metronome.
     if ints[H_DOOR] > 0 && ints[H_DOOR] < floats.len() && out_ch >= 2 {
         let _ = std.slice.copy_from(mut work[0..2 * n], hw_out[0..2 * n])
-        let _ = run_chain(floats, ints[H_DOOR], here(floats, coef, n, pos, playing, count), WATCH_AT, RINGS_AT, POOL_AT, ints, 0, 0, clock, mut state, mut work)
+        let _ = run_chain(floats, ints[H_DOOR], here(floats, coef, n, pos, playing, count, ints[H_BEAT], clock), WATCH_AT, RINGS_AT, POOL_AT, ints, 0, 0, clock, mut state, mut work)
         let _ = std.slice.copy_from(mut hw_out[0..2 * n], work[0..2 * n])
     }
     if wait > 0 { transport[T_WAIT] = wait - std.num.min(wait, n) }
@@ -410,7 +412,7 @@ pub fn render_block(
 }
 
 @inline
-priv fn here(floats: [f32], coef: f32, n: u64, pos: u64, play: bool, count: f32) -> Now { Now { rate: floats[2], coef, n, pos, beat: floats[3], play, side: false, count } }
+priv fn here(floats: [f32], coef: f32, n: u64, pos: u64, play: bool, count: f32, tick: u64, clock: Clock) -> Now { Now { rate: floats[2], coef, n, pos, beat: floats[3], play, side: false, count, tick, clock } }
 
 /// Where a block is on the timeline: from `cut` on it goes on from the start of the cycle.
 @derive(Copy)

@@ -37,6 +37,7 @@ La referencia fueron los manuales y reseñas públicas de FabFilter y iZotope, y
 | Ozone: Master Assistant | Masterizar | Escucha toda la mezcla, prepara ecualizador, compresor, maximizador y lo que haga falta, prueba el resultado y lo propone | Aprender de referencias en un paso, metas con modelo |
 | Ozone: Unlimiter, Codec Preview, Audiolens | | | No existe |
 | Otros que un DAW necesita | Modulación, Utilería, Quitar ruido | Chorus, flanger, phaser, trémolo, paneo, vibrato; polaridad, mono, ancho; ruido parejo | Corrección de tono, amplificadores con cabina |
+| Cajas de ritmos en general | Tamborazo 16, Voltaje 16 | 96 sonidos en 6 kits y 16 voces analógicas, todos calculados; 8 patrones de 16 pasos, fuerza, repiques, probabilidad, swing, toque humano, acento, remates, escribir tocando | Notas MIDI, sonidos propios desde un archivo, salida aparte por pad. No imitan el nombre ni el aspecto de ninguna |
 | Twin (sintetizador) | | | No existe. Va con MIDI |
 
 ## En qué es distinto
@@ -64,6 +65,9 @@ La referencia fueron los manuales y reseñas públicas de FabFilter y iZotope, y
 | Carrete, soplido en 0, 40 y 100 % | -140, -76 y -51 dB |
 | Carrete en una pista, bloque de 128 a 48 kHz | 54 µs, 2 % del tiempo. La Cinta sencilla usa 27 µs |
 | Dibujar Carrete en 2312x1232 | 3.4 ms de tarjeta gráfica y 0.03 ms de procesador por cuadro. Abrirlo la primera vez toma 0.2 s |
+| Tamborazo 16 y Voltaje 16 en una pista, bloque de 128 a 48 kHz | 34 y 13 µs, 1.3 % y 0.5 % del tiempo |
+| Dibujar Tamborazo 16 y Voltaje 16 en 2312x1232 | 2.8 y 2.4 ms de tarjeta gráfica, 0.1 ms de procesador por cuadro |
+| Cajas de ritmos: el mismo ritmo en bloques de 128 y de 1024 | El golpe cae en su muestra, y lo exportado repite lo que se oyó |
 | Carrete con la ventana abierta y sonido simulado, 28 s | 0 bloques tarde y 0 reservas de memoria. En corridas cortas a veces hubo de 1 a 3 bloques tarde al abrir la ventana |
 | Relámpago, 6 dB más de entrada, por razón | Salen 1.52, 0.77, 0.52, 0.32 y 0.32 dB más |
 | Relámpago, armónicos falsos | De -119 a -142 dB |

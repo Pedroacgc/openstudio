@@ -1,0 +1,713 @@
+/// Tamborazo 16: a drum machine that lives in the chain of a channel. It keeps its own patterns, follows
+/// the transport and adds its sound to whatever passes through.
+///
+/// Every sound is worked out while it plays, from the numbers of `BOOK`: a tone whose pitch falls,
+/// noise, a cluster of six squares and a click. There is no recording in here, and the numbers, the
+/// names and the rhythms were written for this program.
+namespace bdaw
+
+pub const PADS: u64 = 16
+pub const PATTERNS: u64 = 8
+pub const STEPS: u64 = 16
+/// Controls of the machine, then of each pad, then what is written: two numbers for each pad of each pattern.
+pub const G_AT: u64 = V0
+pub const G_PADS: u64 = V0 + 9
+pub const G_PAD: u64 = 9
+pub const G_CELLS: u64 = G_PADS + 16 * 9
+pub const G_LEN: u64 = G_CELLS + 8 * 16 * 2
+priv const G_KIT: u64 = V0
+priv const G_PATTERN: u64 = V0 + 1
+priv const G_SONG: u64 = V0 + 2
+priv const G_RATE: u64 = V0 + 3
+priv const G_STEPS: u64 = V0 + 4
+priv const G_SWING: u64 = V0 + 5
+priv const G_HUMAN: u64 = V0 + 6
+priv const G_OLD: u64 = V0 + 7
+priv const G_GLUE: u64 = V0 + 8
+// Of a pad.
+const D_KIT: u64 = 0
+priv const D_LEVEL: u64 = 1
+priv const D_PAN: u64 = 2
+const D_TUNE: u64 = 3
+const D_DECAY: u64 = 4
+priv const D_TONE: u64 = 5
+priv const D_DRIVE: u64 = 6
+priv const D_CHOKE: u64 = 7
+priv const D_MUTE: u64 = 8
+
+pub const KITS: [str; 6] = ["Alma", "Estadio", "Corazón", "Trampa", "Fierro", "Monumento"]
+pub const PAD_NAMES: [[str; 16]; 6] = [
+    ["Bombo redondo", "Tarola seca", "Palmas", "Contra cerrado", "Contra abierto", "Sonaja", "Tom grave", "Tom medio", "Tom agudo", "Aro", "Platillo", "Campana", "Conga", "Bajo hondo", "Caída", "Acorde"]
+    ["Bombo de grada", "Tarola ancha", "Palmas de grada", "Contra cerrado", "Contra abierto", "Pandero", "Tambor grave", "Tambor medio", "Tambor agudo", "Baqueta", "Platillo largo", "Ride", "Pisotón", "Bajo", "Trueno", "Golpe final"]
+    ["Bombo largo", "Tarola corta", "Palmas", "Contra cerrado", "Contra abierto", "Maraca", "Tom grave", "Tom medio", "Tom agudo", "Clave", "Platillo", "Cencerro", "Conga", "Bajo largo", "Gota", "Pulso"]
+    ["Bombo duro", "Tarola filosa", "Palmas cortas", "Contra fino", "Contra abierto", "Tic", "Tom hondo", "Tom medio", "Tom vidrio", "Chasquido", "Platillo", "Campanita", "Madera", "Bajo mordido", "Láser", "Sirena"]
+    ["Bombo de lámina", "Tarola de tubo", "Remache", "Contra de lata", "Contra oxidado", "Cadena", "Tanque grave", "Tanque medio", "Tanque agudo", "Yunque", "Lámina", "Riel", "Martillo", "Motor", "Chispa", "Prensa"]
+    ["Bombo enorme", "Tarola enorme", "Palmas anchas", "Contra cerrado", "Contra abierto", "Arena", "Timbal grave", "Timbal medio", "Timbal agudo", "Bloque", "Gong", "Campana grande", "Piedra", "Temblor", "Derrumbe", "Órgano"]
+]
+
+// Numbers of a sound, in the order of a row.
+priv const S_HZ: u64 = 0
+/// How many times higher it starts, and the seconds it takes to come down.
+priv const S_SWEEP: u64 = 1
+priv const S_FALL: u64 = 2
+priv const S_BODY_T: u64 = 3
+priv const S_BODY: u64 = 4
+priv const S_SHAPE: u64 = 5
+priv const S_FM: u64 = 6
+priv const S_INDEX: u64 = 7
+priv const S_FM_T: u64 = 8
+priv const S_TWO: u64 = 9
+priv const S_TWO_L: u64 = 10
+priv const S_NOISE: u64 = 11
+priv const S_NOISE_T: u64 = 12
+priv const S_LOW: u64 = 13
+priv const S_HIGH: u64 = 14
+priv const S_BURSTS: u64 = 15
+priv const S_GAP: u64 = 16
+priv const S_METAL: u64 = 17
+priv const S_METAL_T: u64 = 18
+priv const S_METAL_HZ: u64 = 19
+priv const S_METAL_LOW: u64 = 20
+priv const S_CLICK: u64 = 21
+priv const S_RISE: u64 = 22
+priv const S_GAIN: u64 = 23
+
+/// Six kits of sixteen sounds. The last number is its place in the mix.
+const BOOK: [[f32; 24]; 96] = [
+    // Alma: short, warm, a little dusty.
+    [54.0, 3.2, 0.030, 0.17, 1.0, 0.10, 0.0, 0.0, 0.0, 0.0, 0.0, 0.10, 0.012, 700.0, 5000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.22, 0.0004, 1.0]
+    [196.0, 0.5, 0.014, 0.080, 0.55, 0.15, 0.0, 0.0, 0.0, 1.72, 0.45, 0.62, 0.095, 700.0, 7200.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.30, 0.0002, 1.2]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.11, 850.0, 5200.0, 4.0, 0.0105, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0003, 1.3]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.42, 0.028, 6200.0, 13000.0, 0.0, 0.0, 0.60, 0.030, 431.0, 6500.0, 0.05, 0.0004, 1.15]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.40, 0.17, 5600.0, 13000.0, 0.0, 0.0, 0.60, 0.21, 431.0, 5900.0, 0.04, 0.0005, 0.95]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.040, 4800.0, 12000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.018, 0.9]
+    [92.0, 0.7, 0.045, 0.23, 1.0, 0.10, 0.0, 0.0, 0.0, 1.51, 0.18, 0.10, 0.03, 400.0, 4000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.15, 0.0005, 0.85]
+    [132.0, 0.7, 0.040, 0.20, 1.0, 0.10, 0.0, 0.0, 0.0, 1.51, 0.18, 0.10, 0.03, 500.0, 4500.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.15, 0.0005, 0.85]
+    [188.0, 0.7, 0.035, 0.17, 1.0, 0.10, 0.0, 0.0, 0.0, 1.51, 0.18, 0.10, 0.03, 600.0, 5000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.15, 0.0005, 0.85]
+    [820.0, 0.2, 0.004, 0.016, 0.8, 0.30, 0.0, 0.0, 0.0, 2.17, 0.7, 0.20, 0.010, 1500.0, 9000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.40, 0.0001, 0.85]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.75, 0.62, 3600.0, 13000.0, 0.0, 0.0, 0.45, 0.70, 389.0, 4100.0, 0.06, 0.0010, 0.7]
+    [742.0, 0.0, 0.0, 0.34, 0.7, 0.05, 2.41, 1.3, 0.12, 2.76, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.12, 0.0005, 0.6]
+    [262.0, 0.35, 0.012, 0.11, 1.0, 0.05, 0.0, 0.0, 0.0, 1.62, 0.25, 0.08, 0.010, 900.0, 5000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0003, 0.85]
+    [43.65, 0.9, 0.010, 0.55, 1.0, 0.28, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.06, 0.0020, 0.75]
+    [330.0, 5.0, 0.160, 0.26, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.12, 0.22, 1800.0, 8000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0030, 0.7]
+    [174.61, 0.0, 0.0, 0.30, 0.8, 0.20, 1.5, 1.6, 0.18, 1.2, 0.55, 0.08, 0.05, 1200.0, 6000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.10, 0.0030, 0.7]
+    // Estadio: big, open, with air around it.
+    [50.0, 4.4, 0.034, 0.30, 1.0, 0.22, 0.0, 0.0, 0.0, 0.0, 0.0, 0.18, 0.040, 300.0, 6500.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.45, 0.0002, 1.0]
+    [172.0, 0.6, 0.018, 0.15, 0.65, 0.25, 0.0, 0.0, 0.0, 1.83, 0.4, 0.85, 0.23, 500.0, 11000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.40, 0.0002, 1.2]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.27, 620.0, 7500.0, 6.0, 0.0135, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0010, 1.3]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.36, 0.034, 7000.0, 17000.0, 0.0, 0.0, 0.70, 0.045, 503.0, 7000.0, 0.10, 0.0002, 1.15]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.40, 0.32, 6000.0, 17000.0, 0.0, 0.0, 0.70, 0.40, 503.0, 6200.0, 0.08, 0.0002, 0.95]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 0.070, 5000.0, 15000.0, 3.0, 0.0170, 0.55, 0.13, 911.0, 7600.0, 0.10, 0.0005, 0.9]
+    [76.0, 0.8, 0.060, 0.42, 1.0, 0.18, 0.0, 0.0, 0.0, 1.47, 0.25, 0.22, 0.07, 300.0, 5000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.30, 0.0003, 0.85]
+    [108.0, 0.8, 0.055, 0.37, 1.0, 0.18, 0.0, 0.0, 0.0, 1.47, 0.25, 0.22, 0.07, 400.0, 5500.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.30, 0.0003, 0.85]
+    [156.0, 0.8, 0.050, 0.32, 1.0, 0.18, 0.0, 0.0, 0.0, 1.47, 0.25, 0.22, 0.07, 500.0, 6000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.30, 0.0003, 0.85]
+    [1180.0, 0.15, 0.003, 0.022, 0.9, 0.20, 0.0, 0.0, 0.0, 1.61, 0.6, 0.18, 0.020, 2200.0, 12000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.45, 0.0001, 0.85]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.80, 1.20, 3000.0, 17000.0, 0.0, 0.0, 0.55, 1.30, 347.0, 3700.0, 0.12, 0.0008, 0.7]
+    [1043.0, 0.0, 0.0, 0.50, 0.32, 0.0, 1.71, 1.0, 0.30, 2.31, 0.2, 0.18, 0.40, 6000.0, 16000.0, 0.0, 0.0, 0.60, 0.65, 577.0, 5200.0, 0.22, 0.0002, 0.6]
+    [62.0, 1.8, 0.024, 0.16, 1.0, 0.30, 0.0, 0.0, 0.0, 0.0, 0.0, 0.55, 0.060, 180.0, 2600.0, 3.0, 0.0090, 0.0, 0.0, 0.0, 0.0, 0.10, 0.0010, 0.85]
+    [48.99, 0.6, 0.010, 0.65, 1.0, 0.40, 0.0, 0.0, 0.0, 2.0, 0.18, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.08, 0.0020, 0.75]
+    [38.0, 0.7, 0.300, 1.30, 0.8, 0.35, 0.0, 0.0, 0.0, 1.31, 0.4, 0.55, 1.00, 60.0, 900.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.10, 0.0100, 0.7]
+    [98.0, 0.3, 0.050, 0.80, 0.8, 0.45, 1.006, 1.4, 0.40, 1.5, 0.6, 0.45, 0.50, 900.0, 12000.0, 0.0, 0.0, 0.25, 0.90, 401.0, 4000.0, 0.30, 0.0004, 0.7]
+    // Corazón: classic analogue warmth, long and round.
+    [47.0, 1.5, 0.012, 0.62, 1.0, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.18, 0.0003, 1.0]
+    [208.0, 0.25, 0.008, 0.070, 0.55, 0.0, 0.0, 0.0, 0.0, 1.93, 0.5, 0.55, 0.11, 1300.0, 9000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.12, 0.0002, 1.2]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.15, 780.0, 3400.0, 3.0, 0.0120, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0003, 1.3]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.10, 0.030, 8000.0, 16000.0, 0.0, 0.0, 0.90, 0.036, 317.0, 7400.0, 0.0, 0.0004, 1.15]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.10, 0.20, 7600.0, 16000.0, 0.0, 0.0, 0.90, 0.30, 317.0, 7000.0, 0.0, 0.0004, 0.95]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.022, 5600.0, 15000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0080, 0.9]
+    [87.0, 0.22, 0.060, 0.33, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.06, 200.0, 2000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.0010, 0.85]
+    [127.0, 0.22, 0.055, 0.28, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.06, 300.0, 2500.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.0010, 0.85]
+    [183.0, 0.22, 0.050, 0.23, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.06, 400.0, 3000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.0010, 0.85]
+    [2310.0, 0.0, 0.0, 0.030, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.08, 0.0002, 0.85]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.80, 6000.0, 16000.0, 0.0, 0.0, 0.85, 0.90, 317.0, 4600.0, 0.0, 0.0010, 0.7]
+    [571.0, 0.0, 0.0, 0.13, 0.7, 0.85, 0.0, 0.0, 0.0, 1.483, 0.9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.10, 0.0004, 0.6]
+    [311.0, 0.08, 0.020, 0.13, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.08, 0.0008, 0.85]
+    [41.20, 0.8, 0.012, 1.10, 1.0, 0.12, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.10, 0.0020, 0.75]
+    [640.0, 1.6, 0.030, 0.090, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0010, 0.7]
+    [110.0, 0.0, 0.0, 0.22, 0.9, 0.60, 2.0, 0.8, 0.10, 1.004, 0.7, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.0020, 0.7]
+    // Trampa: hard, bright and very short, over a bass that bites.
+    [45.0, 7.5, 0.016, 0.26, 1.0, 0.45, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.60, 0.0001, 1.0]
+    [221.0, 1.1, 0.009, 0.055, 0.7, 0.30, 0.0, 0.0, 0.0, 1.61, 0.4, 0.90, 0.10, 1800.0, 16000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.55, 0.0001, 1.2]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.075, 1100.0, 9000.0, 3.0, 0.0080, 0.0, 0.0, 0.0, 0.0, 0.10, 0.0001, 1.3]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.30, 0.014, 9000.0, 19000.0, 0.0, 0.0, 0.80, 0.018, 613.0, 9000.0, 0.10, 0.0001, 1.15]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.30, 0.14, 8200.0, 19000.0, 0.0, 0.0, 0.80, 0.17, 613.0, 8200.0, 0.08, 0.0001, 0.95]
+    [3400.0, 0.4, 0.002, 0.006, 0.8, 0.0, 0.0, 0.0, 0.0, 1.37, 0.4, 0.30, 0.006, 6000.0, 18000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 0.0001, 0.9]
+    [70.0, 1.6, 0.050, 0.30, 1.0, 0.40, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.30, 0.0003, 0.85]
+    [112.0, 1.6, 0.045, 0.25, 1.0, 0.40, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.30, 0.0003, 0.85]
+    [370.0, 0.5, 0.030, 0.22, 0.9, 0.0, 3.13, 1.1, 0.06, 2.02, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.20, 0.0002, 0.85]
+    [1450.0, 0.3, 0.004, 0.012, 0.6, 0.10, 0.0, 0.0, 0.0, 1.73, 0.5, 0.80, 0.035, 1900.0, 12000.0, 2.0, 0.0060, 0.0, 0.0, 0.0, 0.0, 0.30, 0.0001, 0.85]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.60, 0.50, 5000.0, 19000.0, 0.0, 0.0, 0.70, 0.60, 467.0, 5600.0, 0.10, 0.0003, 0.7]
+    [1568.0, 0.0, 0.0, 0.28, 0.8, 0.0, 3.01, 0.9, 0.08, 2.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.0003, 0.6]
+    [905.0, 0.3, 0.005, 0.028, 1.0, 0.10, 0.0, 0.0, 0.0, 1.41, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0001, 0.85]
+    [38.89, 1.4, 0.014, 0.95, 1.0, 0.75, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.22, 0.0010, 0.75]
+    [260.0, 14.0, 0.055, 0.14, 0.9, 0.20, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0010, 0.7]
+    [587.33, -0.35, 0.180, 0.45, 0.8, 0.55, 0.0, 0.0, 0.0, 1.498, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0200, 0.7]
+    // Fierro: sheet, tubes and chains.
+    [56.0, 5.0, 0.020, 0.20, 1.0, 0.65, 2.71, 1.2, 0.030, 0.0, 0.0, 0.30, 0.050, 500.0, 5000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.60, 0.0001, 1.0]
+    [243.0, 0.4, 0.010, 0.13, 0.7, 0.40, 1.93, 2.2, 0.060, 2.67, 0.5, 0.65, 0.15, 1000.0, 10000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.45, 0.0001, 1.2]
+    [620.0, 0.2, 0.004, 0.045, 0.5, 0.40, 2.83, 3.0, 0.020, 0.0, 0.0, 0.90, 0.070, 1500.0, 9000.0, 3.0, 0.0150, 0.0, 0.0, 0.0, 0.0, 0.20, 0.0001, 1.3]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.15, 0.030, 5000.0, 14000.0, 0.0, 0.0, 0.95, 0.040, 733.0, 4300.0, 0.15, 0.0001, 1.15]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.20, 4000.0, 14000.0, 0.0, 0.0, 0.95, 0.33, 733.0, 3900.0, 0.12, 0.0001, 0.95]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.60, 0.050, 3800.0, 12000.0, 5.0, 0.0210, 0.60, 0.090, 1301.0, 5200.0, 0.0, 0.0005, 0.9]
+    [83.0, 0.4, 0.050, 0.45, 1.0, 0.30, 1.37, 1.8, 0.10, 2.89, 0.3, 0.12, 0.04, 400.0, 4000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.0002, 0.85]
+    [121.0, 0.4, 0.045, 0.40, 1.0, 0.30, 1.37, 1.8, 0.09, 2.89, 0.3, 0.12, 0.04, 500.0, 4500.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.0002, 0.85]
+    [177.0, 0.4, 0.040, 0.35, 1.0, 0.30, 1.37, 1.8, 0.08, 2.89, 0.3, 0.12, 0.04, 600.0, 5000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.0002, 0.85]
+    [1270.0, 0.0, 0.0, 0.38, 0.7, 0.0, 1.59, 2.0, 0.15, 2.43, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.20, 0.10, 1733.0, 5000.0, 0.50, 0.0001, 0.85]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.45, 0.60, 1500.0, 11000.0, 0.0, 0.0, 0.85, 1.00, 271.0, 1700.0, 0.20, 0.0003, 0.7]
+    [488.0, 0.0, 0.0, 0.70, 0.8, 0.10, 2.27, 2.4, 0.35, 3.41, 0.35, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.40, 0.0001, 0.6]
+    [340.0, 1.2, 0.006, 0.060, 0.9, 0.55, 3.37, 2.6, 0.030, 0.0, 0.0, 0.35, 0.025, 1200.0, 9000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.60, 0.0001, 0.85]
+    [46.25, 0.3, 0.020, 0.75, 1.0, 0.85, 0.503, 1.2, 0.60, 1.007, 0.5, 0.05, 0.40, 200.0, 1500.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.10, 0.0020, 0.75]
+    [2900.0, 1.4, 0.040, 0.060, 0.4, 0.0, 1.27, 3.5, 0.050, 0.0, 0.0, 0.70, 0.080, 6000.0, 18000.0, 4.0, 0.0190, 0.0, 0.0, 0.0, 0.0, 0.20, 0.0001, 0.7]
+    [65.41, 0.9, 0.040, 0.50, 1.0, 0.80, 1.41, 2.0, 0.20, 2.13, 0.4, 0.70, 0.22, 300.0, 6000.0, 2.0, 0.0300, 0.20, 0.30, 239.0, 2500.0, 0.50, 0.0001, 0.7]
+    // Monumento: slow, deep and very large.
+    [41.0, 3.4, 0.055, 0.75, 1.0, 0.30, 0.0, 0.0, 0.0, 1.5, 0.12, 0.25, 0.090, 100.0, 3200.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.0004, 1.0]
+    [148.0, 0.7, 0.026, 0.28, 0.7, 0.30, 0.0, 0.0, 0.0, 1.67, 0.5, 0.85, 0.42, 350.0, 8500.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.35, 0.0003, 1.2]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.42, 480.0, 6000.0, 7.0, 0.0160, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0020, 1.3]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 0.050, 4200.0, 11000.0, 0.0, 0.0, 0.55, 0.060, 359.0, 4700.0, 0.06, 0.0006, 1.15]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.50, 0.42, 3800.0, 11000.0, 0.0, 0.0, 0.55, 0.52, 359.0, 4300.0, 0.05, 0.0006, 0.95]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.11, 2600.0, 9000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0450, 0.9]
+    [58.0, 0.30, 0.080, 0.90, 1.0, 0.12, 0.0, 0.0, 0.0, 1.504, 0.4, 0.25, 0.10, 150.0, 2500.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0006, 0.85]
+    [82.0, 0.30, 0.075, 0.80, 1.0, 0.12, 0.0, 0.0, 0.0, 1.504, 0.4, 0.25, 0.10, 200.0, 3000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0006, 0.85]
+    [117.0, 0.30, 0.070, 0.70, 1.0, 0.12, 0.0, 0.0, 0.0, 1.504, 0.4, 0.25, 0.10, 250.0, 3500.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0006, 0.85]
+    [466.0, 0.2, 0.006, 0.055, 1.0, 0.15, 0.0, 0.0, 0.0, 2.38, 0.4, 0.15, 0.020, 700.0, 5000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.30, 0.0002, 0.85]
+    [97.0, 0.0, 0.0, 2.20, 0.7, 0.0, 1.417, 2.6, 1.30, 2.756, 0.4, 0.18, 0.90, 800.0, 5000.0, 0.0, 0.0, 0.25, 1.60, 193.0, 1200.0, 0.06, 0.0060, 0.7]
+    [220.0, 0.0, 0.0, 1.80, 0.8, 0.0, 2.756, 1.1, 0.80, 0.5, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.12, 0.0008, 0.6]
+    [138.0, 0.9, 0.010, 0.090, 1.0, 0.40, 0.0, 0.0, 0.0, 1.87, 0.5, 0.60, 0.055, 250.0, 3800.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.30, 0.0003, 0.85]
+    [32.70, 0.5, 0.030, 1.60, 1.0, 0.50, 0.0, 0.0, 0.0, 2.0, 0.25, 0.12, 0.60, 40.0, 500.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.0060, 0.75]
+    [52.0, 2.2, 0.450, 1.10, 0.9, 0.55, 0.0, 0.0, 0.0, 1.37, 0.4, 0.80, 0.90, 80.0, 2400.0, 5.0, 0.0500, 0.0, 0.0, 0.0, 0.0, 0.20, 0.0020, 0.7]
+    [130.81, 0.0, 0.0, 1.10, 0.8, 0.15, 2.0, 0.7, 1.50, 1.498, 0.8, 0.04, 0.10, 1500.0, 7000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.0120, 0.7]
+]
+
+/// Where each pad sits between the speakers when nobody has moved it.
+const PAD_PANS: [f64; 16] = [0.0, 0.0, 0.1, 0.25, 0.25, -0.35, -0.4, 0.0, 0.4, -0.25, 0.45, 0.35, -0.3, 0.0, 0.15, 0.0]
+
+// ---- What is written
+
+/// How hard each kind of step hits. From 4 on it repeats two, three or four times, and 7 only sounds half of the time.
+priv const HITS: [f32; 8] = [0.0, 0.42, 0.74, 1.0, 0.74, 0.74, 0.74, 0.74]
+/// The same steps as text: nothing, soft, normal, strong, two, three and four in one step, and sometimes.
+pub const MARKS: str = "-oxX234?"
+
+/// Name of the parameter that holds steps 1 to 8 (`half` 0) or 9 to 16 (1) of a pad, such as `pa1.0`.
+pub fn cell_key(pattern: u64, pad: u64, half: u64) -> str { "p${"abcdefgh"[pattern..pattern + 1]}${pad + 1}.$half" }
+pub fn cell_at(pattern: u64, pad: u64, step: u64) -> u64 { G_CELLS + pattern * 32 + pad * 2 + step / 8 }
+
+/// What is on a step, from 0 to 7.
+pub fn Fx.cell(f: Fx, pattern: u64, pad: u64, step: u64) -> u64 {
+    let k = cell_at(pattern, pad, step)
+    if k >= f.values.len() { 0 } else { (f.values[k].to_u64() >> (3 * (step % 8))) & 7 }
+}
+/// The value its half takes when that step changes.
+pub fn Fx.cell_with(f: Fx, pattern: u64, pad: u64, step: u64, mark: u64) -> f64 {
+    let at = 3 * (step % 8)
+    ((f.values[cell_at(pattern, pad, step)].to_u64() & (0xFFFFFF ^ (7u64 << at))) | ((mark & 7) << at)).to_f64()
+}
+/// A row of up to sixteen marks as its two halves, or none when it says something else.
+pub fn row_read(text: str) -> Option<(f64, f64)> {
+    let two: [u64; 2] = [0, 0]
+    let n: u64 = 0
+    let marks = std.bytes.of_str(MARKS)
+    for b in std.bytes.of_str(text) {
+        if b == 32 { continue }
+        if n >= STEPS { return .None }
+        let .Some(k) = marks.find_index({ m => m == b }) else { return .None }
+        two[n / 8] = two[n / 8] | (k << (3 * (n % 8)))
+        n += 1
+    }
+    if n == 0 { .None } else { .Some((two[0].to_f64(), two[1].to_f64())) }
+}
+pub fn Fx.row(f: Fx, pattern: u64, pad: u64) -> str {
+    let s = ""
+    for k in 0..STEPS { let c = f.cell(pattern, pad, k); s.push(MARKS[c..c + 1]) }
+    s
+}
+/// Half a row as text.
+priv fn half_text(x: u64) -> str {
+    let s = ""
+    for k in 0..8u64 { let c = (x >> (3 * k)) & 7; s.push(MARKS[c..c + 1]) }
+    s
+}
+/// The pattern and the pad that `B3` says, or the pattern alone for `B`.
+priv fn row_named(name: str) -> Option<(u64, Option<u64>)> {
+    if name.len() == 0 { return .None }
+    let b = std.bytes.of_str(name)[0]
+    let a = if b >= 97 { b - 32 } else { b }
+    if a < 65 || a > 72 { return .None }
+    let pattern = (a - 65).to_u64()
+    if name.len() == 1 { return .Some((pattern, .None)) }
+    let pad = std.num.parse_u64(name[1..name.len()]) ?? 0
+    if pad < 1 || pad > PADS { .None } else { .Some((pattern, .Some(pad - 1))) }
+}
+/// Writes one row of a machine, or a whole pattern: a copy of another one, or nothing.
+priv fn write_beat(mut f: Fx, param: str, text: str) fails { Refused } {
+    let .Some(to) = row_named(param) else { fail no("bad_row", "Di el patrón y el pad en param, como A1 o H16, o solo el patrón, como B") }
+    if to.1 is .Some(pad) {
+        let .Some(q) = row_read(if text == "" { "-" } else { text }) else { fail no("bad_steps", "Los pasos van en label, hasta 16 signos: - nada, o suave, x normal, X fuerte, 2 3 4 repiques, ? a veces") }
+        f.values[cell_at(to.0, pad, 0)] = q.0
+        f.values[cell_at(to.0, pad, 8)] = q.1
+        return
+    }
+    let from = row_named(text)
+    if text != "" && (from is .None || text.len() != 1) { fail no("bad_row", "Para copiar un patrón, di cuál en label, como A") }
+    let kept = f.values.clone()
+    for k in 0..32u64 { f.values[cell_at(to.0, 0, 0) + k] = if from is .Some(q) { kept[cell_at(q.0, 0, 0) + k] } else { 0.0 } }
+}
+
+pub fn Fx.empty_pattern(f: Fx, pattern: u64) -> bool {
+    for p in 0..PADS { if f.values[cell_at(pattern, p, 0)] != 0.0 || f.values[cell_at(pattern, p, 8)] != 0.0 { return false } }
+    true
+}
+/// How many patterns follow one another, and the first of them.
+pub fn Fx.song(f: Fx) -> (u64, u64) { song_of(f.values[G_PATTERN].to_u64(), f.values[G_SONG].to_u64()) }
+@inline
+priv fn song_of(pattern: u64, choice: u64) -> (u64, u64) { let many = 1u64 << std.num.min(choice, 3); (many, std.num.min(pattern, 7) / many * many) }
+
+/// Length of a step, in parts of 65536 of a sample. `beat` is in the same parts.
+@inline
+fn step_len(beat: u64, choice: u64) -> u64 { match choice { 0 => beat, 1 => beat / 2, 2 => beat / 4, 3 => beat / 8, 4 => beat / 3, _ => beat / 6 } }
+
+/// The pattern and the step nearest to a place of the song, where something played by hand belongs.
+pub fn Fx.nearest_step(f: Fx, rate: u64, bpm: f64, pos: u64) -> (u64, u64) {
+    let step = std.num.max(1, step_len(std.f64.round(rate.to_f64() * 60.0 / bpm * 65536.0).to_u64(), f.values[G_RATE].to_u64()))
+    let steps = f.values[G_STEPS].to_u64() + 1
+    let k = ((pos << 16) + step / 2) / step
+    let (many, first) = f.song()
+    (turn_of(f.kind == "volt", f.values[G_OLD].to_u64(), first, many, k / steps), k % steps)
+}
+/// Pattern of a turn. Voltaje 16 can play the last one, its fill, at the end of every two, four, eight or sixteen.
+@inline
+priv fn turn_of(volt: bool, fill: u64, first: u64, many: u64, turn: u64) -> u64 {
+    if volt && fill > 0 { let every = 1u64 << std.num.min(fill, 4); if turn % every == every - 1 { return PATTERNS - 1 } }
+    first + turn % many
+}
+
+/// Name of what a pad sounds like now.
+pub fn Fx.pad_name(f: Fx, pad: u64) -> str {
+    if f.kind == "volt" { return VOLT_NAMES[pad].clone() }
+    let own = f.values[G_PADS + pad * G_PAD + D_KIT].to_u64()
+    PAD_NAMES[if own > 0 { own - 1 } else { f.values[G_KIT].to_u64() }][pad].clone()
+}
+
+/// Rhythms to begin with, written here. Each one fills a machine as it comes.
+pub fn grooves() -> Vec<(str, str, Vec<(u64, u64, str)>)> {
+    [
+        ("Para empezar", "kit=0 swing=0.15 glue=0.25", [
+            (0, 0, "X---x-----x-----"), (0, 1, "----X-------X---"), (0, 3, "x-x-x-x-x-x-x-x-"), (0, 4, "--------------x-"), (0, 9, "-------o---o----")])
+        ("Patio al sol", "kit=0 swing=0.45 human=0.35 old=0.12 glue=0.3 song=1", [
+            (0, 0, "X--o---x--x-----"), (0, 1, "----X--o-o--X---"), (0, 3, "x-ox--xox-ox--xo"), (0, 5, "--o---o---o---o-"), (0, 13, "X------x--x-----")
+            (1, 0, "X--o---x-x--x---"), (1, 1, "----X--o-o--X-oo"), (1, 3, "x-ox--xox-ox----"), (1, 4, "-------------x--"), (1, 5, "--o---o---o---o-"), (1, 13, "X------x-x--x---"), (1, 11, "------------o---")])
+        ("Todos de pie", "kit=1 glue=0.45", [
+            (0, 0, "X-----x-X-------"), (0, 12, "X---x---X---x---"), (0, 2, "----X-------X---"), (0, 1, "----x-------x---"), (0, 5, "--x---x---x---x-"), (0, 10, "x---------------"), (0, 6, "--------------xx")])
+        ("Latido", "kit=2 swing=0.1 glue=0.2 song=1", [
+            (0, 0, "X-----x---x-----"), (0, 1, "----X-------X---"), (0, 3, "xxoxxxoxxxoxxxox"), (0, 11, "--x--x----x--x--"), (0, 12, "-------x------xo")
+            (1, 0, "X-----x---x--x--"), (1, 1, "----X-------X---"), (1, 2, "------------X---"), (1, 3, "xxoxxxoxxxoxxx--"), (1, 4, "--------------x-"), (1, 11, "--x--x----x--x--"), (1, 8, "----------x-----"), (1, 7, "-----------xx---"), (1, 6, "-------------x-x")])
+        ("Noche larga", "kit=3 glue=0.35 song=1 p14.decay=1.3", [
+            (0, 0, "X------x--X-----"), (0, 1, "--------X-------"), (0, 2, "--------x-------"), (0, 3, "x-x-x-3-x-x-x2x-"), (0, 13, "X------x--X-----"), (0, 9, "-----o--------o-")
+            (1, 0, "X--x------X--x--"), (1, 1, "--------X-------"), (1, 2, "--------x------o"), (1, 3, "x-x-4-x-x-x-3-x4"), (1, 4, "------x---------"), (1, 13, "X--x------X--x--"), (1, 11, "?---?-----?-----")])
+        ("Turno de noche", "kit=4 glue=0.5 old=0.2", [
+            (0, 0, "X---X---X---X---"), (0, 1, "----X-------X---"), (0, 3, "--x---x---x---x-"), (0, 5, "x--x--x--x--x-x-"), (0, 9, "---x------?---o-"), (0, 12, "------x------x--"), (0, 13, "--xx--xx--xx--xx")])
+        ("Avenida", "kit=2 swing=0 glue=0.3", [
+            (0, 0, "X---X---X---X---"), (0, 2, "----X-------X---"), (0, 3, "x-xxx-xxx-xxx-xx"), (0, 4, "--X---X---X---X-"), (0, 12, "---x--x----x--x-"), (0, 13, "--x---x---x---xx")])
+        ("Procesión", "kit=5 glue=0.35 human=0.2 song=1", [
+            (0, 0, "X---------x-----"), (0, 1, "--------X-------"), (0, 6, "------x-------x-"), (0, 7, "-------x-------x"), (0, 3, "x---x---x---x---"), (0, 5, "--o---o---o---o-")
+            (1, 0, "X-----x---x-----"), (1, 1, "--------X-------"), (1, 6, "x-xx------------"), (1, 7, "----x-xx--------"), (1, 8, "------------x-xx"), (1, 3, "x---x---x---x---"), (1, 10, "X---------------")])
+        ("Tres por cuatro", "kit=0 steps=11 swing=0.2 human=0.3", [
+            (0, 0, "X-----------"), (0, 1, "----x---x---"), (0, 3, "x-x-x-x-x-xo"), (0, 9, "------o---o-"), (0, 13, "X-----x-----")])
+        ("Caja vacía", "", [])
+    ]
+}
+/// The two machines keep their controls and patterns in the same places.
+pub fn beat_box(kind: str) -> bool { kind == "tamborazo" || kind == "volt" }
+pub fn box_grooves(kind: str) -> Vec<(str, str, Vec<(u64, u64, str)>)> { if kind == "volt" { volt_grooves() } else { grooves() } }
+/// The machine as a rhythm leaves it.
+pub fn groove_fx(kind: str, n: u64) -> Fx {
+    let all = box_grooves(kind)
+    let f = Fx.read("$kind ${all[n].1}") ?? Fx.fresh(kind)
+    for r in all[n].2 { if row_read(r.2) is .Some(q) { f.values[cell_at(r.0, r.1, 0)] = q.0; f.values[cell_at(r.0, r.1, 8)] = q.1 } }
+    f
+}
+
+/// Where the song ends: its last region, the cycle, or, when there is only a drum machine, eight turns of what it has.
+pub fn Session.ends(s: Session) -> u64 {
+    let end: u64 = 0
+    for c in s.mix.clips { end = std.num.max(end, c.end()) }
+    if end > 0 { return end }
+    let beat = std.f64.round(s.rate.to_f64() * 60.0 / s.mix.bpm * 65536.0).to_u64()
+    for x in s.mix.strips { for f in x.fx {
+        if !beat_box(f.kind) || !f.on { continue }
+        let (many, first) = f.song()
+        let some = false
+        for k in first..first + many { some = some || !f.empty_pattern(k) }
+        if some { end = std.num.max(end, (8 * many * (f.values[G_STEPS].to_u64() + 1) * step_len(beat, f.values[G_RATE].to_u64())) >> 16) }
+    } }
+    if end > 0 && s.cues.cycle.on { end = std.num.max(end, s.cues.cycle.to) }
+    end
+}
+
+// ---- On the audio thread
+
+/// Memory of a voice. There is one for each pad: a pad that is hit again starts over and what it was
+/// doing dies away in two milliseconds.
+const G_VOICE: u64 = 64
+const TAMBORAZO_LEN: u64 = 16 * 64 + 64
+priv const Y_ON: u64 = 0
+const Y_AGE: u64 = 1
+priv const Y_VEL: u64 = 2
+const Y_ONE: u64 = 3
+const Y_TWO: u64 = 4
+const Y_FM: u64 = 5
+const Y_BODY: u64 = 6
+const Y_NOISE: u64 = 7
+const Y_METAL: u64 = 8
+const Y_FALL: u64 = 9
+const Y_FM_E: u64 = 10
+const Y_SEED: u64 = 11
+priv const Y_FADE: u64 = 12
+priv const Y_SHUT: u64 = 13
+/// What is left of the sound before the last hit, and the last sample, on both sides.
+priv const Y_LEFT: u64 = 14
+priv const Y_LAST: u64 = 16
+priv const Y_GAIN: u64 = 18
+const Y_SQUARES: u64 = 20
+const Y_CLICK: u64 = 26
+const Y_FILTERS: u64 = 28
+/// Memory of the machine, after the voices.
+priv const M_TOKEN: u64 = 0
+priv const M_PRESS: u64 = 1
+priv const M_HOLD: u64 = 2
+priv const M_COUNT: u64 = 4
+priv const M_GAINS: u64 = 5
+
+/// Six notes without a common measure, as the edge of a plate has.
+priv const EDGE: [f32; 6] = [1.0, 1.342, 1.531, 1.747, 2.113, 2.617]
+
+/// A number from 0 to 1 that is always the same for the same place, so an export repeats what was heard.
+@inline
+priv fn chance(a: u64, b: u64) -> f32 {
+    let x = (a.wrapping_mul(0x9E3779B1) ^ (b + 1).wrapping_mul(0x85EBCA77)) & 0xFFFFFFFF
+    x = ((x ^ (x >> 15)).wrapping_mul(0x2C1B3C6D)) & 0xFFFFFFFF
+    x = ((x ^ (x >> 12)).wrapping_mul(0x297A2D39)) & 0xFFFFFFFF
+    ((x ^ (x >> 15)) & 0xFFFFFF).to_f32() / 16777216.0
+}
+
+@inline
+priv fn cell_of(v: [f32], pattern: u64, pad: u64, step: u64) -> u64 {
+    let k = G_CELLS + pattern * 32 + pad * 2 + step / 8
+    if k >= v.len() { 0 } else { (v[k].to_u64() >> (3 * (step % 8))) & 7 }
+}
+
+/// Hits of one block: when, which pad and how hard, in one number each so they sort by time.
+priv const MOST_HITS: u64 = 128
+
+/// Writes down the hits between `p` and `p + len`, which sound from sample `i` of the block on.
+priv fn gather(volt: bool, v: [f32], c: Now, p: u64, len: u64, i: u64, mut hits: [u64], from: u64) -> u64 {
+    let n = from
+    let step = step_len(c.tick, v[G_RATE].to_u64())
+    if step < 65536 { return n }
+    let steps = std.num.min(STEPS, v[G_STEPS].to_u64() + 1)
+    let (many, first) = song_of(v[G_PATTERN].to_u64(), v[G_SONG].to_u64())
+    // The more accent, the further the other hits stay behind a strong one.
+    let calm = if volt { 1.2 - 0.5 * unit(v[G_KIT]) } else { 1.0 }
+    let swing = (unit(v[G_SWING]) * 0.5 * step.to_f32()).to_u64()
+    let loose = unit(v[G_HUMAN]) * 0.014 * c.rate * 65536.0
+    let slack = swing + loose.to_u64() + 65536
+    let (a, b) = (p << 16, (p + len) << 16)
+    let k0 = if a > slack { (a - slack) / step } else { 0 }
+    for k in (if k0 > 0 { k0 - 1 } else { 0 })..b / step + 1 {
+        let at = k * step + (if k % 2 == 1 { swing } else { 0 })
+        let pattern = turn_of(volt, v[G_OLD].to_u64(), first, many, k / steps)
+        for pad in 0..PADS {
+            let mark = cell_of(v, pattern, pad, k % steps)
+            if mark == 0 || v[G_PADS + pad * G_PAD + D_MUTE] > 0.5 { continue }
+            if mark == 7 && chance(k, pad + 64) < 0.5 { continue }
+            let t0 = at + (loose * chance(k, pad)).to_u64()
+            let times: u64 = if mark >= 4 && mark < 7 { mark - 2 } else { 1 }
+            for q in 0..times {
+                let t = (t0 + q * step / times) >> 16
+                if t < p || t >= p + len || n >= MOST_HITS { continue }
+                let vel = HITS[mark] * (if mark == 3 { 1.0 } else { calm }) * (1.0 - unit(v[G_HUMAN]) * 0.35 * chance(k, pad + 32)) * (if q > 0 { 0.82 } else { 1.0 })
+                hits[n] = ((i + t - p) << 32) | (pad << 24) | (vel * 60000.0).to_u64()
+                n += 1
+            }
+        }
+    }
+    n
+}
+
+/// Hits `pad`: starts its voice over and shuts the ones that share its group.
+priv fn strike(v: [f32], o: u64, pad: u64, vel: f32, seed: f32, mut z: [f32]) {
+    let y = o + pad * G_VOICE
+    for q in 0..2u64 { z[y + Y_LEFT + q] += z[y + Y_LAST + q]; z[y + Y_LAST + q] = 0.0 }
+    let (gl, gr) = (z[y + Y_GAIN], z[y + Y_GAIN + 1])
+    let left = [z[y + Y_LEFT], z[y + Y_LEFT + 1]]
+    for q in 0..G_VOICE { z[y + q] = 0.0 }
+    z[y + Y_LEFT] = left[0]
+    z[y + Y_LEFT + 1] = left[1]
+    z[y + Y_GAIN] = gl
+    z[y + Y_GAIN + 1] = gr
+    z[y + Y_ON] = 1.0
+    z[y + Y_VEL] = vel
+    for q in [Y_BODY, Y_NOISE, Y_METAL, Y_FALL, Y_FM_E, Y_FADE, Y_CLICK] { z[y + q] = 1.0 }
+    z[y + Y_SEED] = seed
+    let group = v[G_PADS + pad * G_PAD + D_CHOKE]
+    if group > 0.5 { for x in 0..PADS { if x != pad && v[G_PADS + x * G_PAD + D_CHOKE] == group { z[o + x * G_VOICE + Y_SHUT] = 1.0 } } }
+}
+
+@inline
+fn fall(t: f32, rate: f32) -> f32 { if t <= 0.0 { 0.0 } else { std.f32.exp(-1.0 / (t * rate)) } }
+@inline
+fn wrap(x: f32) -> f32 { x - std.f32.floor(x) }
+@inline
+fn wave(turn: f32) -> f32 { std.f32.sin(6.2831853 * turn) }
+
+/// Whether a voice has nothing to say. What was left of its last hit still dies away.
+fn resting(c: Now, y: u64, a: u64, b: u64, mut z: [f32], mut w: [f32]) -> bool {
+    if z[y + Y_ON] != 0.0 { return false }
+    if z[y + Y_LEFT].abs() + z[y + Y_LEFT + 1].abs() < 0.00001 { return true }
+    let gone = fall(0.002, c.rate)
+    for i in a..b { z[y + Y_LEFT] *= gone; z[y + Y_LEFT + 1] *= gone; w[14 * c.n + i] += z[y + Y_LEFT]; w[15 * c.n + i] += z[y + Y_LEFT + 1] }
+    true
+}
+
+/// Adds samples `a` to `b` of a pad to channels 14 and 15. Channels 6 to 13 are to scribble on.
+priv fn sound(v: [f32], c: Now, o: u64, pad: u64, a: u64, b: u64, mut z: [f32], mut w: [f32]) {
+    let y = o + pad * G_VOICE
+    let n = c.n
+    let r = c.rate
+    if resting(c, y, a, b, mut z, mut w) { return }
+    let q = G_PADS + pad * G_PAD
+    let own = v[q + D_KIT].to_u64()
+    let s = BOOK[std.num.min(5, if own > 0 { own - 1 } else { v[G_KIT].to_u64() }) * PADS + pad]
+    let tune = std.f32.exp(v[q + D_TUNE] * 0.0577622650)
+    let long = v[q + D_DECAY]
+    let vel = z[y + Y_VEL]
+    let (x, nl, nr) = (6 * n, 7 * n, 8 * n)
+    let top = std.f32.min(0.45 * r, 19000.0)
+
+    // The tone.
+    let step = s[S_HZ] * tune / r
+    let (kb, kf, km) = (fall(s[S_BODY_T] * long, r), fall(s[S_FALL], r), fall(s[S_FM_T] * long, r))
+    let push = 1.0 + s[S_SHAPE] * 7.0
+    let back = 1.0 / soft(push)
+    let click = fall(0.0007, r)
+    if s[S_BODY] > 0.0 {
+        for i in a..b {
+            let f = std.f32.min(0.45, step * (1.0 + s[S_SWEEP] * z[y + Y_FALL]))
+            z[y + Y_ONE] = wrap(z[y + Y_ONE] + f)
+            let bend: f32 = 0.0
+            if s[S_INDEX] > 0.0 { z[y + Y_FM] = wrap(z[y + Y_FM] + f * s[S_FM]); bend = s[S_INDEX] * 0.159155 * z[y + Y_FM_E] * (0.4 + 0.6 * vel) * wave(z[y + Y_FM]); z[y + Y_FM_E] *= km }
+            let t = wave(z[y + Y_ONE] + bend)
+            if s[S_TWO_L] > 0.0 { z[y + Y_TWO] = wrap(z[y + Y_TWO] + f * s[S_TWO]); t = (t + s[S_TWO_L] * z[y + Y_BODY] * wave(z[y + Y_TWO])) / (1.0 + s[S_TWO_L]) }
+            w[x + i] = (if push > 1.01 { soft(t * push) * back } else { t }) * z[y + Y_BODY] * s[S_BODY]
+            z[y + Y_BODY] *= kb
+            z[y + Y_FALL] *= kf
+        }
+    } else { for i in a..b { w[x + i] = 0.0 }; z[y + Y_BODY] = 0.0 }
+
+    // The noise, different on each side, and its bursts.
+    let kn = fall(s[S_NOISE_T] * long, r)
+    let kc = z[y + Y_CLICK]
+    let seed = z[y + Y_SEED].to_u64()
+    let bursts = s[S_BURSTS]
+    let age = z[y + Y_AGE]
+    for i in a..b {
+        seed = (seed * 1140671485 + 12820163) & 0xFFFFFF
+        let p = seed.to_f32() * 0.00000011920929 - 1.0
+        seed = (seed * 1140671485 + 12820163) & 0xFFFFFF
+        let d = seed.to_f32() * 0.00000011920929 - 1.0
+        let e = z[y + Y_NOISE] * s[S_NOISE]
+        if bursts > 1.5 {
+            let t = (age + (i - a).to_f32()) / r
+            let k = std.f32.floor(t / s[S_GAP])
+            if k < bursts - 1.0 { e = s[S_NOISE] * (0.65 + 0.35 * k / bursts) * std.f32.exp(-(t - k * s[S_GAP]) / (s[S_GAP] * 0.33)) } else { z[y + Y_NOISE] *= kn }
+        } else { z[y + Y_NOISE] *= kn }
+        w[nl + i] = (p * 0.8 + d * 0.45) * e
+        w[nr + i] = (p * 0.8 - d * 0.45) * e
+        // The click is part of the noise, before its filter.
+        w[x + i] += p * kc * s[S_CLICK]
+        kc *= click
+    }
+    z[y + Y_CLICK] = if kc < 0.0001 { 0.0 } else { kc }
+    z[y + Y_SEED] = seed.to_f32()
+    if s[S_NOISE] > 0.0 {
+        let (hi, lo) = (svf_high(s[S_LOW], r, 0.8), svf_low(std.f32.min(top, s[S_HIGH]), r, 0.7))
+        svf(hi, mut w, nl + a, nl + b, mut z, y + Y_FILTERS)
+        svf(hi, mut w, nr + a, nr + b, mut z, y + Y_FILTERS + 2)
+        svf(lo, mut w, nl + a, nl + b, mut z, y + Y_FILTERS + 4)
+        svf(lo, mut w, nr + a, nr + b, mut z, y + Y_FILTERS + 6)
+    }
+
+    // The plate: six squares, three to each side.
+    if s[S_METAL] > 0.0 && z[y + Y_METAL] > 0.00005 {
+        let k = fall(s[S_METAL_T] * long, r)
+        let (ml, mr) = (9 * n, 10 * n)
+        let e = z[y + Y_METAL]
+        let at: [f32; 6] = [0.0; 6]
+        let by: [f32; 6] = [0.0; 6]
+        for j in 0..6u64 { at[j] = z[y + Y_SQUARES + j]; by[j] = s[S_METAL_HZ] * tune * EDGE[j] / r }
+        for i in a..b {
+            let (even, odd): (f32, f32) = (0.0, 0.0)
+            for j in 0..6u64 {
+                at[j] = wrap(at[j] + by[j])
+                let u: f32 = if at[j] < 0.5 { 1.0 } else { -1.0 }
+                if j % 2 == 0 { even += u } else { odd += u }
+            }
+            w[ml + i] = (even * 0.6 + odd * 0.4) * e * s[S_METAL] * 0.55
+            w[mr + i] = (even * 0.4 + odd * 0.6) * e * s[S_METAL] * 0.55
+            e *= k
+        }
+        z[y + Y_METAL] = e
+        for j in 0..6u64 { z[y + Y_SQUARES + j] = at[j] }
+        let hi = svf_high(std.f32.min(top, s[S_METAL_LOW] * std.f32.sqrt(tune)), r, 0.9)
+        svf(hi, mut w, ml + a, ml + b, mut z, y + Y_FILTERS + 8)
+        svf(hi, mut w, mr + a, mr + b, mut z, y + Y_FILTERS + 10)
+        for i in a..b { w[nl + i] += w[ml + i]; w[nr + i] += w[mr + i] }
+    } else { z[y + Y_METAL] = 0.0 }
+
+    finish(v, c, o, pad, a, b, s[S_RISE], s[S_GAIN], s[S_NOISE] > 0.0, mut z, mut w)
+}
+
+/// The end of a voice, the same for both machines: how it starts, how it is filtered, how hard it is
+/// driven, where it sits and when it is over. It takes channels 6 (both sides), 7 and 8.
+fn finish(v: [f32], c: Now, o: u64, pad: u64, a: u64, b: u64, starts_in: f32, gain: f32, noisy: bool, mut z: [f32], mut w: [f32]) {
+    let y = o + pad * G_VOICE
+    let n = c.n
+    let r = c.rate
+    let q = G_PADS + pad * G_PAD
+    let (x, nl, nr, l, rr) = (6 * n, 7 * n, 8 * n, 14 * n, 15 * n)
+    let top = std.f32.min(0.45 * r, 19000.0)
+    let gone = fall(0.002, r)
+    let vel = z[y + Y_VEL]
+    let age = z[y + Y_AGE]
+    let rise = starts_in * r
+    let drive = 1.0 + v[q + D_DRIVE] * v[q + D_DRIVE] * 14.0
+    let undo = 1.0 / std.f32.sqrt(drive)
+    for i in a..b {
+        let t = age + (i - a).to_f32()
+        let g = if t < rise { t / rise } else { 1.0 }
+        w[nl + i] = (w[nl + i] + w[x + i]) * g
+        w[nr + i] = (w[nr + i] + w[x + i]) * g
+    }
+    let tone = v[q + D_TONE]
+    let dark = std.f32.min(5000.0 * std.f32.exp(1.9 * vel), if tone < 0.0 { 19000.0 * std.f32.exp(4.2 * tone) } else { 19000.0 })
+    if dark < 18900.0 { let lo = svf_low(std.f32.min(top, dark), r, 0.7); svf(lo, mut w, nl + a, nl + b, mut z, y + Y_FILTERS + 12); svf(lo, mut w, nr + a, nr + b, mut z, y + Y_FILTERS + 14) }
+    if tone > 0.005 { let hi = svf_high(20.0 * std.f32.exp(4.4 * tone), r, 0.7); svf(hi, mut w, nl + a, nl + b, mut z, y + Y_FILTERS + 16); svf(hi, mut w, nr + a, nr + b, mut z, y + Y_FILTERS + 18) }
+    let level = from_db(v[q + D_LEVEL]) * gain * vel * std.f32.sqrt(vel) * undo
+    let pan = v[q + D_PAN]
+    let (tl, tr) = (level * std.f32.min(1.0, 1.0 - pan), level * std.f32.min(1.0, 1.0 + pan))
+    // A hit starts at its level, and a hand on the control moves it without steps.
+    if age == 0.0 { z[y + Y_GAIN] = tl; z[y + Y_GAIN + 1] = tr }
+    let (gl, gr, fade, shut) = (z[y + Y_GAIN], z[y + Y_GAIN + 1], z[y + Y_FADE], if z[y + Y_SHUT] > 0.0 { fall(0.006, r) } else { 1.0 })
+    let (ll, lr) = (z[y + Y_LEFT], z[y + Y_LEFT + 1])
+    let (el, er): (f32, f32) = (0.0, 0.0)
+    for i in a..b {
+        gl += (tl - gl) * c.coef
+        gr += (tr - gr) * c.coef
+        fade *= shut
+        el = w[nl + i]
+        er = w[nr + i]
+        if drive > 1.001 { el = soft(el * drive); er = soft(er * drive) }
+        el *= gl * fade
+        er *= gr * fade
+        ll *= gone
+        lr *= gone
+        w[l + i] += el + ll
+        w[rr + i] += er + lr
+    }
+    z[y + Y_GAIN] = gl
+    z[y + Y_GAIN + 1] = gr
+    z[y + Y_FADE] = fade
+    z[y + Y_LEFT] = ll
+    z[y + Y_LEFT + 1] = lr
+    z[y + Y_LAST] = el
+    z[y + Y_LAST + 1] = er
+    z[y + Y_AGE] = age + (b - a).to_f32()
+    let noise = if noisy { z[y + Y_NOISE] } else { 0.0 }
+    if fade < 0.0002 || (z[y + Y_BODY] < 0.00005 && noise < 0.00005 && z[y + Y_METAL] < 0.00005 && z[y + Y_CLICK] == 0.0) { z[y + Y_ON] = 0.0; z[y + Y_LAST] = 0.0; z[y + Y_LAST + 1] = 0.0 }
+}
+
+/// What the window reads: step and pattern that sound (below zero when stopped), then the light of each pad.
+pub const G_STEP: u64 = 0
+pub const G_NOW: u64 = 1
+pub const G_LIT: u64 = 2
+
+fn run_tamborazo(volt: bool, v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let m = o + PADS * G_VOICE
+    let hits: [u64; 128] = [0; 128]
+    let many: u64 = 0
+    // A hand on a pad. The number is another one each time; what it was before this began is not a hit.
+    let token = c.tap.to_f32()
+    if first_time(mut z, h) { z[m + M_TOKEN] = token } else if z[m + M_TOKEN] != token {
+        z[m + M_TOKEN] = token
+        if c.tap > 0 { hits[0] = (((c.tap - 1) & 15) << 24) | 51000; many = 1 }
+    }
+    z[h + Z_SHOW + G_STEP] = -1.0
+    if c.play && c.tick > 65536 {
+        // Pieces of the block where the timeline runs without a jump.
+        let i: u64 = 0
+        while i < n {
+            let k = c.clock
+            let raw = if i >= k.cut { k.from + (i - k.cut) } else { k.pos + i }
+            let len = (if i < k.cut { std.num.min(n, k.cut) } else { n }) - i
+            let turned = k.to > 0 && (k.round || i >= k.cut) && raw < k.from + c.late
+            if turned { len = std.num.min(len, k.from + c.late - raw) }
+            // Nothing before the start of the song has got here yet.
+            if !turned && raw < c.late { i += std.num.min(len, c.late - raw); continue }
+            many = gather(volt, v, c, k.at(i, c.late, 0), len, i, mut hits, many)
+            i += len
+        }
+        let step = step_len(c.tick, v[G_RATE].to_u64())
+        let at = (c.clock.at(0, c.late, 0) << 16) / step
+        let steps = std.num.min(STEPS, v[G_STEPS].to_u64() + 1)
+        let (all, first) = song_of(v[G_PATTERN].to_u64(), v[G_SONG].to_u64())
+        z[h + Z_SHOW + G_STEP] = (at % steps).to_f32()
+        z[h + Z_SHOW + G_NOW] = turn_of(volt, v[G_OLD].to_u64(), first, all, at / steps).to_f32()
+    }
+    for a in 1..many { let x = hits[a]; let b = a; while b > 0 && hits[b - 1] > x { hits[b] = hits[b - 1]; b -= 1 }; hits[b] = x }
+
+    std.slice.fill(mut w[14 * n..16 * n], 0.0)
+    let dim = 1.0 - pace(110.0, c.rate, n.to_f32())
+    for p in 0..PADS { z[h + Z_SHOW + G_LIT + p] *= dim }
+    let from: u64 = 0
+    for k in 0..many + 1 {
+        let to = if k < many { std.num.min(n, hits[k] >> 32) } else { n }
+        if to > from { for p in 0..PADS { if volt { volt_sound(v, c, o, p, from, to, mut z, mut w) } else { sound(v, c, o, p, from, to, mut z, mut w) } } }
+        from = std.num.max(from, to)
+        if k < many {
+            let (pad, vel) = ((hits[k] >> 24) & 15, (hits[k] & 0xFFFFFF).to_f32() / 60000.0)
+            z[m + M_COUNT] = wrap(z[m + M_COUNT] + 0.6180340)
+            strike(v, o, pad, vel, std.f32.floor(chance(c.clock.at(std.num.min(to, n - 1), c.late, 0), pad) * 16777215.0), mut z)
+            z[h + Z_SHOW + G_LIT + pad] = std.f32.max(vel, z[h + Z_SHOW + G_LIT + pad])
+        }
+    }
+
+    // All of them together: an old sampler, and what holds them as one.
+    let old = if volt { 0.0 } else { unit(v[G_OLD]) }
+    if old > 0.001 {
+        let every = std.f32.exp(old * 2.3)
+        let grid = std.f32.exp((14.0 - 9.5 * old) * 0.6931472)
+        for i in 0..n {
+            z[m + M_HOLD] += 1.0
+            if z[m + M_HOLD] >= every {
+                z[m + M_HOLD] -= every
+                for q in 0..2u64 { z[m + M_HOLD + 1 + q * 8] = std.f32.round(w[(14 + q) * n + i] * grid) / grid }
+            }
+            for q in 0..2u64 { w[(14 + q) * n + i] = z[m + M_HOLD + 1 + q * 8] }
+        }
+    }
+    let glue = unit(v[G_GLUE])
+    let line = 0.5 * std.f32.exp(-1.83 * glue)
+    let slope = -0.75 * glue
+    let more = std.f32.exp(std.f32.ln(line) * slope * 0.55)
+    let (up, down) = (pace(6.0, c.rate, 1.0), pace(120.0, c.rate, 1.0))
+    for i in 0..n {
+        let (a, b) = (w[14 * n + i], w[15 * n + i])
+        let e = std.f32.max(a.abs(), b.abs())
+        z[m + M_PRESS] += (e - z[m + M_PRESS]) * (if e > z[m + M_PRESS] { up } else { down })
+        let g = if glue > 0.001 && z[m + M_PRESS] > line { more * std.f32.exp(std.f32.ln(z[m + M_PRESS] / line) * slope) } else { if glue > 0.001 { more } else { 1.0 } }
+        w[i] += 0.6 * soft(a * g * 0.85)
+        w[n + i] += 0.6 * soft(b * g * 0.85)
+    }
+    0.0
+}

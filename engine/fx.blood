@@ -25,6 +25,7 @@ pub struct Fx {
     pub title: str = ""
     pub wait: u64 = 0
     /// Set for a plan and never kept: its door plus one, and the samples of the trip there and back.
+    /// For the drum machine, the door is the last pad a hand touched.
     pub door: u64 = 0
     pub trip: u64 = 0
 }
@@ -37,9 +38,10 @@ pub struct Param {
     pub group: str = ""
 }
 
-pub const FX_KINDS: [str; 33] = [
+pub const FX_KINDS: [str; 35] = [
     "eq", "comp", "limit", "multi", "deess", "gate", "sat", "delay", "reverb", "filter", "excite", "image"
     "impact", "lowend", "shaper", "stable", "match", "rebal", "tape", "vinteq", "mod", "util", "denoise", "reel"
+    "tamborazo", "volt"
     "bulbo", "relampago", "luciernaga", "pegamento", "trio", "horizonte", "techo", "testigo", "umbral"
 ]
 
@@ -68,17 +70,19 @@ const K_MOD: u64 = 20
 const K_UTIL: u64 = 21
 const K_DENOISE: u64 = 22
 const K_REEL: u64 = 23
+const K_TAMBORAZO: u64 = 24
+const K_VOLT: u64 = 25
 /// The machines of the rack. See `rack.blood`.
-const K_BULB: u64 = 24
-const K_BOLT: u64 = 25
-const K_GLOW: u64 = 26
-const K_GLUE: u64 = 27
-const K_TRIO: u64 = 28
-const K_HORIZON: u64 = 29
-const K_ROOF: u64 = 30
-const K_WITNESS: u64 = 31
-const K_DOOR: u64 = 32
-const K_PLUG: u64 = 33
+const K_BULB: u64 = 26
+const K_BOLT: u64 = 27
+const K_GLOW: u64 = 28
+const K_GLUE: u64 = 29
+const K_TRIO: u64 = 30
+const K_HORIZON: u64 = 31
+const K_ROOF: u64 = 32
+const K_WITNESS: u64 = 33
+const K_DOOR: u64 = 34
+const K_PLUG: u64 = 35
 
 /// The machines of the rack from top to bottom, in the order the sound usually goes through them.
 pub const RACK: [str; 9] = ["bulbo", "relampago", "luciernaga", "trio", "pegamento", "horizonte", "techo", "testigo", "umbral"]
@@ -89,7 +93,7 @@ pub fn fx_name(kind: str) -> str {
         "eq" => "Ecualizador", "comp" => "Compresor", "limit" => "Maximizador", "multi" => "Multibanda", "deess" => "De-esser", "gate" => "Compuerta"
         "sat" => "Saturación", "delay" => "Delay", "reverb" => "Reverb", "filter" => "Filtro", "excite" => "Excitador", "image" => "Imagen estéreo"
         "impact" => "Impacto", "lowend" => "Graves", "shaper" => "Suavizador", "stable" => "Balance", "match" => "Igualar tono", "rebal" => "Rebalance"
-        "tape" => "Cinta", "reel" => "Carrete", "vinteq" => "EQ de bulbos", "mod" => "Modulación", "util" => "Utilería", "denoise" => "Quitar ruido", "au" => "Plugin"
+        "tape" => "Cinta", "reel" => "Carrete", "vinteq" => "EQ de bulbos", "mod" => "Modulación", "util" => "Utilería", "denoise" => "Quitar ruido", "tamborazo" => "Tamborazo 16", "volt" => "Voltaje 16", "au" => "Plugin"
         "bulbo" => "Bulbo", "relampago" => "Relámpago", "luciernaga" => "Luciérnaga", "pegamento" => "Pegamento", "trio" => "Trío", "horizonte" => "Horizonte", "techo" => "Techo", "testigo" => "Testigo", "umbral" => "Umbral"
         _ => kind.clone()
     }
@@ -98,6 +102,8 @@ pub fn fx_name(kind: str) -> str {
 /// What it is for, in one line.
 pub fn fx_about(kind: str) -> str {
     match kind {
+        "tamborazo" => "Caja de ritmos en 3D con 96 sonidos y secuenciador"
+        "volt" => "Caja de ritmos analógica en 3D, con acento y remates"
         "au" => "Plugin de otro fabricante, en su propio proceso"
         "eq" => "24 bandas, fijas, dinámicas o espectrales, con fase lineal", "comp" => "Empareja lo fuerte con lo quedito, con 14 caracteres"
         "limit" => "Sube el volumen final sin pasar del techo", "multi" => "Dinámica distinta en hasta 6 bandas", "deess" => "Baja las eses sin apagar la voz"
@@ -122,6 +128,7 @@ pub fn fx_family(kind: str) -> str {
         "comp" | "limit" | "multi" | "deess" | "gate" | "impact" => "Dinámica"
         "reel" | "sat" | "excite" | "tape" => "Color"
         "delay" | "reverb" | "mod" | "image" => "Espacio"
+        "tamborazo" | "volt" => "Instrumentos"
         "au" => "Plugins"
         _ => "Reparar y ajustar"
     }
@@ -268,6 +275,18 @@ pub fn fx_params(kind: str) -> Vec<Param> {
         "mod" => under(mut out, "Movimiento", [pick("type", "Tipo", 0.0, "Chorus,Flanger,Phaser,Trémolo,Paneo,Vibrato"), pick("sync", "Tempo", 0.0, "Libre,1/1,1/2,1/4,1/8,1/16"), l("rate", "Velocidad", 0.02, 20.0, 0.8, "Hz"), pct("depth", "Profundidad", 0.5), n("feed", "Realimentar", -0.95, 0.95, 0.0, "%"), n("spread", "Entre lados", 0.0, 180.0, 90.0, "°"), pct("mix", "Nivel", 0.5)])
         "util" => under(mut out, "Ajustes", [n("gain", "Ganancia", -60.0, 24.0, 0.0, "dB"), sw("flip_l", "Invertir izquierda", 0.0), sw("flip_r", "Invertir derecha", 0.0), sw("swap", "Cambiar lados", 0.0), sw("mono", "Mono", 0.0), n("width", "Ancho", 0.0, 2.0, 1.0, "%"), n("balance", "Balance", -1.0, 1.0, 0.0, "%"), sw("dc", "Quitar DC", 0.0)])
         "denoise" => under(mut out, "Ruido", [n("amount", "Bajar", 0.0, 30.0, 10.0, "dB"), n("offset", "Sensibilidad", -12.0, 12.0, 3.0, "dB"), pct("smooth", "Suavidad", 0.5), pct("speed", "Adaptarse", 0.3)])
+        "tamborazo" | "volt" => {
+            let volt = kind == "volt"
+            let kits = std.text.join([k.clone() for k in KITS], ",")
+            under(mut out, "Máquina", [if volt { pct("accent", "Acento", 0.4) } else { pick("kit", "Kit", 0.0, kits) }, pick("pattern", "Patrón", 0.0, "A,B,C,D,E,F,G,H"), pick("song", "Sigue", 0.0, "Uno solo,De dos en dos,De cuatro en cuatro,Los ocho"), pick("rate", "Cada paso", 2.0, "1/4,1/8,1/16,1/32,1/8 tresillo,1/16 tresillo")
+                pick("steps", "Pasos", 15.0, "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16"), pct("swing", "Swing", 0.0), pct("human", "Humano", 0.0), if volt { pick("fill", "Remate con H", 0.0, "Nunca,Cada 2 vueltas,Cada 4 vueltas,Cada 8 vueltas,Cada 16 vueltas") } else { pct("old", "Viejo", 0.0) }, pct("glue", "Pegamento", 0.2)])
+            for p in 1..PADS + 1 {
+                let together = p == 4 || p == 5 || p == 6 && !volt
+                under(mut out, "Pad $p", [if volt { pct("p$p.snap", "Chasquido", 0.5) } else { pick("p$p.kit", "Sonido de", 0.0, "La máquina,$kits") }, n("p$p.level", "Volumen", -40.0, 12.0, 0.0, "dB"), n("p$p.pan", "Paneo", -1.0, 1.0, if volt { VOLT_PANS[p - 1] } else { PAD_PANS[p - 1] }, "%"), n("p$p.tune", "Afinar", -24.0, 24.0, 0.0, "st"), l("p$p.decay", "Caída", 0.15, 4.0, 1.0, "x")
+                    n("p$p.tone", "Tono", -1.0, 1.0, 0.0, "%"), pct("p$p.drive", "Saturar", 0.0), pick("p$p.choke", "Se callan entre sí", if together { 1.0 } else { 0.0 }, "No,Grupo 1,Grupo 2,Grupo 3"), sw("p$p.mute", "Callado", 0.0)])
+            }
+            for a in 0..PATTERNS { for p in 0..PADS { for h in 0..2u64 { under(mut out, "Patrones", [n(cell_key(a, p, h), "Pasos", 0.0, 16777215.0, 0.0, "steps")]) } } }
+        }
         "bulbo" => {
             under(mut out, "Graves", [pick("low_hz", "Graves en", 2.0, "20,30,60,100"), n("low_up", "Subir graves", 0.0, 10.0, 0.0, "n"), n("low_down", "Bajar graves", 0.0, 10.0, 0.0, "n")])
             under(mut out, "Agudos", [pick("high_hz", "Agudos en", 4.0, "3000,4000,5000,8000,10000,12000,16000"), pct("high_wide", "Ancho", 0.6), n("high_up", "Subir agudos", 0.0, 10.0, 0.0, "n"), pick("cut_hz", "Recortar en", 1.0, "5000,10000,20000"), n("high_down", "Recortar agudos", 0.0, 10.0, 0.0, "n")])
@@ -295,11 +314,12 @@ pub fn fx_help(kind: str) -> str {
     let out: Vec<str> = []
     let bands: u64 = 0
     for p in fx_params(kind) {
-        // One band stands for all of them.
+        // One band stands for all of them, and so does one pad. Patterns are written with `beat_set`.
+        if p.unit == "steps" || (beat_box(kind) && p.key.contains(".") && !p.key.starts_with("p1.")) { continue }
         if p.key.starts_with("b") && p.key.contains(".") { if !p.key.starts_with("b1.") { if p.key.ends_with(".threshold") { bands += 1 }; continue } }
         out.push(if p.unit == "pick" { let w: Vec<str> = []; for i in 0..p.names.len() { w.push("$i ${p.names[i]}") }; "${p.key} (${std.text.join(w, ", ")})" } else if p.unit == "on" { "${p.key} 0 o 1" } else { "${p.key} ${p.lo} a ${p.hi} ${p.unit}" })
     }
-    "${fx_name(kind)}: ${std.text.join(out, "; ")}${if bands > 0 { ". Igual b2 a b${bands + 1}" } else { "" }}"
+    "${fx_name(kind)}: ${std.text.join(out, "; ")}${if bands > 0 { ". Igual b2 a b${bands + 1}" } else if beat_box(kind) { ". Igual p2 a p16. Los pasos se escriben con beat_set" } else { "" }}"
 }
 
 /// The kinds in one line, for the public registry.
@@ -310,9 +330,10 @@ pub fn fx_text(f: Fx) -> str {
     let p = fx_params(f.kind)
     let out: Vec<str> = []
     for i in 0..std.num.min(p.len(), f.values.len()) {
-        if f.values[i] == p[i].start || out.len() >= 24 { continue }
+        if f.values[i] == p[i].start || out.len() >= 24 || p[i].unit == "steps" { continue }
         out.push("${p[i].key} ${value_words(p[i], f.values[i])}")
     }
+    if beat_box(f.kind) { for a in 0..PATTERNS { if !f.empty_pattern(a) { out.push("patrón ${"ABCDEFGH"[a..a + 1]} escrito") } } }
     "#${f.id}${if out.len() > 0 { " " } else { "" }}${std.text.join(out, ", ")}${if f.side != "" { ", disparado por ${f.side}" } else { "" }}${if f.on { "" } else { " (apagado)" }}"
 }
 
@@ -330,7 +351,7 @@ priv fn fx_steps(a: Fx, b: Fx) -> (str, str) {
     }
     (std.text.join(was, ", "), std.text.join(new, ", "))
 }
-priv fn value_words(p: Param, x: f64) -> str { if p.unit == "pick" { p.names[x.to_u64()].clone() } else { "${std.f64.round(x * 100.0) / 100.0}" } }
+priv fn value_words(p: Param, x: f64) -> str { if p.unit == "steps" { half_text(x.to_u64()) } else if p.unit == "pick" { p.names[x.to_u64()].clone() } else { "${std.f64.round(x * 100.0) / 100.0}" } }
 
 pub fn Fx.fresh(kind: str) -> Fx {
     if is_plug(kind) { return Fx { plug: kind.clone(), ..Fx.fresh("au") } }
@@ -366,7 +387,7 @@ pub fn Fx.read(text: str) -> Option<Fx> {
         let .Some(k) = p.find_index({ q => q.key == key }) else { return .None }
         let .Ok(x) = (try std.num.parse_f64(w[i][at + 1..w[i].len()])) else { return .None }
         if !(x >= p[k].lo && x <= p[k].hi) { return .None }
-        f.values[k] = if p[k].unit == "pick" || p[k].unit == "on" { std.f64.round(x) } else { x }
+        f.values[k] = if p[k].unit == "pick" || p[k].unit == "on" || p[k].unit == "steps" { std.f64.round(x) } else { x }
     }
     .Some(f)
 }
@@ -419,7 +440,7 @@ pub fn fx_size(f: Fx, rate: u64) -> u64 {
         "delay" => 2 * pow2((5.1 * r).to_u64()) + DELAY_LEN
         "reverb" => REVERB_LEN
         "image" => 4096 + 512, "tape" => TAPE_LEN, "reel" => reel_len(rate), "mod" => 2 * 8192 + 256
-        "vinteq" => 24 * EQ_BAND_LEN
+        "vinteq" => 24 * EQ_BAND_LEN, "tamborazo" | "volt" => TAMBORAZO_LEN
         "bulbo" | "relampago" | "luciernaga" | "pegamento" | "trio" | "horizonte" => RACK_LEN, "testigo" => WITNESS_LEN, "umbral" => DOOR_LEN
         "shaper" | "stable" | "match" | "rebal" | "denoise" | "lowend" => stft_len(fx_bins(f))
         _ => 512
@@ -516,7 +537,7 @@ priv fn set_fx(mut m: Mix, mut next_id: u64, i: u64, a: Args, rate: u64) fails {
         let ps = fx_params(f.kind)
         let .Some(n) = ps.find_index({ p => p.key == a.param }) else { fail no("unknown_param", "${f.label()} no tiene ${a.param}. ${fx_help(f.kind)}") }
         let x = in_range(a.value, ps[n].lo, ps[n].hi, a.param)?
-        f.values[n] = if ps[n].unit == "pick" || ps[n].unit == "on" || (ps[n].unit == "n" && a.param == "bands") { std.f64.round(x) } else { x }
+        f.values[n] = if ps[n].unit == "pick" || ps[n].unit == "on" || ps[n].unit == "steps" || (ps[n].unit == "n" && a.param == "bands") { std.f64.round(x) } else { x }
     }
     keep_fx(mut m, i, k, move f, rate)?
 }
