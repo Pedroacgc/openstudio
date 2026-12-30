@@ -29,7 +29,7 @@ priv fn beat_run(f: Fx, n: u64, block: u64, bpm: f64, cycle: (u64, u64), taps: V
 }
 priv const R48: u64 = 48000
 /// The machine dry and even, so what is measured is one hit.
-priv fn dry_box() -> Fx { Fx.fresh("golpe").with("glue", 0.0) }
+priv fn dry_box() -> Fx { Fx.fresh("tamborazo").with("glue", 0.0) }
 priv fn wrote(f: Fx, param: str, text: str) -> Fx { let g = f.clone(); let _ = (try write_beat(mut g, param, text)).ok(); g }
 /// Where sound begins after at least 30 ms of silence.
 priv fn starts(x: Vec<f32>) -> Vec<u64> {
@@ -42,12 +42,12 @@ priv fn about(a: u64, b: u64, by: u64) -> bool { (if a > b { a - b } else { b - 
 
 test "a row of steps is read as it is written" {
     for t in ["X--x-o-?2-3-4--X", "----------------", "XXXXXXXXXXXXXXXX"] {
-        let f = wrote(Fx.fresh("golpe"), "C7", t)
+        let f = wrote(Fx.fresh("tamborazo"), "C7", t)
         assert f.row(2, 6) == t && f.row(2, 5) == "----------------" && f.empty_pattern(0)
         assert Fx.read(fx_code(f)) == .Some(Fx { ..f.clone() })
     }
     assert row_read("x-y").is_none() && row_read("-----------------").is_none() && row_read("").is_none()
-    let f = wrote(Fx.fresh("golpe"), "a1", "X")
+    let f = wrote(Fx.fresh("tamborazo"), "a1", "X")
     assert f.cell(0, 0, 0) == 3
     let g = f.clone()
     g.values[cell_at(0, 0, 9)] = g.cell_with(0, 0, 9, 5)
@@ -56,7 +56,7 @@ test "a row of steps is read as it is written" {
     let h = wrote(g, "H", "A")
     assert h.row(7, 0) == g.row(0, 0) && wrote(h, "H", "").empty_pattern(7) && !h.empty_pattern(0)
     // Its controls are where the audio thread looks for them.
-    let p = fx_params("golpe")
+    let p = fx_params("tamborazo")
     assert p.len() == G_LEN && p[G_PADS + 3 * G_PAD + D_TUNE].key == "p4.tune" && p[cell_at(2, 15, 9)].key == "pc16.1" && p[G_GLUE].key == "glue"
     assert R_HEAD + G_LEN <= R_MOST
 }
@@ -69,7 +69,7 @@ test "hits fall on their sample at any block size, and an export repeats them" {
         assert s.len() == 4
         for k in 0..4u64 { assert about(s[k], k * 24000, 24) }
     }
-    let a = groove_fx("golpe", 1)
+    let a = groove_fx("tamborazo", 1)
     let (x, y) = (beat_run(a, 192000, 128, 93.0, (0, 0), [], 0), beat_run(a, 192000, 1024, 93.0, (0, 0), [], 0))
     let worst: f32 = 0.0
     for i in 0..192000u64 { worst = std.f32.max(worst, (x.0[i] - y.0[i]).abs()) }
@@ -142,7 +142,7 @@ test "the controls of a pad do what they say, and pads of a group cut each other
 }
 
 test "it adds to the sound that comes in, and a jump leaves no click" {
-    let f = Fx.fresh("golpe")
+    let f = Fx.fresh("tamborazo")
     let b = Line.new([f.clone()], 64)
     let x = sine(200.0, 0.2, 9600)
     let y = b.run(x, x).0
@@ -158,7 +158,7 @@ test "it adds to the sound that comes in, and a jump leaves no click" {
 test "a drum machine alone gives the song its length" {
     let s = Session.starter("s", "S")
     assert s.ends() == 0
-    let f = groove_fx("golpe", 1)
+    let f = groove_fx("tamborazo", 1)
     s.mix.strips[0].fx.push(f.clone())
     let one = std.f64.round(s.rate.to_f64() * 240.0 / s.mix.bpm).to_u64()
     assert about(s.ends(), 16 * one, 16)
@@ -169,7 +169,7 @@ test "a drum machine alone gives the song its length" {
 test "rhythms are written with one order, copied, taken back, and refused with reasons" {
     let st = Studio.new(Session.starter("s", "S"))
     assert ask(mut st, "a", op("beat_set", Args { targets: ["voz"], param: "A1", label: "X" })).code == "no_fx"
-    assert ask(mut st, "b", op("fx_add", Args { targets: ["voz"], fx: "golpe" })).ok
+    assert ask(mut st, "b", op("fx_add", Args { targets: ["voz"], fx: "tamborazo" })).ok
     let r = ask(mut st, "c", op("beat_set", Args { targets: ["voz"], param: "A1", label: "X---X---X---X---" }))
     assert r.ok && r.changes.len() > 0
     assert ask(mut st, "d", op("beat_set", Args { targets: ["voz"], param: "B", label: "A" })).ok
@@ -186,7 +186,7 @@ test "every rhythm sounds and leaves room under the top" {
     for k in 0..grooves().len() {
         for r in grooves()[k].2 { if r.2.len() != 16 && r.2.len() != 12 { dbg("$k ${r.2}") }; assert row_read(r.2).is_some() }
         if grooves()[k].2.len() == 0 { continue }
-        let x = beat_run(groove_fx("golpe", k), 384000, 256, 110.0, (0, 0), [], 0)
+        let x = beat_run(groove_fx("tamborazo", k), 384000, 256, 110.0, (0, 0), [], 0)
         let (top, l) = (std.f64.max(top_of(x.0), top_of(x.1)), loud(x.0, 0, 384000))
         if top <= 0.3 || top > 0.7 || l < -20.0 { dbg("${grooves()[k].0}: top $top, $l dB") }
         assert top > 0.3 && top <= 0.7 && l > -20.0

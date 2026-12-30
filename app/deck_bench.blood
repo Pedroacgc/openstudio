@@ -22,7 +22,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let t3 = bdaw_app.Audio.now()
         bdaw_app.say("Abrir la primera vez: ${(t1 - t0) / 1000} µs, formas ${(t2 - t1) / 1000} µs, letreros ${(t3 - t2) / 1000} µs, $points triángulos en ${shapes.len()} formas")
         let d = bdaw_app.Desk.new("http://127.0.0.1:1/")
-        for kind in ["reel", "golpe", "volt"] {
+        for kind in ["reel", "tamborazo", "volt"] {
             d.s.mix.strips[0].fx = [bdaw.Fx { id: 7, ..if bdaw.beat_box(kind) { bdaw.groove_fx(kind, 3) } else { bdaw.Fx.fresh(kind) } }]
             let f = d.s.mix.strips[0].fx[0].clone()
             d.tr.play = true
@@ -52,7 +52,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
     let media: Vec<f32> = []
     let seed: u32 = 1
     for _k in 0..48000 * 20u64 { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); media.push(((seed >> 8).to_f32() / 8388608.0 - 1.0) * 0.2) }
-    provide { bdaw_app.Audio } { for kind in ["", "tape", "reel", "golpe", "volt"] {
+    provide { bdaw_app.Audio } { for kind in ["", "tape", "reel", "tamborazo", "volt"] {
         let s = bdaw.Session.starter("bench", "bench")
         s.mix.strips = [bdaw.Strip { id: "master", name: "m", kind: "master", slot: 0, hw: 1 }, bdaw.Strip { id: "t", name: "t", kind: "track", slot: 1, out: "master" }]
         if kind != "" { s.mix.strips[1].fx = [bdaw.Fx { id: 1, ..if bdaw.beat_box(kind) { bdaw.groove_fx(kind, 3) } else { bdaw.Fx.fresh(kind) } }] }

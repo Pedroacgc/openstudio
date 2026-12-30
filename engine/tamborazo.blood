@@ -1,4 +1,4 @@
-/// Golpe 16: a drum machine that lives in the chain of a channel. It keeps its own patterns, follows
+/// Tamborazo 16: a drum machine that lives in the chain of a channel. It keeps its own patterns, follows
 /// the transport and adds its sound to whatever passes through.
 ///
 /// Every sound is worked out while it plays, from the numbers of `BOOK`: a tone whose pitch falls,
@@ -317,7 +317,7 @@ pub fn grooves() -> Vec<(str, str, Vec<(u64, u64, str)>)> {
     ]
 }
 /// The two machines keep their controls and patterns in the same places.
-pub fn beat_box(kind: str) -> bool { kind == "golpe" || kind == "volt" }
+pub fn beat_box(kind: str) -> bool { kind == "tamborazo" || kind == "volt" }
 pub fn box_grooves(kind: str) -> Vec<(str, str, Vec<(u64, u64, str)>)> { if kind == "volt" { volt_grooves() } else { grooves() } }
 /// The machine as a rhythm leaves it.
 pub fn groove_fx(kind: str, n: u64) -> Fx {
@@ -349,7 +349,7 @@ pub fn Session.ends(s: Session) -> u64 {
 /// Memory of a voice. There is one for each pad: a pad that is hit again starts over and what it was
 /// doing dies away in two milliseconds.
 const G_VOICE: u64 = 64
-const GOLPE_LEN: u64 = 16 * 64 + 64
+const TAMBORAZO_LEN: u64 = 16 * 64 + 64
 priv const Y_ON: u64 = 0
 const Y_AGE: u64 = 1
 priv const Y_VEL: u64 = 2
@@ -631,7 +631,7 @@ pub const G_STEP: u64 = 0
 pub const G_NOW: u64 = 1
 pub const G_LIT: u64 = 2
 
-fn run_golpe(volt: bool, v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+fn run_tamborazo(volt: bool, v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
     let n = c.n
     let m = o + PADS * G_VOICE
     let hits: [u64; 128] = [0; 128]

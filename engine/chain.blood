@@ -253,7 +253,7 @@ priv fn run_kind(kind: u64, v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut 
         K_IMAGE => run_image(v, c, h, o, mut z, mut w)
         K_IMPACT => run_impact(v, c, h, o, mut z, mut w)
         K_UTIL => run_util(v, c, h, o, mut z, mut w)
-        K_GOLPE | K_VOLT => run_golpe(kind == K_VOLT, v, c, h, o, mut z, mut w)
+        K_TAMBORAZO | K_VOLT => run_tamborazo(kind == K_VOLT, v, c, h, o, mut z, mut w)
         K_PLUG => run_plug(v, c, h, o, mut z, mut w)
         _ => run_stft(kind, v, c, h, o, mut z, mut w)
     }

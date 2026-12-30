@@ -336,7 +336,7 @@ test "every pad, step and knob of the drum machines is found where it is drawn, 
             assert bdaw_app.beat_at(flat, volt, at.0, at.1, size.0, size.1) == .Some(m)
         } }
     } } }
-    let ps = bdaw.fx_params(if volt { "volt" } else { "golpe" })
+    let ps = bdaw.fx_params(if volt { "volt" } else { "tamborazo" })
     for n in 0..bdaw_app.beat_dials(volt).len() { for pad in 0..16u64 { let key = bdaw_app.beat_key(volt, n, pad); assert ps.find_index({ p => p.key == key }) is .Some(_) } } }
 }
 

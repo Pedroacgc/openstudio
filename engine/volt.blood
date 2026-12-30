@@ -1,5 +1,5 @@
 /// Voltaje 16: the second drum machine, with the sounds of analogue circuits. It keeps time, patterns
-/// and place in the chain as Golpe 16 does, and only how it sounds and its fills are its own.
+/// and place in the chain as Tamborazo 16 does, and only how it sounds and its fills are its own.
 ///
 /// Each voice is worked out while it plays, as the circuit it stands for would do it: tuned rings that
 /// die away, noise through a filter, and six squares that are never in tune. There is no recording in

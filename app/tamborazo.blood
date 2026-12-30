@@ -1,4 +1,4 @@
-/// The two drum machines as something to put the hands on. Golpe 16 has sixteen pads and Voltaje 16
+/// The two drum machines as something to put the hands on. Tamborazo 16 has sixteen pads and Voltaje 16
 /// sixteen channels, each with its button and its level; both have a row of steps, their knobs and a
 /// screen in three dimensions, and the whole pattern as a flat grid. The lights are what the engine is
 /// playing. The machines, their colours and their layouts are our own: the steps are all of one colour,
@@ -124,7 +124,7 @@ priv fn front_print(volt: bool) -> (u64, u32, u32, str) {
         for j in 0..w.len() { let (x, y) = on_face(step_x(p), -0.655 - 0.075 * j.to_f32()); ink_text(mut s, x, y, 23.0, 1, light, 0.5, 0.0, w[j]) }
     } }
     let (nx, ny) = on_face(if volt { 0.12 } else { 0.62 }, 2.05)
-    ink_text(mut s, nx, ny, 70.0, 1, light, 0.0, 9.0, if volt { "VOLTAJE 16" } else { "GOLPE 16" })
+    ink_text(mut s, nx, ny, 70.0, 1, light, 0.0, 9.0, if volt { "VOLTAJE 16" } else { "TAMBORAZO 16" })
     let (ox, oy) = on_face(3.74, 2.05)
     ink_text(mut s, ox, oy, 28.0, 1, faint, 1.0, 7.0, "OPENSTUDIO")
     (if volt { Q_VOLT } else { Q_FACE }, 3072, tall.to_u32(), s)

@@ -41,7 +41,7 @@ pub struct Param {
 pub const FX_KINDS: [str; 26] = [
     "eq", "comp", "limit", "multi", "deess", "gate", "sat", "delay", "reverb", "filter", "excite", "image"
     "impact", "lowend", "shaper", "stable", "match", "rebal", "tape", "vinteq", "mod", "util", "denoise", "reel"
-    "golpe", "volt"
+    "tamborazo", "volt"
 ]
 
 // The same order, for the audio thread.
@@ -69,7 +69,7 @@ const K_MOD: u64 = 20
 const K_UTIL: u64 = 21
 const K_DENOISE: u64 = 22
 const K_REEL: u64 = 23
-const K_GOLPE: u64 = 24
+const K_TAMBORAZO: u64 = 24
 const K_VOLT: u64 = 25
 const K_PLUG: u64 = 26
 
@@ -78,7 +78,7 @@ pub fn fx_name(kind: str) -> str {
         "eq" => "Ecualizador", "comp" => "Compresor", "limit" => "Maximizador", "multi" => "Multibanda", "deess" => "De-esser", "gate" => "Compuerta"
         "sat" => "Saturación", "delay" => "Delay", "reverb" => "Reverb", "filter" => "Filtro", "excite" => "Excitador", "image" => "Imagen estéreo"
         "impact" => "Impacto", "lowend" => "Graves", "shaper" => "Suavizador", "stable" => "Balance", "match" => "Igualar tono", "rebal" => "Rebalance"
-        "tape" => "Cinta", "reel" => "Carrete", "vinteq" => "EQ de bulbos", "mod" => "Modulación", "util" => "Utilería", "denoise" => "Quitar ruido", "golpe" => "Golpe 16", "volt" => "Voltaje 16", "au" => "Plugin"
+        "tape" => "Cinta", "reel" => "Carrete", "vinteq" => "EQ de bulbos", "mod" => "Modulación", "util" => "Utilería", "denoise" => "Quitar ruido", "tamborazo" => "Tamborazo 16", "volt" => "Voltaje 16", "au" => "Plugin"
         _ => kind.clone()
     }
 }
@@ -86,7 +86,7 @@ pub fn fx_name(kind: str) -> str {
 /// What it is for, in one line.
 pub fn fx_about(kind: str) -> str {
     match kind {
-        "golpe" => "Caja de ritmos en 3D con 96 sonidos y secuenciador"
+        "tamborazo" => "Caja de ritmos en 3D con 96 sonidos y secuenciador"
         "volt" => "Caja de ritmos analógica en 3D, con acento y remates"
         "au" => "Plugin de otro fabricante, en su propio proceso"
         "eq" => "24 bandas, fijas, dinámicas o espectrales, con fase lineal", "comp" => "Empareja lo fuerte con lo quedito, con 14 caracteres"
@@ -108,7 +108,7 @@ pub fn fx_family(kind: str) -> str {
         "comp" | "limit" | "multi" | "deess" | "gate" | "impact" => "Dinámica"
         "reel" | "sat" | "excite" | "tape" => "Color"
         "delay" | "reverb" | "mod" | "image" => "Espacio"
-        "golpe" | "volt" => "Instrumentos"
+        "tamborazo" | "volt" => "Instrumentos"
         "au" => "Plugins"
         _ => "Reparar y ajustar"
     }
@@ -255,7 +255,7 @@ pub fn fx_params(kind: str) -> Vec<Param> {
         "mod" => under(mut out, "Movimiento", [pick("type", "Tipo", 0.0, "Chorus,Flanger,Phaser,Trémolo,Paneo,Vibrato"), pick("sync", "Tempo", 0.0, "Libre,1/1,1/2,1/4,1/8,1/16"), l("rate", "Velocidad", 0.02, 20.0, 0.8, "Hz"), pct("depth", "Profundidad", 0.5), n("feed", "Realimentar", -0.95, 0.95, 0.0, "%"), n("spread", "Entre lados", 0.0, 180.0, 90.0, "°"), pct("mix", "Nivel", 0.5)])
         "util" => under(mut out, "Ajustes", [n("gain", "Ganancia", -60.0, 24.0, 0.0, "dB"), sw("flip_l", "Invertir izquierda", 0.0), sw("flip_r", "Invertir derecha", 0.0), sw("swap", "Cambiar lados", 0.0), sw("mono", "Mono", 0.0), n("width", "Ancho", 0.0, 2.0, 1.0, "%"), n("balance", "Balance", -1.0, 1.0, 0.0, "%"), sw("dc", "Quitar DC", 0.0)])
         "denoise" => under(mut out, "Ruido", [n("amount", "Bajar", 0.0, 30.0, 10.0, "dB"), n("offset", "Sensibilidad", -12.0, 12.0, 3.0, "dB"), pct("smooth", "Suavidad", 0.5), pct("speed", "Adaptarse", 0.3)])
-        "golpe" | "volt" => {
+        "tamborazo" | "volt" => {
             let volt = kind == "volt"
             let kits = std.text.join([k.clone() for k in KITS], ",")
             under(mut out, "Máquina", [if volt { pct("accent", "Acento", 0.4) } else { pick("kit", "Kit", 0.0, kits) }, pick("pattern", "Patrón", 0.0, "A,B,C,D,E,F,G,H"), pick("song", "Sigue", 0.0, "Uno solo,De dos en dos,De cuatro en cuatro,Los ocho"), pick("rate", "Cada paso", 2.0, "1/4,1/8,1/16,1/32,1/8 tresillo,1/16 tresillo")
@@ -404,7 +404,7 @@ pub fn fx_size(f: Fx, rate: u64) -> u64 {
         "delay" => 2 * pow2((5.1 * r).to_u64()) + DELAY_LEN
         "reverb" => REVERB_LEN
         "image" => 4096 + 512, "tape" => TAPE_LEN, "reel" => reel_len(rate), "mod" => 2 * 8192 + 256
-        "vinteq" => 24 * EQ_BAND_LEN, "golpe" | "volt" => GOLPE_LEN
+        "vinteq" => 24 * EQ_BAND_LEN, "tamborazo" | "volt" => TAMBORAZO_LEN
         "shaper" | "stable" | "match" | "rebal" | "denoise" | "lowend" => stft_len(fx_bins(f))
         _ => 512
     }

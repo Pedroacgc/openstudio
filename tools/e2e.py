@@ -324,7 +324,7 @@ def stems():
 def drums():
     """A session with nothing but a drum machine: written with orders, saved, and exported with its length and its hits."""
     rate = 48000
-    for kind in ("golpe", "volt"):
+    for kind in ("tamborazo", "volt"):
         folder = tmp / f"ritmo-{kind}"; s = Studio(folder, *extra); s.pair(); s.ws(); s.until("session")
         ctl = lambda *a: subprocess.run([BIN.with_name("openstudioctl"), "--session", folder, *map(str, a)], capture_output=True, text=True).stdout
         s.do("fx_add", targets=["voz"], fx=kind); s.do("fx_set", targets=["voz"], fx=kind, param="glue", value=0)

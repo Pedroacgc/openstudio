@@ -115,11 +115,11 @@ Hay 26 efectos propios, contando dos cajas de ritmos. En el mezclador, «+ Efect
 
 Está en «+ Efecto», familia Color. Las perillas se mueven en la propia máquina: arrastra hacia arriba o abajo, con Shift más fino, dos clics las regresan. El botón rojo frena la cinta y el sonido con ella. Un clic en las agujas cambia su referencia entre -12, -14 y -18 dB. Arrastra el fondo para girar la máquina y dos clics la regresan. Todos los controles, con los que no caben en la máquina, están también abajo y se pueden automatizar. Lo que se mueve sale del motor: velocidad de la cinta, nivel, magnetismo y variación de tono.
 
-### Golpe 16 y Voltaje 16, las cajas de ritmos en 3D
+### Tamborazo 16 y Voltaje 16, las cajas de ritmos en 3D
 
-![Golpe 16](docs/img/golpe.png)
+![Tamborazo 16](docs/img/tamborazo.png)
 
-Están en «+ Efecto», familia Instrumentos, y suman su sonido al canal donde las pongas. **Golpe 16** trae 6 kits de 16 sonidos. **Voltaje 16** es analógica: una voz por canal con su volumen a la mano, acento y un remate que entra solo cada 2, 4, 8 o 16 vueltas (toca el patrón H). Ningún sonido es una grabación: todos se calculan mientras suenan.
+Están en «+ Efecto», familia Instrumentos, y suman su sonido al canal donde las pongas. **Tamborazo 16** trae 6 kits de 16 sonidos. **Voltaje 16** es analógica: una voz por canal con su volumen a la mano, acento y un remate que entra solo cada 2, 4, 8 o 16 vueltas (toca el patrón H). Ningún sonido es una grabación: todos se calculan mientras suenan.
 
 ![Voltaje 16](docs/img/voltaje.png)
 
@@ -207,7 +207,7 @@ Si cambias `web/remote.html`, corre `python3 tools/embed_page.py` antes de compi
 
 - `engine/`: sesión, mezcla, comandos y diagnóstico. Sin acceso al sistema.
 - `app/`: programa, ventana, servidor, disco. `app/native/host.c` es el adaptador de Core Audio.
-- `app/solid.blood` y `app/native/scene.m`: dibujo en 3D para cualquier efecto. `app/deck.blood` es la máquina de Carrete y `app/golpe.blood` las cajas de ritmos. Su sonido está en `engine/golpe.blood` y `engine/volt.blood`.
+- `app/solid.blood` y `app/native/scene.m`: dibujo en 3D para cualquier efecto. `app/deck.blood` es la máquina de Carrete y `app/tamborazo.blood` las cajas de ritmos. Su sonido está en `engine/tamborazo.blood` y `engine/volt.blood`.
 - `plugins/`: programa que corre un plugin en su propio proceso. El otro lado está en `app/native/plug.c`.
 - `docs/contra-logic.md`: qué falta para competir con Logic Pro y en qué orden.
 - `docs/efectos.md`: qué hace cada efecto, qué falta y mediciones.

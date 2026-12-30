@@ -126,7 +126,7 @@ priv fn hands(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: st
     d.look(live, door)
     if d.sel.len() != 1 || d.sel[0] == id || d.region(d.sel[0]).start != 60 * sec { bad.push("copiar y pegar") }
     for x in d.wound(live, door) { bad.push(x.clone()) }
-    for kind in ["golpe", "volt"] { for x in d.drummed(live, door, kind) { bad.push("$kind: $x") } }
+    for kind in ["tamborazo", "volt"] { for x in d.drummed(live, door, kind) { bad.push("$kind: $x") } }
     for x in d.keyed(live, door) { bad.push(x.clone()) }
     d.act(live, door, .Rename { aim: .Strip { strip: 0 } })
     d.act(live, door, .Typed { text: " Coro alto " })
