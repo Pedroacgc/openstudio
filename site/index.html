@@ -191,7 +191,7 @@ footer p{flex:1 1 420px}
         <div><dt>Issues y PR abiertos</dt><dd id="issues">–</dd></div>
         <div><dt>Licencia</dt><dd>MIT</dd></div>
         <div><dt>Lenguaje</dt><dd>Blood</dd></div>
-        <div><dt>Rama</dt><dd>main</dd></div>
+        <div><dt>Versión</dt><dd><a id="version" href="https://github.com/Pedroacgc/openstudio/releases">Ver</a></dd></div>
       </dl>
     </div>
     <div>
@@ -257,6 +257,7 @@ open build/OpenStudio.app</pre>
   };
   const n = x => Number(x).toLocaleString("es-MX");
   ask("").then(d => { el("stars").textContent = n(d.stargazers_count); el("forks").textContent = n(d.forks_count); el("issues").textContent = n(d.open_issues_count); }).catch(() => {});
+  ask("/releases/latest").then(d => { el("version").textContent = d.tag_name.replace(/^v/, ""); }).catch(() => {});
   ask("/commits?per_page=4").then(list => {
     const rows = list.map(c => {
       const li = document.createElement("li"), a = document.createElement("a"), s = document.createElement("span");
