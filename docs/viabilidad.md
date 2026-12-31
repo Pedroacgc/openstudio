@@ -61,10 +61,10 @@ Texto real del programa contado con `o200k_base`. No corrió ningún modelo, as�
 
 | Ruta | Inicio | Intercambio | Total |
 |---|---:|---:|---:|
-| MCP con una herramienta por operación (18) | 886 | 71 | 957 |
-| MCP de OpenStudio, buscando primero | 304 | 121 | 425 |
-| MCP de OpenStudio, sin buscar | 304 | 82 | 386 |
-| Terminal con su ayuda leída | 157 | 54 | 211 |
+| MCP con una herramienta por operación (40) | 2,353 | 71 | 2,424 |
+| MCP de OpenStudio, buscando primero | 894 | 121 | 1,015 |
+| MCP de OpenStudio, sin buscar | 894 | 82 | 976 |
+| Terminal con su ayuda leída | 371 | 55 | 426 |
 
 ## Interfaz
 
