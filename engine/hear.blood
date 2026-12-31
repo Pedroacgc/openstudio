@@ -60,8 +60,8 @@ pub fn hear(l: [f32], r: [f32], rate: u64) -> Hearing {
         out.short = std.f64.max(out.short, now.short)
         if k % each == 0 { out.parts.push(-120.0) }
         let i = out.parts.len() - 1
-        // Before three seconds there is only the shorter window.
-        out.parts[i] = std.f64.max(out.parts[i], if now.short > -119.0 { now.short } else { now.moment })
+        // A sound of less than three seconds only has the shorter window, which reads higher.
+        out.parts[i] = std.f64.max(out.parts[i], if len < 3 * rate { now.moment } else { now.short })
         at = to
         k += 1
     }
@@ -262,7 +262,7 @@ pub fn Hearing.worries(h: Hearing) -> Vec<str> {
     else if h.alike_low < 0.3 && zone_db(h, 0, 6) > -12.0 { out.push("los graves no coinciden entre los lados: en mono o en discotecas pierden fuerza") }
     if std.f64.abs(h.offset) > 0.003 { out.push("la onda está corrida del centro ${std.f64.round(h.offset * 10000.0) / 100.0} %: un corte de graves lo arregla") }
     if zone_db(h, 0, 1) > -10.0 { out.push("mucha energía debajo de 35 Hz: casi no se oye y quita espacio") }
-    if h.floor > -45.0 && h.floor < h.rms - 6.0 && h.busy > 0.98 { out.push("ruido o sangrado de fondo en ${tenth_of(h.floor)} dB: nunca se queda callado") }
+    if h.floor > -65.0 && h.floor < h.rms - 20.0 && h.busy > 0.98 { out.push("ruido o sangrado de fondo en ${tenth_of(h.floor)} dB: nunca se queda callado") }
     out
 }
 

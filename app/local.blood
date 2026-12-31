@@ -128,8 +128,10 @@ pub fn ops_text(text: str, most: u64) -> str {
 priv fn fx_text_for(text: str) -> str {
     let out: Vec<str> = []
     let asked = bdaw.plain(text).split(" ")
+    // «enviar a reverb» is about an order. The controls of an effect are long, so they are asked for.
+    let about = asked.contains("fx") || asked.contains("efecto") || asked.len() == 1
     for kind in bdaw.FX_KINDS {
-        if kind == "au" { continue }
+        if kind == "au" || !about { continue }
         let hit = false
         for w in asked { if w == kind || (w.len() > 3 && bdaw.plain(bdaw.fx_name(kind)) == w) { hit = true } }
         if !hit || out.len() >= 6 { continue }

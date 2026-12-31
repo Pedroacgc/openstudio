@@ -35,6 +35,9 @@ pub fn named_lines(m: bdaw.Mix, changes: Vec<bdaw.Change>) -> Vec<str> {
     bdaw.brief(named)
 }
 
+/// The change without the settings of each effect, which are in the effect itself.
+priv fn short_line(x: str, alone: bool) -> str { if x.contains(": #") && !(alone && x.len() < 90) { x.split(": #")[0].clone() } else { x.clone() } }
+
 /// Applies what the assistant asks, if a person allows it now.
 pub fn Core.aide(mut c: Core, move req: bdaw.Request, note: str) -> bdaw.Reply needs { Audio } {
     if !c.free { return bdaw.Reply { ok: false, code: "no_permission", message: NO_PERMISSION } }
@@ -47,7 +50,7 @@ pub fn Core.aide(mut c: Core, move req: bdaw.Request, note: str) -> bdaw.Reply n
         // Removed channels are only named in the mix from before.
         for s in c.studio.session.mix.strips { if names.find(s.id).is_none() { names.strips.push(s.clone()) } }
         let lines = named_lines(names, r.changes)
-        let what = if lines.len() == 0 || ops.contains("undo") || ops.contains("redo") { std.text.join([op_words(o) for o in ops], ", ") } else { "${std.text.join(lines.slice(0, std.num.min(lines.len(), 4)), ". ")}${if lines.len() > 4 { " y ${lines.len() - 4} cambios más" } else { "" }}" }
+        let what = if lines.len() == 0 || ops.contains("undo") || ops.contains("redo") { std.text.join([op_words(o) for o in ops], ", ") } else { "${std.text.join([short_line(x, lines.len() == 1) for x in lines.slice(0, std.num.min(lines.len(), 4))], ". ")}${if lines.len() > 4 { " y ${lines.len() - 4} cambios más" } else { "" }}" }
         c.noted(if note == "" { what } else { "$note. $what" })
     }
     r

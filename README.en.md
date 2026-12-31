@@ -18,7 +18,7 @@ An open source recording studio (DAW) that you can change to fit the way you wor
 - 35 built-in effects, including Carrete, a 3D tape machine, a 3D rack of nine studio machines, and two 3D drum machines with a step sequencer (Tamborazo 16 and Voltaje 16), plus LUFS metering and a mastering assistant.
 - Audio Units from other makers, each in its own process.
 - Mixing and headphone mixes from a phone's browser.
-- A command line tool and an MCP server. An assistant's proposals wait for a person to approve them.
+- A command line tool and an MCP server. An assistant can hear the mix in numbers without exporting it. Its changes wait for approval, unless a person turns on AI control in the window, which starts off in every session.
 
 ## Build it
 
@@ -33,7 +33,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 ```
 
 ```bash
-blood build bdaw_app.main -o build/openstudio && python3 tools/make_app.py && open build/OpenStudio.app
+blood build bdaw_app.main -o build/openstudio && blood build bdaw_app.ctl.main -o build/openstudioctl && python3 tools/make_app.py && open build/OpenStudio.app
 ```
 
 Run the tests with `blood test`. The internal packages keep the short name `bdaw`, from the project's first name, Blood DAW.

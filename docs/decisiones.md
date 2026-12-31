@@ -12,8 +12,8 @@
 | 8 | Página solo en esta computadora por defecto | No hay cifrado confiable todavía | En H2 |
 | 9 | Diagnóstico de silencio con reglas, sin modelo | Funciona sin internet ni pago | |
 | 10 | Cada plugin en su proceso | Una falla no tumba el estudio | Medido: cuatro plugins en fila a 64 muestras, 0 bloques tarde y 85 µs de máximo |
-| 11 | MCP con 4 herramientas: buscar, consultar, diagnosticar y proponer | 425 tokens contra 957 con una herramienta por orden, contados en el caso de los 24 envíos | Con la prueba de tareas en un modelo real |
-| 12 | Un asistente por MCP nunca aplica. La persona aprueba en la ventana | Un nombre de pista malicioso no puede cambiar la mezcla | |
+| 11 | MCP con pocas herramientas generales, no una por orden: buscar, consultar, diagnosticar, escuchar, proponer, aplicar y trabajos | Un catálogo corto, y una orden nueva no agrega herramientas | Con la prueba de tareas en un modelo real |
+| 12 | Un asistente por MCP empieza sin poder aplicar: propone y la persona aprueba en la ventana. Ver la 48 | Un nombre de pista malicioso no puede cambiar la mezcla | |
 | 13 | La terminal usa un puerto propio en esta computadora y una clave nueva en cada arranque | Compartir la página en la red nunca comparte la terminal | Cambiar a socket Unix si Blood lo permite |
 | 14 | Ventana con la organización de Logic Pro (inspector, pistas, mezclador, transporte) y diseño propio | Quien viene de otro estudio la reconoce. No se copian íconos ni gráficos: los íconos se dibujan en `parts.blood` | |
 | 15 | Un músico solo mueve los envíos a su mezcla y el volumen de ella, y solo escucha esa | La regla vive en el registro de órdenes, no en la página | |
@@ -48,12 +48,16 @@
 | 44 | Las cajas de ritmos son efectos de la cadena que suman su sonido, con sus patrones guardados como parámetros | Se deshacen, se comparan, se exportan y se mueven desde el celular igual que todo lo demás | Cuando haya MIDI: podrán recibir notas |
 | 45 | Las cajas de ritmos no llevan grabaciones, y su nombre, frente, colores, kits y ritmos son nuestros. Los 16 pasos son de un solo color | El repositorio es público. La secuencia de colores rojo, naranja, amarillo y blanco de otra máquina es [una marca solicitada](https://cdm.link/roland-303-808-trademarks/) | |
 | 46 | La red local se abre con un interruptor de la ventana, apagado en cada sesión, en una segunda entrada aparte de la de esta computadora | Abrirla es un acto claro de la persona, y cerrarla corta al momento a quien entró por ahí | Cuando la conexión vaya cifrada |
+| 48 | «Control de la IA» deja que el asistente aplique, grabe, masterice, importe y exporte sin preguntar. Lo enciende una persona en la ventana, empieza apagado en cada sesión y ninguna orden puede encenderlo | La persona decide cuándo soltar el control. Lo que cambia en la mezcla se deshace, queda en una lista, y el asistente solo deshace lo suyo | Si hace falta un permiso por canal o por tipo de cambio |
+| 49 | La IA oye con medidas hechas dentro del programa, sobre la mezcla calculada aparte: volumen, espectro, picos, estéreo, ruido, daños y choques entre pistas | No hay que exportar ni detener la música, y el modelo recibe números cortos en vez de audio | Si un modelo puede oír audio directo a buen costo |
 
 **Límite de la 20:** si el programa se cierra a la fuerza, la salida se queda con la frecuencia de la sesión.
 
 **Límite de la 15:** los cambios del músico entran al mismo historial, así que Deshacer del ingeniero también los puede quitar.
 
 **Límite de la 12:** un asistente que además puede correr comandos en tu terminal puede usar `openstudioctl do`, igual que cualquier programa tuyo.
+
+**Límite de la 48:** con el control encendido, un nombre malicioso podría confundir al modelo. Los nombres viajan entre comillas y marcados como datos, pero eso reduce el riesgo, no lo quita. Con el control apagado no puede cambiar nada. La IA no maneja los parámetros internos de los plugins de otros fabricantes (decisión 39), los celulares, el Wi-Fi, los dispositivos de audio ni abre o cierra sesiones.
 
 ## Decisiones abiertas
 

@@ -1250,6 +1250,8 @@ pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared
         })
         d.look(live, door)
     } else if ask == "ia" {
+        // Pictures show no folder of whoever takes them.
+        d.home = "/Applications/OpenStudio.app/Contents/MacOS"
         // For the full test and for pictures: what a person does to let an assistant work.
         d.act(live, door, .Aide)
         d.act(live, door, .Trust { on: true })
