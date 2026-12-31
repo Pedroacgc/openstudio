@@ -135,6 +135,18 @@ Arrastra en la franja de arriba de la regla para marcar el **ciclo**, y en la de
 
 Lo grabado se adelanta lo que tardan los efectos y el aparato. En un dispositivo virtual el error fue de 0 muestras. **Falta medirlo con una interfaz real.**
 
+## Traer audios
+
+![Soltar audios](docs/img/soltar.png)
+
+Jala uno o varios audios desde Finder a la ventana. Una línea marca dónde van a empezar, ajustada al compás si el imán está encendido (N).
+
+- **Sobre una pista:** el audio queda ahí. Si son varios, el primero va en esa pista y cada uno de los demás en una pista nueva, todos en el mismo momento.
+- **En el espacio vacío o sobre una pista protegida:** cada audio crea su pista.
+- **Fuera de las pistas**, por ejemplo sobre la mezcladora: pistas nuevas desde el inicio, igual que con Cmd I.
+
+Una pista vacía se hace estéreo si el audio lo es. Una pista mono que ya tiene regiones se queda mono y el audio entra mezclado a un canal. Los archivos se copian a la sesión y un solo Cmd Z quita todo lo que soltaste.
+
 ## Automatización
 
 ![Curvas](docs/img/curvas.png)

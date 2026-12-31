@@ -1,0 +1,103 @@
+/// Audio files dragged from Finder: where they would land, how that looks and what is asked when they
+/// are let go. The window side is in `native/drop.m`.
+namespace bdaw_app
+
+/// Files over the window: how many, the pointer in points, the size of the window, and
+/// turns since they were let go.
+pub struct Visit { n: u64, x: f32, y: f32, w: f32, h: f32, landed: u64 = 0 }
+
+/// Where files would land: an existing track or a new one (empty), and the sample.
+pub struct Landing { pub strip: str, pub at: u64 }
+
+/// Outside the tracks, files make new tracks from the start, like the button to import.
+pub fn Desk.landing(d: Desk, q: Visit) -> Landing {
+    let f = frame_of(d, q.w, q.h)
+    let (top, low) = (f.top + ruler_h(d), q.h - f.mixer - f.foot)
+    let from = f.inspect + f.head
+    let covered = d.lens.id > 0 || d.browse != "" || d.help || d.naming.is_some() || (f.single && d.tab)
+    if covered || q.x < f.inspect || q.x > f.inspect + f.work || q.y < f.top || q.y > low { return Landing { strip: "", at: 0 } }
+    let s = span_of(d, std.f32.max(60.0, f.work - f.head))
+    // Over the head of a track, from the start.
+    let secs = if q.x < from { 0.0f64 } else { snapped(d, s.per, (s.left + (q.x - from) / s.per).to_f64()) }
+    // A protected track does not change, so the files go to a new one.
+    let strip = if d.s.mix.find(d.over) is .Some(i) { if d.s.mix.strips[i].kind == "track" && !d.s.mix.strips[i].locked && q.y > top { d.over.clone() } else { "" } } else { "" }
+    Landing { strip, at: std.f64.round(secs * d.s.rate.to_f64()).to_u64() }
+}
+
+/// Follows the files over the window. Once let go, waits for the last move to reach the tracks: two turns, or
+/// some more while no track has answered, because there may be none there.
+pub fn Desk.receive(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>) needs { Audio } {
+    let q: Vec<f32> = Vec.filled(5, 0.0)
+    let phase = Audio.drop_look(mut q)
+    if phase == 0 { d.visit = .None; d.over = ""; return }
+    let had = if d.visit is .Some(v) { v.landed } else { 0 }
+    let v = Visit { n: q[4].to_u64(), x: q[0], y: q[1], w: q[2], h: q[3], landed: if phase == 2 { had + 1 } else { 0 } }
+    d.visit = .Some(v.clone())
+    if v.landed < 3 || (d.over == "" && v.landed < 8) { return }
+    let to = d.landing(v)
+    let buf: Vec<u8> = Vec.filled(1 << 20, 0)
+    let n = Audio.drop_take(mut buf)
+    d.visit = .None
+    d.over = ""
+    let text = std.text.from_utf8_slice(buf[0..n]) ?? ""
+    let files: Vec<str> = [x.clone() for x in text.split("\n") if x != ""]
+    if files.len() == 0 { d.said = "No se pudieron leer esos archivos"; d.said_at = Audio.now(); return }
+    std.sync.Shared.with_mutex(live, { mut c => c.jobs.push(Job { kind: "import", text: files[0].clone(), files: files.clone(), strip: to.strip.clone(), at: to.at }) })
+}
+
+/// While something is dragged from another program the system does not say that the mouse moves. The tracks
+/// need it to know which one is under the hand, also after scrolling.
+pub fn Desk.trail(d: Desk, mut w: ui.Window) needs { ui.WindowHost } {
+    if d.visit is .Some(q) { let _ = w.post_event(ui.engine.EV_MOVE, 0, (q.x * SUB).to_i32(), (q.y * SUB).to_i32()) }
+}
+/// The toolkit counts sixteenths of a point.
+const SUB: f32 = 16.0
+
+/// `--check "soltar X Y FILES"` drags files, one per line, to a point of the window and lets go; `flotar`
+/// keeps them in the air. For tests and pictures: nobody is at the mouse.
+priv fn rehearse(ask: str, turn: u64) needs { Audio } {
+    if turn != 30 && turn != 50 { return }
+    let w = ask.split(" ")
+    if w.len() < 4 || (w[0] != "soltar" && w[0] != "flotar") || (turn == 50 && w[0] == "flotar") { return }
+    let skip = w[0].len() + w[1].len() + w[2].len() + 3
+    let x = (std.num.parse_f64(w[1]) ?? 0.0).to_f32()
+    let y = (std.num.parse_f64(w[2]) ?? 0.0).to_f32()
+    provide { std.mem.Arena } {
+        let .Ok(p) = (try std.ffi.CStr.from_str(ask[skip..ask.len()])) else { return }
+        let _ = Audio.drop_fake(p, x, y, if turn == 50 { 1 } else { 0 })
+    }
+}
+
+/// What will happen if the files are let go here.
+pub fn Desk.landing_words(d: Desk, q: Visit, to: Landing) -> str {
+    let beats = to.at.to_f64() / d.s.rate.to_f64() * d.s.mix.bpm / 60.0 + 0.00001
+    let place = "compás ${bar_words(d, std.f64.floor(beats))}"
+    if to.strip == "" { return if q.n == 1 { "Pista nueva, $place" } else { "${q.n} pistas nuevas, $place" } }
+    let name = name_in(d.s.mix, to.strip)
+    if q.n == 1 { "$name, $place" } else if q.n == 2 { "$name y 1 pista nueva, $place" } else { "$name y ${q.n - 1} pistas nuevas, $place" }
+}
+
+/// On the track where files would land: a line where the audio will start and a tag that says it with words.
+/// Nothing is drawn over the tracks, because what lies on top would hide them from the pointer.
+priv fn mark_landing(d: Desk, q: Visit, to: Landing, s: Span, lane_w: f32, lane_h: f32, mut v: ui.View<Msg>) {
+    let x = (to.at.to_f32() / d.s.rate.to_f32() - s.left) * s.per
+    let text = d.landing_words(q, to)
+    let w = std.f32.min(lane_w - 12.0, 26.0 + 7.0 * text.len().to_f32())
+    let at = std.f32.max(6.0, std.f32.min(x + 8.0, lane_w - w - 6.0))
+    let _ = v.paint_rect(block(x - 1.0, 0.0, 2.0, lane_h, rgb(CAP), 0.0))
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: at, y: lane_h / 2.0 - 14.0, w, h: 28.0 }, fill: rgb(0x30312D), radius: 8.0, border_w: 1.5, border_color: rgb(CAP) })
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect { x: at + 12.0, y: lane_h / 2.0 - 8.0, w: w - 20.0, h: 16.0 }, color: rgb(INK), font: face(12.0, ui.FACE_MEDIUM) })
+}
+
+/// Under the last track, the place of the one that would be made.
+priv fn draw_new_lane(d: Desk, f: Frame, q: Visit, to: Landing, s: Span, lane_w: f32, lane_h: f32, mut v: ui.View<Msg>) {
+    v.row_ix(990000, ui.Box { h: .Fixed { pt: lane_h } }) { mut v =>
+        v.row("head", ui.Box { w: .Fixed { pt: f.head }, h: .Fill, align: .Center, gap: 9.0, pad: ui.Insets.xy(13.0, 0.0), style: panel(mut v, DECK) }) { mut v =>
+            let _ = v.paint_rect(block(0.0, 0.0, 3.0, lane_h - 1.0, rgb(CAP), 0.0))
+            icon(mut v, "i", .Plus, 18.0, 20.0, 28.0, rgb(CAP))
+            v.text_box("n", if q.n == 1 { "Pista nueva" } else { "${q.n} pistas nuevas" }, .Fill, .Fixed { pt: 16.0 }, words(mut v, 13.0, INK, ui.FACE_MEDIUM))
+        }
+        v.stack("lane", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(rgb(AIMED)) }) }) { mut v => mark_landing(d, q, to, s, lane_w, lane_h, mut v) }
+    }
+}
+const AIMED: u32 = 0x2B3034

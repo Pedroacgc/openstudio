@@ -573,6 +573,18 @@ priv fn stretch_of(op: Op, was: Stretch, what: str) -> Stretch fails { Refused }
     s
 }
 
+/// Regions of files just brought in. With `keep`, undoing takes them away on their own; without it, they
+/// belong to the last change, such as the one that made their tracks.
+pub fn Studio.place(mut st: Studio, move clips: Vec<Clip>, keep: bool) {
+    if keep {
+        if st.undo.len() >= KEEP_UNDO { drop_at(mut st.undo, 0) }
+        st.undo.push(st.session.mix.clone())
+        st.redo.clear()
+        st.gesture = ""
+    }
+    for c in move clips { st.put_clip(move c) }
+}
+
 /// A region of a file just brought in, on a strip of the last change: undoing it takes both away.
 pub fn Studio.put_clip(mut st: Studio, move c: Clip) {
     st.session.files.push(c.file.clone())

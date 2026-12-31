@@ -47,6 +47,7 @@
 | 43 | Las superficies siguen planas, ahora en carbón cálido. El amarillo claro marca lo que está encendido, el naranja la acción principal y cada pista tiene su color. El logo son cuatro teclas en los primeros cuatro colores de pista (`site/icono.svg`, `mark` en `app/parts.blood`) | El estudio debe sentirse como un lugar creativo, y es la misma identidad de su hermano web en 3D | Si los colores cansan la vista en sesiones largas |
 | 44 | Las cajas de ritmos son efectos de la cadena que suman su sonido, con sus patrones guardados como parámetros | Se deshacen, se comparan, se exportan y se mueven desde el celular igual que todo lo demás | Cuando haya MIDI: podrán recibir notas |
 | 45 | Las cajas de ritmos no llevan grabaciones, y su nombre, frente, colores, kits y ritmos son nuestros. Los 16 pasos son de un solo color | El repositorio es público. La secuencia de colores rojo, naranja, amarillo y blanco de otra máquina es [una marca solicitada](https://cdm.link/roland-303-808-trademarks/) | |
+| 47 | Los audios de Finder los recibe la vista de la ventana desde `app/native/drop.m`, porque el toolkit no avisa de archivos soltados. Varios audios van uno por pista, en el mismo momento | Sirve para traer las pistas separadas de una canción de una vez | Si el toolkit agrega soltar archivos, o si se pide ponerlos uno tras otro |
 
 **Límite de la 20:** si el programa se cierra a la fuerza, la salida se queda con la frecuencia de la sesión.
 

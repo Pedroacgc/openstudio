@@ -421,3 +421,27 @@ test "the shapes of the rack are whole" {
         for x in s.1.v { assert std.f32.is_finite(x) }
     }
 }
+
+test "files over a track tell which one it is, and the tag about them does not get in the way" {
+    let d = with_region()
+    d.inspect = false
+    d.mixer = false
+    d.visit = .Some(bdaw_app.Visit { n: 1, x: 700.0, y: 150.0, w: 1180.0, h: 720.0 })
+    let got = on_lane(d, [.Move { x: 300.0, y: 40.0 }])
+    assert got.len() == 1 && got[0] == bdaw_app.Msg.Over { strip: "voz" }
+}
+
+test "files land on the beat of the track under them, or make new tracks from the start" {
+    let d = with_region()
+    let q = bdaw_app.Visit { n: 1, x: 264.0 + 262.0 + 304.0, y: 150.0, w: 1180.0, h: 720.0 }
+    d.over = "voz"
+    let a = d.landing(q)
+    // 3.04 s is nearest to the beat at 3 s.
+    assert a.strip == "voz" && a.at == 3 * 48000 && d.landing_words(q, a) == "Voz, compás 2.3"
+    d.s.mix.strips[0].locked = true
+    assert d.landing(q).strip == "" && d.landing(q).at == 3 * 48000
+    d.s.mix.strips[0].locked = false
+    // Over the head of the track, and over the bar on top.
+    assert d.landing(bdaw_app.Visit { x: 300.0, ..q }).at == 0 && d.landing(bdaw_app.Visit { x: 300.0, ..q }).strip == "voz"
+    assert d.landing(bdaw_app.Visit { y: 20.0, ..q }).strip == "" && d.landing(bdaw_app.Visit { y: 20.0, ..q }).at == 0
+}
