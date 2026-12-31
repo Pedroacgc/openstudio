@@ -567,9 +567,6 @@ priv fn Studio.execute(mut st: Studio, who: Actor, req: Request, move ops: Vec<O
 
 priv fn one_more(t: Streak, who: str) -> Streak { Streak { who: who.clone(), n: if t.who == who { t.n + 1 } else { 1 } } }
 
-/// The last change was made by a helper for `who`, so it counts as theirs.
-pub fn Studio.claim(mut st: Studio, helpers: Vec<str>, who: str) { if helpers.contains(st.tail.who) { st.tail.who = who.clone() } }
-
 /// Remembers the mix, to go back to it whatever an assistant does.
 pub fn Studio.remember(mut st: Studio) { st.mark = .Some(st.session.mix.clone()) }
 
@@ -622,6 +619,20 @@ priv fn stretch_of(op: Op, was: Stretch, what: str) -> Stretch fails { Refused }
     if a.on is .Some(on) { s.on = on }
     if s.on && s.to <= s.from { fail no("needs_value", "Falta el tramo: pos y frames") }
     s
+}
+
+/// Regions of files just brought in. With `keep`, undoing takes them away on their own; without it, they
+/// belong to the last change, such as the one that made their tracks.
+pub fn Studio.place(mut st: Studio, move clips: Vec<Clip>, keep: bool, who: str) {
+    if keep {
+        if st.undo.len() >= KEEP_UNDO { drop_at(mut st.undo, 0) }
+        st.undo.push(st.session.mix.clone())
+        st.redo.clear()
+        st.tail = one_more(st.tail, who)
+        st.ahead = Streak {}
+        st.gesture = ""
+    }
+    for c in move clips { st.put_clip(move c) }
 }
 
 /// A region of a file just brought in, on a strip of the last change: undoing it takes both away.

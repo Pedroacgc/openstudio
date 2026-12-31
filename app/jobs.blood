@@ -9,7 +9,9 @@ pub struct Job { pub kind: str, pub text: str = "", pub strip: str = "", pub goa
     /// Its number, and whether an assistant asked for it.
     pub id: u64 = 0, pub aide: bool = false
     /// For `hear`: which channels, from and to which second, and whether before their effects.
-    pub strips: Vec<str> = [], pub from: f64 = 0.0, pub to: f64 = 0.0, pub raw: bool = false }
+    pub strips: Vec<str> = [], pub from: f64 = 0.0, pub to: f64 = 0.0, pub raw: bool = false
+    /// For `import`: files let go on the window, all of them from sample `at`, the first one on track `strip`.
+    pub files: Vec<str> = [], pub at: u64 = 0 }
 
 /// Follows the loudness of the main output.
 pub fn listen_master(live: std.sync.Shared<std.sync.Mutex<Core>>) needs { Audio, std.sys.Clock } {
@@ -64,7 +66,7 @@ pub fn worker(live: std.sync.Shared<std.sync.Mutex<Core>>, home: str) needs { Au
                 let ok = c.trouble == ""
                 c.finish(j, ok, if !ok { c.trouble } else if said == "" { "Listo" } else { said })
                 c.working = 0
-                if j.aide && ok && j.kind != "master" { c.studio.claim(["archivo", "tono"], "asistente"); c.noted(said) }
+                if j.aide && ok && j.kind != "master" { c.noted(said) }
             })
             std.sync.Shared.with_mutex(live, { mut c => if c.trouble != "" { c.notes.push(c.trouble.clone()); c.trouble = ""; c.doing = ""; c.done = 0.0; return }; c.doing = ""; c.done = 0.0; if said != "" { c.notes.push(said.clone()) } })
         }
@@ -73,6 +75,15 @@ pub fn worker(live: std.sync.Shared<std.sync.Mutex<Core>>, home: str) needs { Au
 }
 
 priv fn blame(live: std.sync.Shared<std.sync.Mutex<Core>>, why: str) { std.sync.Shared.with_mutex(live, { mut c => c.trouble = why.clone() }) }
+
+/// Ends a job that could not be done: whoever asked for it, and the window, get to know why.
+priv fn stop(live: std.sync.Shared<std.sync.Mutex<Core>>, why: str) -> str {
+    std.sync.Shared.with_mutex(live, { mut c => if c.trouble == "" { c.trouble = why.clone() } })
+    ""
+}
+
+/// Whose change it is. An assistant may only undo what carries its name, so a person's never does.
+priv fn helper(j: Job, person: str) -> str { if j.aide { "asistente" } else { person.clone() } }
 
 priv fn progress(live: std.sync.Shared<std.sync.Mutex<Core>>, x: f64) -> bool { std.sync.Shared.with_mutex(live, { mut c => c.done = x; c.running }) }
 
@@ -244,7 +255,7 @@ priv fn cut_part(x: (Vec<f32>, Vec<f32>), j: Job, y: bdaw.Stretch) -> (u64, u64)
 priv fn export_mix(live: std.sync.Shared<std.sync.Mutex<Core>>, dir: str, j: Job) -> str needs { Audio, std.sys.Clock, std.sys.Fs } {
     let (s, refs) = snapshot(live)
     let cycle = s.cues.cycle
-    if j.part && cycle.to <= cycle.from { return "Primero marca un ciclo en la regla" }
+    if j.part && cycle.to <= cycle.from { return stop(live, "Primero marca un ciclo en la regla") }
     let ext = match j.format { "aac" => "m4a", "flac" => "flac", _ => "wav" }
     let base = "$dir/mezclas"
     let k: u64 = 1
@@ -256,14 +267,14 @@ priv fn export_mix(live: std.sync.Shared<std.sync.Mutex<Core>>, dir: str, j: Job
         } else { while std.sys.Fs.exists("$base/mezcla-$k.wav")? || std.sys.Fs.exists("$base/mezcla-$k.flac")? || std.sys.Fs.exists("$base/mezcla-$k.m4a")? { k += 1 } }
         true
     } catch { std.sys.IoError { .. } => false }
-    if !ready { return "No se pudo escribir en la carpeta de la sesión. Revisa el espacio en disco" }
+    if !ready { return stop(live, "No se pudo escribir en la carpeta de la sesión. Revisa el espacio en disco") }
     if j.apart { return export_apart(live, s, refs, "$base/pistas-$k", ext, j) }
-    let .Some(x) = play_all(live, s, refs, [], 0.0, 0.9) else { return "No hay nada que exportar" }
+    let .Some(x) = play_all(live, s, refs, [], 0.0, 0.9) else { return stop(live, "No hay nada que exportar") }
     let (a, b) = cut_part(x, j, cycle)
-    if b <= a { return "En ese tramo no hay nada" }
+    if b <= a { return stop(live, "En ese tramo no hay nada") }
     let m = bdaw.Loudness.new(s.rate)
     m.add(x.0.slice(a, b), x.1.slice(a, b))
-    if !write_song("$base/mezcla-$k.$ext", x.0[a..b], x.1[a..b], s.rate, j) { return "No se pudo guardar la mezcla. Revisa el espacio en disco" }
+    if !write_song("$base/mezcla-$k.$ext", x.0[a..b], x.1[a..b], s.rate, j) { return stop(live, "No se pudo guardar la mezcla. Revisa el espacio en disco") }
     "Mezcla guardada en $base/mezcla-$k.$ext: ${loud_words(m.report())}"
 }
 
@@ -281,13 +292,13 @@ priv fn export_apart(live: std.sync.Shared<std.sync.Mutex<Core>>, s: bdaw.Sessio
         let next = std.num.min(want.len(), at + most)
         let taps: Vec<str> = ["master"]
         for q in want.slice(at, next) { taps.push(q.0.clone()) }
-        let .Some(all) = play_taps(live, s, refs, [], taps, at.to_f64() / want.len().to_f64(), next.to_f64() / want.len().to_f64(), 0) else { return "No hay nada que exportar" }
+        let .Some(all) = play_taps(live, s, refs, [], taps, at.to_f64() / want.len().to_f64(), next.to_f64() / want.len().to_f64(), 0) else { return stop(live, "No hay nada que exportar") }
         for t in 1..taps.len() {
             let (a, b) = cut_part(all[t], j, s.cues.cycle)
             let top: f32 = 0.0
             for i in a..b { top = std.f32.max(top, std.f32.max(all[t].0[i].abs(), all[t].1[i].abs())) }
             if top < 0.000001 { continue }
-            if !write_song("$into/${want[at + t - 1].1}.$ext", all[t].0[a..b], all[t].1[a..b], s.rate, j) { return "Solo se guardaron $made pistas. Revisa el espacio en disco" }
+            if !write_song("$into/${want[at + t - 1].1}.$ext", all[t].0[a..b], all[t].1[a..b], s.rate, j) { return stop(live, "Solo se guardaron $made pistas. Revisa el espacio en disco") }
             made += 1
         }
         at = next
@@ -295,14 +306,18 @@ priv fn export_apart(live: std.sync.Shared<std.sync.Mutex<Core>>, s: bdaw.Sessio
     if made == 0 { "Ninguna pista suena en ese tramo" } else if made == 1 { "1 pista guardada en $into" } else { "$made pistas guardadas en $into" }
 }
 
-priv fn bring_in(live: std.sync.Shared<std.sync.Mutex<Core>>, dir: str, j: Job) -> str needs { Audio, std.sys.Clock, std.sys.Fs } {
-    let rate = std.sync.Shared.with_mutex(live, { c => c.studio.session.rate })
-    let .Some(x) = read_audio(j.text, rate) else { return "No se pudo leer ${j.text}" }
-    let parts = j.text.split("/")
+/// A file copied into the session.
+priv struct Brought { file: str, name: str, frames: u64, sides: u64 }
+
+/// Copies a sound into the session as mono or stereo, or says why not. `fold` mixes two sides into one.
+priv fn copy_in(dir: str, path: str, rate: u64, fold: bool) -> std.Result<Brought, str> needs { Audio, std.sys.Fs } {
+    let .Some(x) = read_audio(path, rate) else { return .Err("No se pudo leer $path") }
+    let parts = path.split("/")
     let whole = parts[parts.len() - 1].clone()
     let dot = whole.find(".") ?? whole.len()
-    let name = if whole.len() > 40 { "Audio" } else { whole[0..dot].clone() }
-    let sides: u64 = if x.2 > 1 { 2 } else { 1 }
+    let name = if whole.len() > 40 || dot == 0 { "Audio" } else { whole[0..dot].clone() }
+    let sides: u64 = if x.2 > 1 && !fold { 2 } else { 1 }
+    if x.2 > 1 && fold { for i in 0..x.0.len() { x.0[i] = (x.0[i] + x.1[i]) * 0.5 } }
     let file = try {
         let k: u64 = 1
         while std.sys.Fs.exists("$dir/audio/importado-$k.wav")? || std.sys.Fs.exists("$dir/audio/importado-$k-1.wav")? { k += 1 }
@@ -316,61 +331,107 @@ priv fn bring_in(live: std.sync.Shared<std.sync.Mutex<Core>>, dir: str, j: Job) 
         std.sys.Fs.write_atomic("$dir/$f", b)?
         f
     } catch { std.sys.IoError { .. } => "" }
-    if file == "" { return "No se pudo copiar el audio a la sesión" }
+    if file == "" { return .Err("No se pudo copiar el audio a la sesión") }
+    .Ok(Brought { file, name, frames: x.0.len(), sides })
+}
+
+/// Brings files in as one change. The first one goes to track `j.strip` if it is there, the others to new tracks.
+priv fn bring_in(live: std.sync.Shared<std.sync.Mutex<Core>>, dir: str, j: Job) -> str needs { Audio, std.sys.Clock, std.sys.Fs } {
+    // A track with sound stays as it is, mono or stereo; an empty one becomes what the file is.
+    let (rate, fold) = std.sync.Shared.with_mutex(live, { c =>
+        let m = c.studio.session.mix
+        let full = m.clips.find_index({ k => k.strip == j.strip }).is_some() || m.takes.find_index({ k => k.strip == j.strip }).is_some() || c.studio.transport.rec > 0
+        (c.studio.session.rate, if m.find(j.strip) is .Some(i) { !m.strips[i].wide && full } else { false })
+    })
+    let files: Vec<str> = if j.files.len() > 0 { j.files.clone() } else { [j.text.clone()] }
+    let got: Vec<Brought> = []
+    let bad = ""
+    let first = false
+    for k in 0..files.len() {
+        if !progress(live, k.to_f64() / files.len().to_f64()) { return "" }
+        match copy_in(dir, files[k], rate, fold && k == 0) {
+            .Ok(x) => { if k == 0 { first = true }; got.push(x) }
+            .Err(why) => bad = why.clone()
+        }
+    }
+    if got.len() == 0 { return stop(live, bad) }
     let r = std.sync.Shared.with_mutex(live, { mut c =>
-        let ops: Vec<bdaw.Op> = [bdaw.Op { name: "strip_add", arguments: bdaw.Args { kind: "track", label: name.clone(), on: .Some(sides == 2) } }]
-        c.asked += 1
+        // The person may have taken the permission back while the file was read.
+        if j.aide && !c.free { return NO_PERMISSION.clone() }
+        for x in got { if !c.load(x.file) { return "No se pudo releer ${x.file}" } }
+        // Only the file that was meant for the track goes there, and only while the track can change.
+        let on = if first { if c.studio.session.mix.find(j.strip) is .Some(i) { if c.studio.session.mix.strips[i].locked { "" } else { j.strip.clone() } } else { "" } } else { "" }
+        let ops: Vec<bdaw.Op> = []
+        for k in 0..got.len() {
+            if k == 0 && on != "" { if c.studio.session.mix.find(on) is .Some(i) { if got[0].sides == 2 && !c.studio.session.mix.strips[i].wide { ops.push(bdaw.Op { name: "wide_set", arguments: bdaw.Args { targets: [on.clone()], on: .Some(true) } }) } } }
+            else { ops.push(bdaw.Op { name: "strip_add", arguments: bdaw.Args { kind: "track", label: got[k].name.clone(), on: .Some(got[k].sides == 2) } }) }
+        }
         let had: Vec<str> = [y.id.clone() for y in c.studio.session.mix.strips]
-        let got = c.handle(bdaw.Actor.owner("archivo"), bdaw.Request { request_id: "importar-${c.asked}", operations: ops })
-        if !got.ok { return got.message.clone() }
-        if !c.load(file) { return "No se pudo releer $file" }
-        let .Some(i) = c.studio.session.mix.strips.find_index({ y => !had.contains(y.id) }) else { return "No se encontró el canal nuevo" }
-        c.studio.session.mix.strips[i].monitor = false
-        let strip = c.studio.session.mix.strips[i].id.clone()
-        c.studio.put_clip(bdaw.Clip { id: "imp-$file", strip, take: 0, file: file.clone(), start: 0, frames: x.0.len(), name: name.clone() })
+        if ops.len() > 0 {
+            c.asked += 1
+            let done = c.handle(bdaw.Actor.owner(helper(j, "archivo")), bdaw.Request { request_id: "importar-${c.asked}", operations: ops.clone() })
+            if !done.ok { return done.message.clone() }
+        }
+        let homes: Vec<str> = if on != "" { [on.clone()] } else { [] }
+        for i in 0..c.studio.session.mix.strips.len() {
+            if had.contains(c.studio.session.mix.strips[i].id) { continue }
+            c.studio.session.mix.strips[i].monitor = false
+            homes.push(c.studio.session.mix.strips[i].id.clone())
+        }
+        if homes.len() != got.len() { return "No se encontró el canal nuevo" }
+        let clips: Vec<bdaw.Clip> = [bdaw.Clip { id: "imp-${got[k].file}", strip: homes[k].clone(), take: 0, file: got[k].file.clone(), start: j.at, frames: got[k].frames, name: got[k].name.clone() } for k in 0..got.len()]
+        c.studio.place(clips, ops.len() == 0, helper(j, "archivo"))
         c.dirty = true
         c.publish()
         ""
     })
-    if r == "" { "$name entró en una pista ${if sides == 2 { "estéreo" } else { "mono" }}" } else { r }
+    if r != "" { return stop(live, r) }
+    let what = if got.len() > 1 { "Entraron ${got.len()} audios" } else {
+        let home = std.sync.Shared.with_mutex(live, { c => if c.studio.session.mix.find(j.strip) is .Some(i) { c.studio.session.mix.strips[i].name.clone() } else { "" } })
+        if home != "" && first { "${got[0].name} entró en $home${if fold { ", en mono" } else { "" }}" } else { "${got[0].name} entró en una pista ${if got[0].sides == 2 { "estéreo" } else { "mono" }}" }
+    }
+    if bad != "" { "$what. $bad" } else { what }
 }
 
 /// Gives the tone of a file to the effect that matches it.
 priv fn take_reference(live: std.sync.Shared<std.sync.Mutex<Core>>, j: Job) -> str needs { Audio, std.sys.Clock } {
     let rate = std.sync.Shared.with_mutex(live, { c => c.studio.session.rate })
-    let .Some(x) = read_audio(j.text, rate) else { return "No se pudo leer ${j.text}" }
+    let .Some(x) = read_audio(j.text, rate) else { return stop(live, "No se pudo leer ${j.text}") }
     let t = bdaw.tone_of(x.0, x.1, rate)
     std.sync.Shared.with_mutex(live, { mut c =>
-        let .Some(i) = c.studio.session.mix.find(j.strip) else { return "Ese canal ya no existe" }
+        if j.aide && !c.free { c.trouble = NO_PERMISSION.clone(); return "" }
+        let .Some(i) = c.studio.session.mix.find(j.strip) else { c.trouble = "Ese canal ya no existe"; return "" }
         let f = if c.studio.session.mix.fx_find(i, "match") is .Some(k) { c.studio.session.mix.strips[i].fx[k].clone() } else { bdaw.Fx.fresh("match") }
-        c.set_tone(j.strip, f, "r", t.bands)
+        let (ok, told) = c.set_tone(j.strip, f, "r", t.bands, helper(j, "tono"))
+        if !ok { c.trouble = told; return "" }
+        told
     })
 }
 
 /// Writes 32 levels into the matching effect, as one change that can be undone.
-pub fn Core.set_tone(mut c: Core, strip: str, f: bdaw.Fx, side: str, bands: Vec<f32>) -> str needs { Audio } {
+pub fn Core.set_tone(mut c: Core, strip: str, f: bdaw.Fx, side: str, bands: Vec<f32>, who: str) -> (bool, str) needs { Audio } {
     let y = f.clone()
     // Zero means not heard yet.
     for b in 0..32u64 { y = y.with("$side${b + 1}", std.f64.min(-0.01, std.f64.max(-120.0, std.f64.round(bands[b].to_f64() * 100.0) / 100.0))) }
     y = y.with("learn", 0.0)
     c.asked += 1
     let ops: Vec<bdaw.Op> = [bdaw.Op { name: "fx_load", arguments: bdaw.Args { targets: [strip.clone()], fx: if f.id == 0 { "match" } else { "match#${f.id}" }, chain: [bdaw.fx_code(y)] } }]
-    let r = c.handle(bdaw.Actor.owner("tono"), bdaw.Request { request_id: "tono-${c.asked}", operations: ops })
-    if !r.ok { r.message.clone() } else if side == "r" { "La referencia ya está en Igualar tono" } else { "Igualar tono ya conoce esta mezcla" }
+    let r = c.handle(bdaw.Actor.owner(who), bdaw.Request { request_id: "tono-${c.asked}", operations: ops })
+    (r.ok, if !r.ok { r.message.clone() } else if side == "r" { "La referencia ya está en Igualar tono" } else { "Igualar tono ya conoce esta mezcla" })
 }
 
 /// Hears the whole mix without its master chain, prepares one, checks what comes out and proposes it.
 priv fn prepare_master(live: std.sync.Shared<std.sync.Mutex<Core>>, j: Job) -> str needs { Audio, std.sys.Clock } {
     let (s, refs) = snapshot(live)
     let revision = s.revision
-    let .Some(m) = s.mix.find("master") else { return "No hay salida principal" }
+    let .Some(m) = s.mix.find("master") else { return stop(live, "No hay salida principal") }
     s.mix.strips[m].fx = []
     s.mix.strips[m].db = 0.0
-    let .Some(x) = play_all(live, s, refs, [], 0.0, 0.4) else { return "No hay nada que masterizar" }
+    let .Some(x) = play_all(live, s, refs, [], 0.0, 0.4) else { return stop(live, "No hay nada que masterizar") }
     let meter = bdaw.Loudness.new(s.rate)
     meter.add(x.0, x.1)
     let was = meter.report()
-    if was.whole < -69.0 { return "La mezcla está en silencio" }
+    if was.whole < -69.0 { return stop(live, "La mezcla está en silencio") }
     let (chain, why) = bdaw.master_chain(bdaw.tone_of(x.0, x.1, s.rate), was, j.tone)
     // The mix becomes two tracks of a small session that only has the chain.
     let t = bdaw.Session.starter("m", "m")
@@ -391,7 +452,7 @@ priv fn prepare_master(live: std.sync.Shared<std.sync.Mutex<Core>>, j: Job) -> s
         chain[last] = chain[last].with("gain", std.f64.round(std.f64.max(0.0, gain) * 10.0) / 10.0).with("out", std.f64.round(std.f64.min(0.0, gain) * 10.0) / 10.0)
         t.mix.strips[0].fx = chain.clone()
         let f = 0.4 + 0.15 * round.to_f64()
-        let .Some(y) = play_all(live, t, two, media, f, f + 0.15) else { return "No se pudo probar la cadena" }
+        let .Some(y) = play_all(live, t, two, media, f, f + 0.15) else { return stop(live, "No se pudo probar la cadena") }
         let check = bdaw.Loudness.new(s.rate)
         check.add(y.0, y.1)
         now = check.report()
@@ -400,16 +461,18 @@ priv fn prepare_master(live: std.sync.Shared<std.sync.Mutex<Core>>, j: Job) -> s
     let codes: Vec<str> = [bdaw.fx_code(f) for f in chain]
     let note = "Antes: ${loud_words(was)}. Después: ${loud_words(now)}. ${std.text.join(why, ". ")}."
     std.sync.Shared.with_mutex(live, { mut c =>
-        if c.studio.session.revision != revision { return "La mezcla cambió mientras la escuchaba. Pídelo otra vez" }
+        if c.studio.session.revision != revision { c.trouble = "La mezcla cambió mientras la escuchaba. Pídelo otra vez"; return "" }
         let ops: Vec<bdaw.Op> = [bdaw.Op { name: "chain_set", arguments: bdaw.Args { targets: ["master"], chain: codes.clone() } }]
         if c.studio.session.mix.strips[m].db != 0.0 { ops.push(bdaw.Op { name: "fader_set", arguments: bdaw.Args { targets: ["master"], db: .Some(0.0) } }) }
         // An assistant with permission puts it in place. Everybody else sees it first.
         if j.aide && c.free {
             let r = c.aide(bdaw.Request { request_id: "", operations: ops }, "Masterización")
-            return if r.ok { "Masterización aplicada. $note" } else { r.message.clone() }
+            if !r.ok { c.trouble = r.message.clone(); return "" }
+            return "Masterización aplicada. $note"
         }
         let r = c.propose(bdaw.Request { request_id: "", operations: ops }, note)
-        if r.ok { if j.aide { "Quedó como propuesta: la persona la aprueba en la ventana. $note" } else { "" } } else { r.text.clone() }
+        if !r.ok { c.trouble = r.text.clone(); return "" }
+        if j.aide { "Quedó como propuesta: la persona la aprueba en la ventana. $note" } else { "" }
     })
 }
 
@@ -435,7 +498,7 @@ priv fn load_own(live: std.sync.Shared<std.sync.Mutex<Core>>, home: str) needs {
 }
 priv fn keep_own(live: std.sync.Shared<std.sync.Mutex<Core>>, home: str, line: str) -> str needs { std.sys.Fs } {
     let k = line.find("|") ?? 0
-    if k == 0 || line.contains("\n") { return "El ajuste necesita un nombre sin saltos ni barras" }
+    if k == 0 || line.contains("\n") { return stop(live, "El ajuste necesita un nombre sin saltos ni barras") }
     let all = std.sync.Shared.with_mutex(live, { c => c.own.clone() })
     let code = line[k + 1..line.len()].clone()
     let kind = code[0..code.find(" ") ?? code.len()].clone()
@@ -443,7 +506,7 @@ priv fn keep_own(live: std.sync.Shared<std.sync.Mutex<Core>>, home: str, line: s
     all.retain { x => x.0 != line[0..k] || !(x.1 == kind || x.1.starts_with("$kind ")) }
     all.push((line[0..k].clone(), line[k + 1..line.len()].clone()))
     let ok = try { std.sys.Fs.write_atomic("$home/ajustes.txt", std.bytes.of_str("${std.text.join(["${x.0}|${x.1}" for x in all], "\n")}\n"))?; true } catch { _ => false }
-    if !ok { return "No se pudo guardar el ajuste" }
+    if !ok { return stop(live, "No se pudo guardar el ajuste") }
     std.sync.Shared.with_mutex(live, { mut c => c.own = all.clone() })
     "Ajuste guardado: ${line[0..k]}"
 }

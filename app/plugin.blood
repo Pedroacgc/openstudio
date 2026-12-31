@@ -996,7 +996,7 @@ pub fn Desk.act_fx(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, doo
             if d.lens.shown[0] < 1.0 { d.set_fx(live, id, [("learn", 0.0)], ""); d.said = "No escuchó suficiente. Reproduce la canción mientras aprende"; d.said_at = Audio.now(); return }
             let strip = d.s.mix.strips[p.0].id.clone()
             let bands = d.lens.shown[8..40].to_vec()
-            d.said = std.sync.Shared.with_mutex(live, { mut c => c.set_tone(strip, f, "a", bands) })
+            d.said = std.sync.Shared.with_mutex(live, { mut c => c.set_tone(strip, f, "a", bands, "tono").1.clone() })
             d.said_at = Audio.now()
         }
         .Reference { id } => if d.where_fx(id) is .Some(p) { let strip = d.s.mix.strips[p.0].id.clone(); std.sync.Shared.with_mutex(live, { mut c => c.jobs.push(Job { kind: "reference", strip: strip.clone() }) }) }
