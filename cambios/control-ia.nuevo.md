@@ -1,4 +1,0 @@
-- Control de la IA: con tu permiso, Claude mezcla, edita, graba, masteriza, importa y exporta. Se enciende en la ventana y empieza apagado en cada sesión.
-- La IA oye cada pista y la mezcla sin exportar: volumen, espectro, resonancias, estéreo, ruido, daños y pistas que chocan.
-- Lista de todo lo que hizo la IA, con un botón para volver la mezcla a como estaba.
-- Panel para conectar Claude copiando una sola línea.

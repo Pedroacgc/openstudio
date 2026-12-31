@@ -6,6 +6,28 @@ Lo que ya está en `main` y todavía no sale en una versión vive en [`cambios/`
 
 <!-- versiones -->
 
+## 0.3.0 · 30 de diciembre de 2026
+
+Todo esto se ha probado con sonido simulado, todavía no con una interfaz real ni de oído. Tampoco se ha probado el QR con un celular real por Wi-Fi.
+
+### Nuevo
+
+- Conecta un celular con un QR sin salir de la ventana: enciende «Acceso por Wi-Fi», elige el papel y escanea. Empieza apagado en cada sesión.
+- Lista de conectados con nombre, papel, qué escucha cada quien y desde cuándo, con un botón para quitar a uno o a todos.
+- Cada persona escribe su nombre en su celular y así aparece en el estudio.
+- Control de la IA: con tu permiso, Claude mezcla, edita, graba, masteriza, importa y exporta. Se enciende en la ventana y empieza apagado en cada sesión.
+- La IA oye cada pista y la mezcla sin exportar: volumen, espectro, resonancias, estéreo, ruido, daños y pistas que chocan.
+- Lista de todo lo que hizo la IA, con un botón para volver la mezcla a como estaba.
+- Panel para conectar Claude copiando una sola línea.
+- Cometa, un eco de cinta en el rack 3D: tres cabezas, repeticiones que se gastan y un resorte. Un cometa recorre la cinta y ves el resorte temblar.
+- Órbita, una bocina giratoria en el rack 3D: la trompeta y el tambor toman vuelo cada uno a su paso y abren a los lados lo que grabaste en mono.
+- Seis ajustes listos para Cometa y seis para Órbita.
+- Jala uno o varios audios desde Finder y suéltalos en la pista y el momento que quieras. Una línea marca dónde van a empezar; en el espacio vacío se crean pistas nuevas y todo se deshace con Cmd Z.
+
+### Mejoras
+
+- El panel del celular tiene un diseño nuevo, y el código se renueva solo mientras está abierto.
+
 ## 0.2.0 · 30 de diciembre de 2026
 
 El rack y las cajas de ritmos se han probado con sonido simulado, todavía no con una interfaz real ni comparados de oído.
