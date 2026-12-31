@@ -91,7 +91,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
             let _ = bdaw.render_block(p.ints, p.floats, media, input, n, mut transport, mut state, mut scratch, mut work, mut meters, mut hw, mut taps)
             t.push(bdaw_app.Audio.now() - was)
         }
-        show(if kind == "" { "Motor, sin equipos" } else if kind == "todos" { "Motor, los nueve" } else { "Motor, con ${bdaw.fx_name(kind)}" }, mut t)
+        show(if kind == "" { "Motor, sin equipos" } else if kind == "todos" { "Motor, todos juntos" } else { "Motor, con ${bdaw.fx_name(kind)}" }, mut t)
     } }
     0
 }

@@ -232,11 +232,11 @@ priv fn icon_fx(kind: str) -> Icon {
     match kind {
         "eq" => .Equal, "comp" => .Squeeze, "limit" => .Ceiling, "multi" => .Bands, "deess" => .Ess, "gate" => .Gate, "sat" => .Drive, "delay" => .Echo, "reverb" => .Room, "filter" => .Sweep
         "excite" => .Spark, "image" => .Wide, "impact" => .Hit, "lowend" => .Low, "shaper" => .Smooth, "stable" => .Balance, "match" => .Twin, "rebal" => .Parts, "tape" | "reel" => .Tape, "vinteq" => .Tube, "mod" => .Swirl
-        "bulbo" => .Tube, "relampago" => .Drive, "luciernaga" => .Spark, "pegamento" => .Squeeze, "trio" => .Bands, "horizonte" => .Wide, "techo" => .Ceiling, "testigo" => .Inspect, "umbral" => .Room
+        "bulbo" => .Tube, "relampago" => .Drive, "luciernaga" => .Spark, "pegamento" => .Squeeze, "trio" => .Bands, "horizonte" => .Wide, "techo" => .Ceiling, "testigo" => .Inspect, "umbral" => .Room, "cometa" => .Echo, "orbita" => .Swirl
         "util" => .Inspect, "tamborazo" | "volt" => .Drum, "au" => .Chip, _ => .Hush
     }
 }
-priv fn fx_hue(kind: str) -> u32 { match kind { "bulbo" => 0xD9C48E, "relampago" => 0xF0693A, "luciernaga" => 0x8CC9A4, "pegamento" => 0xA68BE0, "trio" => 0xE0A92C, "horizonte" => 0x6FC4E8, "techo" => 0xE4503F, "testigo" => 0x7FE0A0, "umbral" => 0xF0752A, _ => match bdaw.fx_family(kind) { "Tono" => 0x5FB8E0, "Dinámica" => 0xD8A24A, "Color" => 0xF2701C, "Espacio" => 0xB794EE, "Plugins" => 0xE58FA8, "Instrumentos" => 0x9CCB5A, _ => 0x46B9C4 } } }
+priv fn fx_hue(kind: str) -> u32 { match kind { "bulbo" => 0xD9C48E, "relampago" => 0xF0693A, "luciernaga" => 0x8CC9A4, "pegamento" => 0xA68BE0, "trio" => 0xE0A92C, "horizonte" => 0x6FC4E8, "techo" => 0xE4503F, "testigo" => 0x7FE0A0, "umbral" => 0xF0752A, "cometa" => 0xFF9A6A, "orbita" => 0xD98A4A, _ => match bdaw.fx_family(kind) { "Tono" => 0x5FB8E0, "Dinámica" => 0xD8A24A, "Color" => 0xF2701C, "Espacio" => 0xB794EE, "Plugins" => 0xE58FA8, "Instrumentos" => 0x9CCB5A, _ => 0x46B9C4 } } }
 
 /// Every effect, by family, with one line on what it is for.
 priv fn draw_browser(d: Desk, keys: Vec<Short>, strip: u64, mut v: ui.View<Msg>) {

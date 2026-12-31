@@ -1,0 +1,106 @@
+/// Measures Cometa and Órbita: where each echo lands, that repeats never run away, how far the pitch
+/// bends, how both rotors gain speed, and that neither changes how loud a part is.
+namespace bdaw
+
+priv fn bare() -> Fx { Fx.fresh("cometa").with("spring", 0.0).with("wow", 0.0).with("feed", 0.0).with("mix", 1.0).with("wide", 0.0) }
+priv fn click(n: u64) -> Vec<f32> { let x: Vec<f32> = Vec.filled(n, 0.0); x[0] = 0.5; x }
+/// Sample of the loudest value from `a` to `b`.
+priv fn crest(x: Vec<f32>, a: u64, b: u64) -> u64 { let k = a; for i in a..b { if x[i].abs() > x[k].abs() { k = i } }; k }
+
+test "each head of Cometa plays at its distance, alone or together" {
+    for h in 0..7u64 {
+        let b = Line.new([bare().with("time", 100.0).with("heads", h.to_f64())], 128)
+        let x = b.run(click(24064), click(24064)).0
+        for k in 0..3u64 {
+            let at = 4800 * (k + 1)
+            let got = crest(x, at - 1000, at + 1000)
+            if COMET_HEADS[h][k] > 0.5 { assert got >= at && got < at + 14 } else { assert x[got].abs() < 0.001 }
+        }
+    }
+}
+test "Cometa follows the tempo" {
+    // A beat of the line is half a second: an eighth is 12000 samples.
+    let b = Line.new([bare().with("sync", 4.0).with("heads", 0.0)], 128)
+    let x = b.run(click(24064), click(24064)).0
+    let at = crest(x, 100, 24000)
+    assert at >= 12000 && at < 12014
+}
+test "Cometa repeats for ever without growing past the tape" {
+    let f = Fx.fresh("cometa").with("feed", 1.2).with("heads", 6.0).with("spring", 1.0).with("mix", 1.0).with("time", 80.0)
+    let b = Line.new([f], 128)
+    let l = noise(0.5, 48000 * 12, 3)
+    let (x, y) = b.run(l, l)
+    let top = std.f64.max(top_of(x), top_of(y))
+    dbg("Cometa al máximo: pico $top")
+    assert std.f64.is_finite(top) && top < 6.0
+    // Without repeats it goes silent.
+    let c = Line.new([Fx.fresh("cometa").with("mix", 1.0)], 128)
+    let hit = click(48000 * 12)
+    assert loud(c.run(hit, hit).0, 48000 * 11, 48000 * 12 - 200) < -100.0
+}
+test "the echo of Cometa adds to the sound and leaves what came in alone" {
+    let l = sine(440.0, 0.2, 4736)
+    let b = Line.new([Fx.fresh("cometa").with("time", 200.0).with("heads", 0.0).with("spring", 0.0)], 128)
+    let x = b.run(l, l).0
+    for i in 0..x.len() { assert (x[i] - l[i]).abs() < 0.0001 }
+}
+test "the spring of Cometa rings for about a second and brings highs later" {
+    let b = Line.new([bare().with("spring", 1.0).with("time", 700.0).with("heads", 0.0)], 128)
+    let x = b.run(click(96000), click(96000)).0
+    let (a, z) = (loud(x, 2000, 7000), loud(x, 30000, 33000))
+    dbg("resorte: $a dB al principio, $z a 0.65 s")
+    assert a > -70.0 && z < a - 10.0 && z > a - 60.0
+}
+
+/// Farthest the pitch of a 3 kHz tone goes each way, in percent.
+priv fn bent_by(f: Fx, secs: u64) -> f64 {
+    let l = sine(3000.0, 0.1, 48000 * secs)
+    let b = Line.new([f.clone()], 128)
+    let x = b.run(l, l).0
+    let marks: Vec<f64> = []
+    for i in 9600..x.len() { if x[i - 1] <= 0.0 && x[i] > 0.0 { marks.push(i.to_f64() - x[i].to_f64() / (x[i] - x[i - 1]).to_f64()) } }
+    let worst = 0.0f64
+    let k: u64 = 20
+    while k < marks.len() { worst = std.f64.max(worst, (320.0 / (marks[k] - marks[k - 20]) - 1.0).abs() * 100.0); k += 5 }
+    worst
+}
+test "Órbita bends the pitch more the faster it turns, and not at all when it stands" {
+    let f = Fx.fresh("orbita").with("near", 0.0).with("drive", 0.0)
+    let (still, slow, fast) = (bent_by(f.with("speed", 2.0), 2), bent_by(f, 3), bent_by(f.with("speed", 1.0), 2))
+    dbg("Órbita, tono que se dobla: frenada $still, lenta $slow, rápida $fast %")
+    assert still < 0.05 && slow > 0.05 && slow < 0.6 && fast > 0.8 && fast < 3.0
+}
+test "the horn of Órbita gains speed before its drum" {
+    let f = Fx.fresh("orbita").with("speed", 2.0)
+    let b = Line.new([f], 128)
+    let q = noise(0.1, 48000, 5)
+    let _ = b.run(q, q)
+    assert b.show(0, ORBIT_FAST) == 0.0
+    b.floats[1 + R_HEAD + V0] = 1.0
+    let _ = b.run(q, q)
+    let (one, deep) = (b.show(0, ORBIT_FAST) / 6.6, b.show(0, ORBIT_DEEP) / (6.6 * 0.86))
+    dbg("Órbita, a 1 s: trompeta $one, tambor $deep")
+    assert one > 0.65 && one < 0.85 && deep > 0.2 && deep < 0.45
+}
+test "Órbita keeps the loudness, opens the sides and stays whole in mono" {
+    let l = noise(0.2, 48000 * 4, 9)
+    for s in [0.0f64, 1.0] {
+        let line = Line.new([Fx.fresh("orbita").with("speed", s)], 128)
+        let (x, y) = line.run(l, l)
+        let m: Vec<f32> = [(x[i] + y[i]) * 0.5 for i in 0..x.len()]
+        let (was, a, b, c) = (loud(l, 48000, 190000), loud(x, 48000, 190000), loud(y, 48000, 190000), loud(m, 48000, 190000))
+        dbg("Órbita: entra $was, salen $a y $b, en mono $c")
+        assert (a - was).abs() < 0.8 && (a - b).abs() < 0.7 && c > a - 4.5 && c < a - 0.2
+    }
+}
+test "both give the same sound whatever the size of the block" {
+    let l = noise(0.2, 48000, 11)
+    for kind in ["cometa", "orbita"] {
+        let (small, large) = (Line.new([Fx.fresh(kind)], 64), Line.new([Fx.fresh(kind)], 1000))
+        let (x, y) = (small.run(l, l).0, large.run(l, l).0)
+        let worst: f32 = 0.0
+        for i in 0..47000u64 { worst = std.f32.max(worst, (x[i] - y[i]).abs()) }
+        dbg("$kind, bloques de 64 y 1000: $worst")
+        assert worst < 0.002
+    }
+}

@@ -36,6 +36,8 @@ pub fn fx_presets(kind: str) -> Vec<(str, str)> {
         "techo" => "Streaming|push=4 ceiling=-1\nFuerte|push=9 ceiling=-0.8 style=2 release=80\nCuida la batería|push=6 style=1 release=160\nEntrega en 16 bits|push=4 ceiling=-0.3 dither=3"
         "testigo" => "Streaming, -14|goal=-14\nPodcast, -16|goal=-16\nTelevisión, -23|goal=-23\nClub, -9|goal=-9"
         "umbral" => "Trabajar bajito|dim=1\nRevisar en celular|speakers=2\nRevisar en mono|mono=1"
+        "cometa" => "Voz en el espacio|time=165 heads=3 feed=0.35 mix=0.26 spring=0.3 duck=0.35\nCorto y pegado|time=95 heads=0 feed=0.08 mix=0.25 spring=0 age=0.2\nLas tres cabezas|time=150 heads=6 feed=0.45 mix=0.35 wide=1\nCinta gastada|time=230 heads=5 feed=0.6 age=0.85 wow=0.7 drive=10 mix=0.35\nSolo resorte|heads=0 time=30 feed=0 spring=0.9 mix=0.25\nHasta perderse|time=280 heads=6 feed=1.02 age=0.6 wow=0.55 mix=0.4 duck=0.6"
+        "orbita" => "Órgano lento|speed=0\nA toda velocidad|speed=1\nGuitarra que flota|speed=0 slow=0.55 depth=1 near=0.45 drive=1 blend=0.7\nVoz bajo el agua|speed=1 fast=5.4 depth=1 near=0.8 drive=8\nMueble roto|speed=1 drive=18 near=0.9 tilt=0.3\nAncho sin marear|speed=0 slow=0.35 depth=0.4 near=0.3 drive=0 apart=1 blend=0.6"
         "denoise" => "Ligero|amount=6\nFuerte|amount=18 smooth=0.7"
         _ => ""
     }

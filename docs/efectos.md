@@ -33,6 +33,8 @@ La referencia fueron los manuales y reseñas públicas de FabFilter y iZotope, y
 | Multibanda, imagen y limitador de rack | Trío, Horizonte, Techo | Tres bandas con solo y apagado; ancho por zonas con cuidado de mono; limitador de pico real con tres estilos y dither | |
 | Medidor de sonoridad | Testigo | LUFS de toda la canción, de 3 s y del momento, rango, pico real, correlación y medio minuto de historia | |
 | Control de monitores | Umbral | Volumen, bajito, silencio, mono, sin rack al mismo volumen, tres tipos de bocina | La ganancia de entrada y oírse siguen en cada pista |
+| Ecos de cinta con varias cabezas y resorte, en general | Cometa | Tres cabezas a T, 2T y 3T, siete combinaciones, tempo o tiempo libre, repeticiones que se gastan y saturan, vaivén, resorte de dos hilos, ancho y agacharse | No imita un aparato en particular; el resorte suena más limpio que uno de verdad |
+| Bocinas giratorias, en general | Órbita | Trompeta y tambor con giro contrario, inercia propia, efecto Doppler, dos micrófonos con distancia y separación, empuje de bulbos | No imita un aparato en particular; sin ruido de motor ni caja de madera |
 | Ozone: Master Rebalance, Stem EQ | Rebalance | Voz, bajo y batería, aproximado por posición, tono y golpe | Separación real con un modelo entrenado |
 | Ozone: Master Assistant | Masterizar | Escucha toda la mezcla, prepara ecualizador, compresor, maximizador y lo que haga falta, prueba el resultado y lo propone | Aprender de referencias en un paso, metas con modelo |
 | Ozone: Unlimiter, Codec Preview, Audiolens | | | No existe |
@@ -74,7 +76,11 @@ La referencia fueron los manuales y reseñas públicas de FabFilter y iZotope, y
 | Bulbo, segundo armónico a 0 VU | -39 dB |
 | Luciérnaga, lo que sigue bajando 60 ms y 1 s después | 44 y 26 % tras un golpe corto; 48 y 39 % tras uno largo |
 | Testigo contra el medidor de Masterizar | Mismos valores |
-| Los nueve equipos juntos, bloque de 128 a 48 kHz | 142 µs de mediana, 5 % del tiempo |
+| Los once equipos juntos, bloque de 128 a 48 kHz | 220 µs de mediana, 8 % del tiempo |
+| Cometa y Órbita en una pista, bloque de 128 a 48 kHz | 47 y 30 µs, 1.8 y 1.1 % del tiempo |
+| Órbita, cuánto dobla el tono: frenada, lenta y rápida | 0, 0.33 y 1.95 % |
+| Órbita, 1 s después de pedir la rápida | La trompeta va al 76 % de su vuelo y el tambor al 32 % |
+| Cometa y Órbita, bloques de 64 y de 1000 | El mismo sonido, sin diferencia |
 | Dibujar el rack en 2312x1200 | 3 a 5 ms de tarjeta gráfica y 0.15 ms de procesador por cuadro. Abrirlo la primera vez toma 0.2 s |
 | Los nueve con la ventana abierta y sonido simulado, 8 corridas de 13 a 45 s | De 0 a 4 bloques tarde por corrida. El hilo simulado no es de tiempo real; en dos corridas medidas aparte el cálculo nunca pasó de 0.52 ms de 2.67. Falta probarlo con una interfaz real |
 

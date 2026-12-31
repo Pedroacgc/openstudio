@@ -1201,7 +1201,7 @@ pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared
             d.op(live, "play_set", bdaw.Args { on: .Some(true) }, "")
         }
         if ask == "rack" {
-            // The nine machines in one cabinet, over sound that is playing.
+            // All the machines in one cabinet, over sound that is playing.
             d.op(live, "chain_set", bdaw.Args { targets: ["master"], chain: [if k == "umbral" { k.clone() } else { bdaw.fx_presets(k)[0].1.clone() } for k in bdaw.RACK] }, "")
             d.look(live, door)
             if d.s.mix.find("master") is .Some(i) { let id = d.s.mix.strips[i].fx[0].id; d.open_fx(id); d.rack.all = true }

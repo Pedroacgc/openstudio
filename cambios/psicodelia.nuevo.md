@@ -1,0 +1,3 @@
+- Cometa, un eco de cinta en el rack 3D: tres cabezas, repeticiones que se gastan y un resorte. Un cometa recorre la cinta y ves el resorte temblar.
+- Órbita, una bocina giratoria en el rack 3D: la trompeta y el tambor toman vuelo cada uno a su paso y abren a los lados lo que grabaste en mono.
+- Seis ajustes listos para Cometa y seis para Órbita.
