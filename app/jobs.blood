@@ -5,7 +5,9 @@ namespace bdaw_app
 /// `import`, `reference`, `export` or `master`. `text` is a file, `goal` the loudness or the bits.
 pub struct Job { pub kind: str, pub text: str = "", pub strip: str = "", pub goal: f64 = 0.0, pub tone: u64 = 0
     /// For `export`: `wav`, `flac` or `aac`; every channel to its own file; only the cycle.
-    pub format: str = "wav", pub apart: bool = false, pub part: bool = false }
+    pub format: str = "wav", pub apart: bool = false, pub part: bool = false
+    /// For `import`: files let go on the window, all of them from sample `at`, the first one on track `strip`.
+    pub files: Vec<str> = [], pub at: u64 = 0 }
 
 /// Follows the loudness of the main output.
 pub fn listen_master(live: std.sync.Shared<std.sync.Mutex<Core>>) needs { Audio, std.sys.Clock } {
@@ -279,14 +281,18 @@ priv fn export_apart(live: std.sync.Shared<std.sync.Mutex<Core>>, s: bdaw.Sessio
     if made == 0 { "Ninguna pista suena en ese tramo" } else if made == 1 { "1 pista guardada en $into" } else { "$made pistas guardadas en $into" }
 }
 
-priv fn bring_in(live: std.sync.Shared<std.sync.Mutex<Core>>, dir: str, j: Job) -> str needs { Audio, std.sys.Clock, std.sys.Fs } {
-    let rate = std.sync.Shared.with_mutex(live, { c => c.studio.session.rate })
-    let .Some(x) = read_audio(j.text, rate) else { return "No se pudo leer ${j.text}" }
-    let parts = j.text.split("/")
+/// A file copied into the session.
+priv struct Brought { file: str, name: str, frames: u64, sides: u64 }
+
+/// Copies a sound into the session as mono or stereo, or says why not. `fold` mixes two sides into one.
+priv fn copy_in(dir: str, path: str, rate: u64, fold: bool) -> std.Result<Brought, str> needs { Audio, std.sys.Fs } {
+    let .Some(x) = read_audio(path, rate) else { return .Err("No se pudo leer $path") }
+    let parts = path.split("/")
     let whole = parts[parts.len() - 1].clone()
     let dot = whole.find(".") ?? whole.len()
-    let name = if whole.len() > 40 { "Audio" } else { whole[0..dot].clone() }
-    let sides: u64 = if x.2 > 1 { 2 } else { 1 }
+    let name = if whole.len() > 40 || dot == 0 { "Audio" } else { whole[0..dot].clone() }
+    let sides: u64 = if x.2 > 1 && !fold { 2 } else { 1 }
+    if x.2 > 1 && fold { for i in 0..x.0.len() { x.0[i] = (x.0[i] + x.1[i]) * 0.5 } }
     let file = try {
         let k: u64 = 1
         while std.sys.Fs.exists("$dir/audio/importado-$k.wav")? || std.sys.Fs.exists("$dir/audio/importado-$k-1.wav")? { k += 1 }
@@ -300,23 +306,64 @@ priv fn bring_in(live: std.sync.Shared<std.sync.Mutex<Core>>, dir: str, j: Job) 
         std.sys.Fs.write_atomic("$dir/$f", b)?
         f
     } catch { std.sys.IoError { .. } => "" }
-    if file == "" { return "No se pudo copiar el audio a la sesión" }
+    if file == "" { return .Err("No se pudo copiar el audio a la sesión") }
+    .Ok(Brought { file, name, frames: x.0.len(), sides })
+}
+
+/// Brings files in as one change. The first one goes to track `j.strip` if it is there, the others to new tracks.
+priv fn bring_in(live: std.sync.Shared<std.sync.Mutex<Core>>, dir: str, j: Job) -> str needs { Audio, std.sys.Clock, std.sys.Fs } {
+    // A track with sound stays as it is, mono or stereo; an empty one becomes what the file is.
+    let (rate, fold) = std.sync.Shared.with_mutex(live, { c =>
+        let m = c.studio.session.mix
+        let full = m.clips.find_index({ k => k.strip == j.strip }).is_some() || m.takes.find_index({ k => k.strip == j.strip }).is_some() || c.studio.transport.rec > 0
+        (c.studio.session.rate, if m.find(j.strip) is .Some(i) { !m.strips[i].wide && full } else { false })
+    })
+    let files: Vec<str> = if j.files.len() > 0 { j.files.clone() } else { [j.text.clone()] }
+    let got: Vec<Brought> = []
+    let bad = ""
+    let first = false
+    for k in 0..files.len() {
+        if !progress(live, k.to_f64() / files.len().to_f64()) { return "" }
+        match copy_in(dir, files[k], rate, fold && k == 0) {
+            .Ok(x) => { if k == 0 { first = true }; got.push(x) }
+            .Err(why) => bad = why.clone()
+        }
+    }
+    if got.len() == 0 { return bad }
     let r = std.sync.Shared.with_mutex(live, { mut c =>
-        let ops: Vec<bdaw.Op> = [bdaw.Op { name: "strip_add", arguments: bdaw.Args { kind: "track", label: name.clone(), on: .Some(sides == 2) } }]
-        c.asked += 1
+        for x in got { if !c.load(x.file) { return "No se pudo releer ${x.file}" } }
+        // Only the file that was meant for the track goes there, and only while the track can change.
+        let on = if first { if c.studio.session.mix.find(j.strip) is .Some(i) { if c.studio.session.mix.strips[i].locked { "" } else { j.strip.clone() } } else { "" } } else { "" }
+        let ops: Vec<bdaw.Op> = []
+        for k in 0..got.len() {
+            if k == 0 && on != "" { if c.studio.session.mix.find(on) is .Some(i) { if got[0].sides == 2 && !c.studio.session.mix.strips[i].wide { ops.push(bdaw.Op { name: "wide_set", arguments: bdaw.Args { targets: [on.clone()], on: .Some(true) } }) } } }
+            else { ops.push(bdaw.Op { name: "strip_add", arguments: bdaw.Args { kind: "track", label: got[k].name.clone(), on: .Some(got[k].sides == 2) } }) }
+        }
         let had: Vec<str> = [y.id.clone() for y in c.studio.session.mix.strips]
-        let got = c.handle(bdaw.Actor.owner("archivo"), bdaw.Request { request_id: "importar-${c.asked}", operations: ops })
-        if !got.ok { return got.message.clone() }
-        if !c.load(file) { return "No se pudo releer $file" }
-        let .Some(i) = c.studio.session.mix.strips.find_index({ y => !had.contains(y.id) }) else { return "No se encontró el canal nuevo" }
-        c.studio.session.mix.strips[i].monitor = false
-        let strip = c.studio.session.mix.strips[i].id.clone()
-        c.studio.put_clip(bdaw.Clip { id: "imp-$file", strip, take: 0, file: file.clone(), start: 0, frames: x.0.len(), name: name.clone() })
+        if ops.len() > 0 {
+            c.asked += 1
+            let done = c.handle(bdaw.Actor.owner("archivo"), bdaw.Request { request_id: "importar-${c.asked}", operations: ops.clone() })
+            if !done.ok { return done.message.clone() }
+        }
+        let homes: Vec<str> = if on != "" { [on.clone()] } else { [] }
+        for i in 0..c.studio.session.mix.strips.len() {
+            if had.contains(c.studio.session.mix.strips[i].id) { continue }
+            c.studio.session.mix.strips[i].monitor = false
+            homes.push(c.studio.session.mix.strips[i].id.clone())
+        }
+        if homes.len() != got.len() { return "No se encontró el canal nuevo" }
+        let clips: Vec<bdaw.Clip> = [bdaw.Clip { id: "imp-${got[k].file}", strip: homes[k].clone(), take: 0, file: got[k].file.clone(), start: j.at, frames: got[k].frames, name: got[k].name.clone() } for k in 0..got.len()]
+        c.studio.place(clips, ops.len() == 0)
         c.dirty = true
         c.publish()
         ""
     })
-    if r == "" { "$name entró en una pista ${if sides == 2 { "estéreo" } else { "mono" }}" } else { r }
+    if r != "" { return r }
+    let what = if got.len() > 1 { "Entraron ${got.len()} audios" } else {
+        let home = std.sync.Shared.with_mutex(live, { c => if c.studio.session.mix.find(j.strip) is .Some(i) { c.studio.session.mix.strips[i].name.clone() } else { "" } })
+        if home != "" && first { "${got[0].name} entró en $home${if fold { ", en mono" } else { "" }}" } else { "${got[0].name} entró en una pista ${if got[0].sides == 2 { "estéreo" } else { "mono" }}" }
+    }
+    if bad != "" { "$what. $bad" } else { what }
 }
 
 /// Gives the tone of a file to the effect that matches it.

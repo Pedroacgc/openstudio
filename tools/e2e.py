@@ -417,6 +417,11 @@ def first_window():
     check("de la pantalla de inicio al estudio", r.returncode == 0 and "Audio simulado" in r.stdout and m["name"] == "Mi - canción")
     h = subprocess.run([BIN, tmp / "manos", "--sim", "--check", "manos", "--seconds", "3", "--port", str(20002 + os.getpid() % 20000)], capture_output=True, text=True, timeout=30).stdout
     check("lo que hace el mouse llega al estudio", "Manos: todo bien" in h, next((x for x in h.splitlines() if x.startswith("Manos")), h))
+    # Two files let go over the second track: one there, the other on a new track, at the same beat.
+    for n in ("a", "b"): (tmp / f"solta {n}.wav").write_bytes(b"RIFF" + struct.pack("<I", 36 + 96000) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 48000, 96000, 2, 16) + b"data" + struct.pack("<I", 96000) + bytes(96000))
+    subprocess.run([BIN, tmp / "soltar", "--sim", "--check", f"soltar 800 230 {tmp}/solta a.wav\n{tmp}/solta b.wav", "--seconds", "8", "--port", str(20004 + os.getpid() % 20000)], capture_output=True, text=True, timeout=30)
+    d = json.loads((tmp / "soltar/session.json").read_text())["mix"]["clips"]
+    check("dos audios soltados en la ventana caen en su pista y en una nueva, en el mismo momento", len(d) == 2 and d[0]["strip"] == "guitarra" and d[1]["strip"] != "guitarra" and d[0]["start"] == d[1]["start"] > 0, d)
     # The regions of the demonstration have no sound: only that the order arrived can be seen here.
     check("pedir cada pista desde la ventana llega al trabajo de exportar", (tmp / "manos/mezclas/pistas-1").is_dir())
     check("una sesión nueva no se acopla sola", not any(x["monitor"] for x in m["mix"]["strips"]))

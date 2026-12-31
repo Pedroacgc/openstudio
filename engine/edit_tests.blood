@@ -187,3 +187,17 @@ test "what was cut can be pasted, and undo brings the original back once" {
     assert ask(mut st, "8", op("clip_copy", Args { clips: ["c"] })).code == "locked"
     assert st.session.mix.clips.len() == 0
 }
+
+test "undoing files let go on a track takes away only them" {
+    let st = with_clip()
+    let a = Clip { id: "imp-a", strip: "voz", take: 0, file: "b.wav", start: 9600, frames: 480 }
+    st.place([a.clone()], true)
+    assert st.session.mix.clips.len() == 2 && st.session.files.contains("b.wav")
+    assert ask(mut st, "1", op("undo", Args {})).ok && st.session.mix.clips.len() == 1 && st.session.mix.clips[0].id == "c"
+    assert ask(mut st, "2", op("redo", Args {})).ok && st.session.mix.clips.len() == 2
+    // With new tracks, one undo takes away the tracks and what was put on them.
+    assert ask(mut st, "3", op("strip_add", Args { label: "Coro", kind: "track" })).ok
+    let id = st.session.mix.strips[st.session.mix.strips.len() - 1].id.clone()
+    st.place([Clip { id: "imp-b", strip: id.clone(), ..a }], false)
+    assert ask(mut st, "4", op("undo", Args {})).ok && st.session.mix.clips.len() == 2 && st.session.mix.find(id).is_none()
+}

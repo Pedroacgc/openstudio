@@ -129,6 +129,9 @@ pub enum Msg {
     Load { id: u64, code: str }
     /// Mastering and files.
     Mastering, Import, LoudReset
+    /// Dragged files are over this track, or left it.
+    Over { strip: str }
+    Off { strip: str }
     /// Starts an export, or chooses how: format, every track apart, only the cycle.
     Export
     Format { n: u64 }
@@ -184,6 +187,9 @@ pub struct Desk {
     sel: Vec<str> = []
     kept: Vec<bdaw.Clip> = []
     grab: Option<Grab> = .None
+    /// Files dragged from Finder, and the track under them.
+    visit: Option<Visit> = .None
+    over: str = ""
     /// 1 over a region, 2 over an edge of one.
     shape: u64 = 0
     hold: f32 = 0.0
@@ -343,7 +349,7 @@ priv fn draw_foot(d: Desk, f: Frame, mut v: ui.View<Msg>) {
     let load = d.st[ST_P99]
     v.row("foot", ui.Box { h: .Fixed { pt: f.foot }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0), style: panel(mut v, 0x1E1F1B) }) { mut v =>
         let _ = v.paint_rect(block(0.0, 0.0, v.vp().w, 1.0, rgb(LINE), 0.0))
-        let (text, ink): (str, u32) = if d.said != "" { (d.said.clone(), AMBER) } else if hint != "" { (hint, 0xC8C9C5) } else { ("Espacio reproduce, R graba, T divide en el cursor. Con ? ves todos los atajos", 0x7E7F7B) }
+        let (text, ink): (str, u32) = if d.visit is .Some(q) { ("Suelta para importar: ${d.landing_words(q, d.landing(q))}", INK) } else if d.said != "" { (d.said.clone(), AMBER) } else if hint != "" { (hint, 0xC8C9C5) } else { ("Espacio reproduce, R graba, T divide en el cursor. Con ? ves todos los atajos", 0x7E7F7B) }
         v.text_box("hint", text, .Fill, .Fixed { pt: 15.0 }, words(mut v, 11.0, ink, ui.FACE_REGULAR))
         if !f.thin {
             if real && hurt > 0 { v.text("hurt", "$hurt cortes de audio", words(mut v, 11.0, RED, ui.FACE_SEMIBOLD)) }
@@ -857,11 +863,16 @@ pub fn Desk.act(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: 
     let g = "arrastre-${d.drag}"
     // Choosing anything in a menu closes it.
     let had_menu = d.menu.is_some()
-    let keeps = msg is .Tick || msg is .Release || msg is .Slide { .. } || msg is .Point { .. } || msg is .Typed { .. } || msg is .Menu { .. }
+    let keeps = msg is .Tick || msg is .Over { .. } || msg is .Off { .. } || msg is .Release || msg is .Slide { .. } || msg is .Point { .. } || msg is .Typed { .. } || msg is .Menu { .. }
     if !keeps { d.menu = .None }
     match msg {
-        // While the panel is open there is always a code that works, for the next device.
-        .Tick => if d.phone && d.code == "" { let now = Audio.now(); let _ = std.sync.Shared.with_mutex(door, { mut x => if x.shown(now) == "" { x.open_code(x.role.clone(), x.cue.clone(), now) } else { "" } }) }
+        .Tick => {
+            d.receive(live)
+            // While the panel is open there is always a code that works, for the next device.
+            if d.phone && d.code == "" { let now = Audio.now(); let _ = std.sync.Shared.with_mutex(door, { mut x => if x.shown(now) == "" { x.open_code(x.role.clone(), x.cue.clone(), now) } else { "" } }) }
+        }
+        .Over { strip } => d.over = strip.clone()
+        .Off { strip } => if d.over == strip { d.over = "" }
         .Rec => if d.tr.rec > 0 { d.op(live, "record_stop", bdaw.Args { take: d.tr.rec }, "") } else { d.op(live, "record_start", bdaw.Args {}, "") }
         .Inspect { docks } => if docks { d.inspect = !d.inspect } else { d.panel = !d.panel; d.phone = false; d.mastering = false; d.check = .None }
         // One thing at a time, from the top.
@@ -1217,6 +1228,7 @@ pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared
     } else if ask != "" { if d.s.mix.find(ask) is .Some(i) { d.act(live, door, .Why { strip: i }); d.act(live, door, .Preview) } }
     let title = "OpenStudio: ${d.s.name}"
     let seen = false
+    let turn: u64 = 0
     while r.next(mut d,
         { _, mut sh => sh.window(ui.app.MAIN, title, size.0, size.1); sh.every("tick", std.time.millis(16), .Tick) },
         { _, x, mut v => draw_desk(x, mut v) },
@@ -1227,7 +1239,9 @@ pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared
             if asks { c.focus(name_field()) }
         }) {
         let shape: ui.PointerCursor = if d.shape == 2 { .ResizeEW } else if d.shape == 1 || (d.lens.id > 0 && (d.deck.over.is_some() || d.rack.over.is_some())) { .Pointer } else { .Default }
-        let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.set_cursor(shape); d.film(mut w) })
+        let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.set_cursor(shape); d.trail(mut w); d.film(mut w) })
+        turn += 1
+        rehearse(ask, turn)
         if !seen && !r.is_open(ui.app.MAIN) { return false }
         seen = true
         if until_ns > 0 && Audio.now() > until_ns { r.request_quit() }

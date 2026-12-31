@@ -113,6 +113,7 @@ priv fn draw_time(d: Desk, f: Frame, h: f32, mut v: ui.View<Msg>) {
                 if d.s.mix.strips[i].kind == "track" { draw_lane(d, f, i, s, at, (beat, fine.to_f32(), mark.to_f32()), lane_w, lane_h, mut v); if d.curves { draw_curve(d, f, i, s, at, (beat, fine.to_f32(), mark.to_f32()), lane_w, mut v) }; if d.open == d.s.mix.strips[i].id { draw_takes(d, f, i, s, at, lane_w, mut v) } }
             }
             for i in 0..d.s.mix.strips.len() { if d.s.mix.strips[i].kind != "track" && d.curve_row(i) { draw_curve(d, f, i, s, at, (beat, fine.to_f32(), mark.to_f32()), lane_w, mut v) } }
+            if d.visit is .Some(q) { let to = d.landing(q); if to.strip == "" { draw_new_lane(d, f, q, to, s, lane_w, lane_h, mut v) } }
         }
         v.on_input_masked(ui.InputMask.of(.Wheel), { move ev =>
             if ev.kind is .Wheel { dx, dy, precise } {
@@ -196,6 +197,7 @@ priv fn draw_lane(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32,
     let t = d.s.mix.strips[i]
     let tint = tint_of(d.s.mix, i)
     let mine = d.chosen() == i
+    let land: Option<Landing> = if d.visit is .Some(q) { let to = d.landing(q); if to.strip == t.id { .Some(to) } else { .None } } else { .None }
     let rate = d.s.rate.to_f32()
     v.row_ix(i, ui.Box { h: .Fixed { pt: lane_h } }) { mut v =>
         v.row("head", ui.Box { w: .Fixed { pt: f.head }, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { left: 13.0, top: 0.0, right: 14.0, bottom: 0.0 }, style: panel(mut v, if mine { 0x2D2E2A } else { DECK }) }) { mut v =>
@@ -230,7 +232,7 @@ priv fn draw_lane(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32,
             }
             ui.Reply<Msg>.Pass
         })
-        v.stack("lane", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(rgb(if mine { 0x1E1F1B } else { BG })) }) }) { mut v =>
+        v.stack("lane", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true, bg: .Some(rgb(if land.is_some() { AIMED } else if mine { 0x1E1F1B } else { BG })) }) }) { mut v =>
             v.describe_label("Pista ${t.name}. Arrastra una región para moverla, sus orillas para recortarla y sus esquinas para los fundidos")
             let (beat, fine, mark) = lines
             let k = std.f32.floor(s.left * s.per / beat / fine)
@@ -292,9 +294,10 @@ priv fn draw_lane(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32,
             }
             v.stack("line", ui.Box { h: .Fill }) { mut v =>
                 let _ = v.paint_rect(block(at, 0.0, 1.0, lane_h, rgb(if d.tr.rec > 0 { RED } else { INK }), 0.0))
+                if d.visit is .Some(q) { if land is .Some(to) { mark_landing(d, q, to, s, lane_w, lane_h, mut v) } }
             }
         }
-        v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel), { move ev =>
+        v.on_input_masked(ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Leave), { move ev =>
             match ev.kind {
                 .Down { button, clicks } => {
                     let hit = aim_at(d, t.id, s, lane_h, ev.x, ev.y)
@@ -311,6 +314,7 @@ priv fn draw_lane(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32,
                     ui.Reply<Msg>.Send(.Take { mode: if p.1 == .Move && ev.mods.opt { .Copy } else { p.1 }, id, x: ev.x, per: s.per, left: s.left, more: ev.mods.shift || ev.mods.cmd })
                 }
                 .Move => {
+                    if d.visit.is_some() { return if d.over != t.id { ui.Reply<Msg>.Send(.Over { strip: t.id.clone() }) } else { ui.Reply<Msg>.Pass } }
                     if d.grab.is_some() {
                         let here = lanes_away(d, t.id, ev.y, lane_h)
                         return ui.Reply<Msg>.Send(.Haul { x: ev.x, lanes: here })
@@ -320,6 +324,7 @@ priv fn draw_lane(d: Desk, f: Frame, i: u64, s: Span, at: f32, lines: (f32, f32,
                 }
                 .Up { button } => if d.grab.is_some() { ui.Reply<Msg>.Send(.Let) } else { ui.Reply<Msg>.Pass }
                 .Cancel => if d.grab.is_some() { ui.Reply<Msg>.Send(.Shut) } else { ui.Reply<Msg>.Pass }
+                .Leave => if d.over == t.id { ui.Reply<Msg>.Send(.Off { strip: t.id.clone() }) } else { ui.Reply<Msg>.Pass }
                 _ => ui.Reply<Msg>.Pass
             }
         })
