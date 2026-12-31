@@ -1,0 +1,1 @@
+- El panel del celular tiene un diseño nuevo, y el código se renueva solo mientras está abierto.

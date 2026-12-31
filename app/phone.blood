@@ -1,0 +1,140 @@
+/// The panel that lets phones in: the switch of the local network, what the next device may do, its QR
+/// and who is here.
+namespace bdaw_app
+
+/// Paired devices with a connection now.
+pub fn Desk.present(d: Desk) -> u64 {
+    let n: u64 = 0
+    for g in d.guests { if g.online { n += 1 } }
+    n
+}
+
+pub fn ago_words(s: u64) -> str {
+    if s < 60 { "hace un momento" } else if s < 3600 { "hace ${s / 60} min" } else { "hace ${s / 3600} h" }
+}
+
+priv fn role_icon(role: str) -> Icon { match role { "ingeniero" => .Mixer, "operador" => .Rec, "musico" => .Ears, _ => .Speaker } }
+
+/// Dark on light with the wide border that cameras need, whatever the window's colours are.
+priv fn draw_qr(text: str, most: f32, mut v: ui.View<Msg>) {
+    let .Some(q) = bdaw.qr(text, 8) else { return }
+    let unit = std.f32.floor(most / (q.size + 8).to_f32())
+    let side = (q.size + 8).to_f32() * unit
+    v.stack("qr", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
+        let _ = v.paint_rect(block(0.0, 0.0, side, side, rgb(0xFFFFFF), 0.0))
+        for y in 0..q.size {
+            let x: u64 = 0
+            while x < q.size {
+                let e = x
+                while e < q.size && q.dark[y * q.size + e] { e += 1 }
+                if e > x { let _ = v.paint_rect(block((x + 4).to_f32() * unit, (y + 4).to_f32() * unit, (e - x).to_f32() * unit, unit, rgb(0x000000), 0.0)) }
+                x = e + 1
+            }
+        }
+        v.describe_label("Código QR para vincular un celular")
+    }
+}
+
+/// A switch that says with its place and its colour whether it is on.
+priv fn draw_switch(on: bool, mut v: ui.View<Msg>) {
+    v.stack("switch", ui.Box { w: .Fixed { pt: 42.0 }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        let _ = v.paint_rect(block(0.0, 0.0, 42.0, 24.0, rgb(if on { GREEN } else { 0x4A4B47 }), 12.0))
+        let _ = v.paint_rect(block(if on { 21.0 } else { 3.0 }, 3.0, 18.0, 18.0, rgb(if on { 0x14110B } else { 0xD5D6D2 }), 9.0))
+    }
+}
+
+priv fn draw_phone(d: Desk, w: f32, mut v: ui.View<Msg>) {
+    let head = words(mut v, 14.0, INK, ui.FACE_SEMIBOLD)
+    let body = words(mut v, 12.0, DIM, ui.FACE_REGULAR)
+    let sunk = v.style(ui.Style { bg: .Some(rgb(WELL)), radius: 10.0 })
+    v.text("ph", "Conectar un celular", head)
+    let open = d.lan != ""
+    v.row("net", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 56.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { bg: .Some(rgb(RAISED)), hover_bg: .Some(lighter(RAISED)), radius: 10.0 }) }) { mut v =>
+        v.on_click(.Share { on: !(d.wanted || open) })
+        v.describe_label(if d.wanted || open { "Cerrar la red local. Los celulares se desconectan" } else { "Abrir la red local para que entren celulares con código" })
+        v.col("t", ui.Box { w: .Fixed { pt: w - 76.0 }, gap: 2.0 }) { mut v =>
+            v.text("a", "Acceso por Wi-Fi", words(mut v, 13.0, INK, ui.FACE_MEDIUM))
+            v.text("b", if open { "Abierto en tu red" } else if d.trouble != "" { "No se pudo abrir" } else if d.wanted { "Abriendo" } else { "Apagado" }, words(mut v, 11.0, if open { GREEN } else if d.trouble != "" { AMBER } else { DIM }, ui.FACE_REGULAR))
+        }
+        draw_switch(d.wanted || open, mut v)
+    }
+    if d.wanted && d.trouble != "" { v.text("why", "${d.trouble}.", words(mut v, 12.0, AMBER, ui.FACE_REGULAR)) }
+    if !open {
+        if !d.wanted {
+            v.text("how", "Enciéndelo y aquí sale un QR. Quien lo escanea controla su mezcla desde el navegador, sin instalar nada.", body)
+            v.text("safe", "Solo entra quien tenga un código tuyo. La conexión no va cifrada: úsala en una red de confianza. Se apaga al cerrar la sesión.", body)
+        }
+        if d.code != "" { draw_typed(d, "En un navegador de esta computadora", w, mut v) }
+    } else {
+        draw_roles(d, w, mut v)
+        if d.code != "" {
+            v.col("card", ui.Box { w: .Fixed { pt: w }, align: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 14.0 }, style: v.style(ui.Style { bg: .Some(rgb(0xFFFFFF)), radius: 14.0 }) }) { mut v =>
+                draw_qr("${d.url}#${d.code}", std.f32.min(w, 215.0), mut v)
+                v.text("scan", "Escanéalo con la cámara", words(mut v, 13.0, 0x1B1C18, ui.FACE_SEMIBOLD))
+                v.text("ttl", "Sirve una vez. Cambia en ${d.code_s / 60}:${if d.code_s % 60 < 10 { "0" } else { "" }}${d.code_s % 60}", words(mut v, 11.0, 0x5C5D59, ui.FACE_REGULAR))
+            }
+        }
+    }
+    if open || d.guests.len() > 0 {
+        let n = d.present()
+        v.row("people", ui.Box { w: .Fixed { pt: w }, align: .Center, gap: 6.0 }) { mut v =>
+            v.text("t", "Conectados", head)
+            v.text("n", "$n", words(mut v, 13.0, if n > 0 { GREEN } else { DIM }, ui.FACE_SEMIBOLD))
+        }
+        if d.guests.len() == 0 {
+            v.col("nobody", ui.Box { w: .Fixed { pt: w }, pad: ui.Insets.all(12.0), style: sunk }) { mut v => v.text("t", "Nadie todavía. Quien escanee el QR aparece aquí.", body) }
+        }
+        // Whoever is here goes first.
+        for here in [true, false] { for k in 0..d.guests.len() { if d.guests[k].online == here { draw_guest(d.guests[k], k, w, mut v) } } }
+        if d.guests.len() > 1 { knob(mut v, "rev", "Quitar a todos", "Quitar a todos. Para volver necesitan otro código", false, GREEN, w, 30.0, .Revoke) }
+    }
+    if open && d.code != "" { draw_typed(d, "Si no puede escanear, que abra esta dirección en la misma red y escriba el código", w, mut v) }
+}
+
+/// What the next device may do.
+priv fn draw_roles(d: Desk, w: f32, mut v: ui.View<Msg>) {
+    let cue = ""
+    let cues: u64 = 0
+    for c in d.s.mix.strips { if c.kind == "cue" { cues += 1; if cue == "" { cue = c.id.clone() } } }
+    let half = (w - 9.0) / 2.0
+    v.text("next", "Quien escanee entra como", words(mut v, 12.0, DIM, ui.FACE_MEDIUM))
+    v.col("roles", ui.Box { w: .Fixed { pt: w }, gap: 3.0, pad: ui.Insets.all(3.0), style: track_of(mut v) }) { mut v =>
+        v.row("a", ui.Box { gap: 3.0 }) { mut v =>
+            seg(mut v, "eng", "Ingeniero", "Puede mezclar y grabar", d.role == "ingeniero", half, 30.0, .Invite { role: "ingeniero", cue: "" })
+            seg(mut v, "ope", "Operador", "Puede grabar y reproducir", d.role == "operador", half, 30.0, .Invite { role: "operador", cue: "" })
+        }
+        v.row("b", ui.Box { gap: 3.0 }) { mut v =>
+            if cue != "" { seg(mut v, "mus", "Músico", "Solo su mezcla de audífonos", d.role == "musico", half, 30.0, .Invite { role: "musico", cue }) }
+            seg(mut v, "oye", "Oyente", "Solo escucha la mezcla completa", d.role == "oyente", half, 30.0, .Invite { role: "oyente", cue: "" })
+        }
+    }
+    v.text("does", match d.role { "ingeniero" => "Mezcla, graba y cambia todo.", "operador" => "Graba y reproduce, sin tocar la mezcla.", "musico" => "Mueve y escucha solo su mezcla de audífonos.", _ => "Solo escucha la mezcla completa." }, words(mut v, 12.0, DIM, ui.FACE_REGULAR))
+    if d.role == "musico" && cues > 1 {
+        for k in 0..d.s.mix.strips.len() {
+            let c = d.s.mix.strips[k]
+            if c.kind == "cue" { v.row_ix(300 + k, ui.Box {}) { mut v => knob(mut v, "cue", c.name, "Usar ${c.name}", d.cue == c.id, CAP, w, 30.0, .Invite { role: "musico", cue: c.id.clone() }) } }
+        }
+    }
+}
+
+/// The address and the code for whoever cannot scan.
+priv fn draw_typed(d: Desk, says: str, w: f32, mut v: ui.View<Msg>) {
+    v.col("typed", ui.Box { w: .Fixed { pt: w }, gap: 5.0, pad: ui.Insets.all(12.0), style: v.style(ui.Style { bg: .Some(rgb(WELL)), radius: 10.0 }) }) { mut v =>
+        v.text("t", says, words(mut v, 11.0, DIM, ui.FACE_REGULAR))
+        v.text("url", d.url, words(mut v, 12.0, INK, ui.FACE_MONO))
+        v.text("code", d.code, words(mut v, 15.0, INK, ui.FACE_MONO))
+    }
+}
+
+priv fn draw_guest(g: Caller, k: u64, w: f32, mut v: ui.View<Msg>) {
+    v.row_ix(400 + k, ui.Box { w: .Fixed { pt: w }, gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 9.0), style: v.style(ui.Style { bg: .Some(rgb(PICKED)), radius: 10.0 }) }) { mut v =>
+        tile(mut v, role_icon(g.role), if g.online { GREEN } else { DIM }, 34.0)
+        let room = w - 20.0 - 34.0 - 26.0 - 20.0
+        v.col("who", ui.Box { w: .Fixed { pt: room }, gap: 1.0 }) { mut v =>
+            v.text_box("n", g.name, .Fixed { pt: room }, .Fixed { pt: 17.0 }, words(mut v, 13.0, if g.online { INK } else { DIM }, ui.FACE_MEDIUM))
+            v.text_box("r", g.does, .Fixed { pt: room }, .Fixed { pt: 15.0 }, words(mut v, 11.0, DIM, ui.FACE_REGULAR))
+            v.text_box("s", g.state, .Fixed { pt: room }, .Fixed { pt: 15.0 }, words(mut v, 11.0, if g.online { GREEN } else { DIM }, ui.FACE_REGULAR))
+        }
+        bare(mut v, "kick", .Close, "Quitar a ${g.name}. Para volver necesita otro código", DIM, 26.0, .Kick { id: g.id.clone() })
+    }
+}

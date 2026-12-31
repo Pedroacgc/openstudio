@@ -1,6 +1,6 @@
 /// The page and control channel for phones, over HTTP and WebSocket. One thread per connection,
-/// none of them near the audio thread. It listens on this computer only unless told otherwise,
-/// because traffic is not encrypted yet.
+/// none of them near the audio thread. It always listens on this computer. The local network is a second
+/// entrance that a person opens and closes from the window, because traffic is not encrypted yet.
 namespace bdaw_app
 
 /// Someone who paired. The cookie holds `secret`.
@@ -13,6 +13,8 @@ pub struct Guest {
     /// What it is listening to now, and how many connections it has open.
     pub source: str = ""
     pub online: u64 = 0
+    /// When it last came or left.
+    pub since_ns: u64 = 0
 }
 
 pub struct Door {
@@ -25,8 +27,14 @@ pub struct Door {
     pub guests: Vec<Guest> = []
     tries: u64 = 0
     made: u64 = 0
-    /// Exact values accepted in the Host header, which stops other sites from reaching us by name.
-    hosts: Vec<str>
+    pub port: u64
+    /// Somebody asked to open the local network, with the address given on the command line or empty to look for it.
+    pub wanted: bool = false
+    pub fixed: str = ""
+    /// The address where the network entrance is open now, or empty. Its connections live only while it stays the same.
+    pub lan: str = ""
+    /// Why it could not open.
+    pub trouble: str = ""
 }
 
 const CODE_TTL_NS: u64 = 180_000_000_000
@@ -35,7 +43,43 @@ const MAX_HEAD: u64 = 8192
 const MAX_MSG: u64 = 65536
 const MAX_BACKLOG: u64 = 262_144
 
-pub fn Door.new(hosts: Vec<str>) -> Door { Door { hosts: hosts.clone() } }
+pub fn Door.new(port: u64) -> Door { Door { port } }
+
+/// Opens or closes the local network. Closing cuts its connections at once; paired devices stay in the list.
+pub fn Door.share(mut d: Door, on: bool) {
+    d.wanted = on
+    d.trouble = ""
+    if !on { d.lan = "" }
+}
+
+/// Where a browser opens the page: the network address while it is open, or this computer.
+pub fn Door.url(d: Door) -> str { "http://${if d.lan != "" { d.lan.clone() } else { "127.0.0.1" }}:${d.port}/" }
+
+/// Exact values accepted in the Host header, which stops other sites from reaching us by name.
+pub fn Door.knows(d: Door, host: str) -> bool {
+    host == "127.0.0.1:${d.port}" || host == "localhost:${d.port}" || (d.lan != "" && host == "${d.lan}:${d.port}")
+}
+
+/// Whether the entrance at `at` is still open. Empty is this computer, always open.
+pub fn Door.open_at(d: Door, at: str) -> bool { at == "" || d.lan == at }
+
+/// A device's name without line breaks and short enough for a list.
+pub fn clean_name(s: str) -> str {
+    let t = s.trim().clone()
+    let out = ""
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < t.len() {
+        let x = std.text.decode_char(t, at)
+        let from = at
+        at += x.len
+        let u: u32 = x.c
+        if u < 32 || (u >= 127 && u < 160) || (u >= 0x200B && u <= 0x200F) || (u >= 0x2028 && u <= 0x202E) || (u >= 0x2066 && u <= 0x2069) || n >= 32 { continue }
+        out.push(t[from..at])
+        n += 1
+    }
+    out.trim().clone()
+}
 
 priv fn random_hex(n: u64) -> str needs { std.sys.Random } {
     let b: Vec<u8> = std.sys.Random.bytes(n) ?? []
@@ -54,7 +98,9 @@ pub fn Door.open_code(mut d: Door, role: str, cue: str, now_ns: u64) -> str need
 }
 
 /// The code to display, or empty once it was used or expired.
-pub fn Door.shown(d: Door, now_ns: u64) -> str { if now_ns < d.expires_ns { d.code.clone() } else { "" } }
+pub fn Door.shown(d: Door, now_ns: u64) -> str { if now_ns < d.expires_ns && d.tries < MAX_TRIES { d.code.clone() } else { "" } }
+/// Seconds left for that code.
+pub fn Door.left_s(d: Door, now_ns: u64) -> u64 { if d.shown(now_ns) == "" { 0 } else { (d.expires_ns - now_ns + 999_999_999) / 1_000_000_000 } }
 
 /// Swaps a valid code for a new secret.
 pub fn Door.pair(mut d: Door, code: str, name: str, now_ns: u64) -> Option<str> needs { std.sys.Random } {
@@ -64,7 +110,7 @@ pub fn Door.pair(mut d: Door, code: str, name: str, now_ns: u64) -> Option<str> 
     let secret = random_hex(32)
     if secret == "" { return .None }
     d.made += 1
-    d.guests.push(Guest { id: "celular-${d.made}", secret: secret.clone(), name: name.clone(), role: d.role.clone(), cue: d.cue.clone() })
+    d.guests.push(Guest { id: "celular-${d.made}", secret: secret.clone(), name: if clean_name(name) == "" { "Celular" } else { clean_name(name) }, role: d.role.clone(), cue: d.cue.clone(), since_ns: now_ns })
     .Some(secret)
 }
 
@@ -88,12 +134,20 @@ pub fn Door.revoke(mut d: Door, id: str) -> bool {
     d.guests.len() < n
 }
 
-priv fn Door.note(mut d: Door, id: str, source: str, more: i64) {
+/// The person at the device says who they are.
+pub fn Door.rename(mut d: Door, id: str, name: str) {
+    let n = clean_name(name)
+    for i in 0..d.guests.len() { if d.guests[i].id == id && n != "" { d.guests[i].name = n.clone() } }
+}
+
+pub fn Door.note(mut d: Door, id: str, source: str, more: i64, now_ns: u64) {
     for i in 0..d.guests.len() {
         if d.guests[i].id != id { continue }
         d.guests[i].source = source.clone()
+        let was = d.guests[i].online
         if more > 0 { d.guests[i].online += 1 }
-        if more < 0 && d.guests[i].online > 0 { d.guests[i].online -= 1 }
+        if more < 0 && was > 0 { d.guests[i].online -= 1 }
+        if (was == 0) != (d.guests[i].online == 0) { d.guests[i].since_ns = now_ns }
     }
 }
 
@@ -151,18 +205,62 @@ pub fn serve(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<
     std.sys.Net.set_nonblocking(listener, true) ?? ()
     scope {
         let on: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
-        for _ in 0..DOORMEN { on.push(fork { attend(live, door, listener) }) }
+        for _ in 0..DOORMEN { on.push(fork { attend(live, door, listener, "") }) }
         for t in move on { (move t).join() }
     }
 }
 
-priv fn attend(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, listener: std.os.Fd)
-    needs { Audio, std.sys.Net, std.sys.Clock, std.sys.Random } {
+/// The entrance from the local network: waits until a person opens it, follows the address of this
+/// computer when it changes networks, and leaves nothing listening when it closes.
+pub fn porch(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>)
+    needs { Audio, std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     while std.sync.Shared.with_mutex(live, { c => c.running }) {
+        let (wanted, fixed, port) = std.sync.Shared.with_mutex(door, { d => (d.wanted, d.fixed.clone(), d.port) })
+        if wanted {
+            let why = through(live, door, if fixed != "" { fixed.clone() } else { lan_address() }, fixed == "", port)
+            std.sync.Shared.with_mutex(door, { mut d => if d.wanted { d.trouble = why.clone() } })
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+/// Serves the network at one address until it closes or changes. Returns why it could not open, or empty.
+priv fn through(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, at: str, follow: bool, port: u64) -> str
+    needs { Audio, std.sys.Net, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    if at == "" { return "Esta computadora no está en una red Wi-Fi o por cable" }
+    let .Ok(ip) = (try std.sys.Ipv4Addr.parse(at)) else { return "Dirección de red no válida" }
+    match (try std.sys.Net.listen(std.sys.SocketAddr.V4 { ip, port: port.to_u16() }, std.sys.ListenOptions {})) {
+        .Err(_) => "Otro programa usa el puerto $port en la red"
+        .Ok(listener) => {
+            std.sys.Net.set_nonblocking(listener, true) ?? ()
+            std.sync.Shared.with_mutex(door, { mut d => if d.wanted { d.lan = at.clone(); d.trouble = "" } })
+            scope {
+                let on: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+                for _ in 0..DOORMEN { on.push(fork { attend(live, door, listener, at) }) }
+                let look_at = Audio.now() + 2_000_000_000
+                while std.sync.Shared.with_mutex(live, { c => c.running }) && std.sync.Shared.with_mutex(door, { d => d.open_at(at) }) {
+                    if follow && Audio.now() > look_at {
+                        look_at = Audio.now() + 2_000_000_000
+                        if lan_address() != at { std.sync.Shared.with_mutex(door, { mut d => d.lan = "" }) }
+                    }
+                    std.sys.Clock.sleep(std.time.millis(50))
+                }
+                for t in move on { (move t).join() }
+            }
+            std.sys.Net.close_quiet(move listener)
+            ""
+        }
+    }
+}
+
+/// `at` is the network address of the entrance, or empty for this computer.
+priv fn attend(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, listener: std.os.Fd, at: str)
+    needs { Audio, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    while std.sync.Shared.with_mutex(live, { c => c.running }) && std.sync.Shared.with_mutex(door, { d => d.open_at(at) }) {
         match (try std.sys.Net.accept_nonblocking(listener)) {
             .Ok(fd) => {
                 std.sys.Net.set_nonblocking(fd, true) ?? ()
-                connection(live, door, fd)
+                connection(live, door, fd, at)
                 std.sys.Net.close_quiet(move fd)
             }
             .Err(_) => std.sys.Clock.sleep(std.time.millis(10))
@@ -189,12 +287,12 @@ priv fn read_request(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> Option<(Head, u6
     .None
 }
 
-priv fn connection(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, fd: std.os.Fd)
+priv fn connection(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, fd: std.os.Fd, at: str)
     needs { Audio, std.sys.Net, std.sys.Clock, std.sys.Random } {
     let rx = std.bytes.Bytes.new()
     let .Some(got) = read_request(fd, mut rx) else { return }
     let (h, body_at) = move got
-    let known = std.sync.Shared.with_mutex(door, { d => d.hosts.contains(h.host) })
+    let known = std.sync.Shared.with_mutex(door, { d => d.open_at(at) && d.knows(h.host) })
     if !known { answer(fd, "421 Misdirected Request", "text/plain", "", "Host no permitido"); return }
     let same = h.origin == "http://${h.host}"
     if h.method == "GET" && h.path == "/" {
@@ -205,9 +303,8 @@ priv fn connection(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.S
         let secret: Option<str> = match (try std.json.decode<PairAsk>(text)) {
             .Ok(p) => {
                 let now = Audio.now()
-                let who = if p.name.len() > 60 { "Celular" } else { p.name.clone() }
                 // Drawn inside the lock, so a code can never be used twice.
-                std.sync.Shared.with_mutex(door, { mut d => d.pair(p.code, who, now) })
+                std.sync.Shared.with_mutex(door, { mut d => d.pair(p.code, p.name, now) })
             }
             .Err(_) => .None
         }
@@ -225,7 +322,7 @@ priv fn connection(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.S
         std.sys.Net.send(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n") ?? ()
         let rest = std.bytes.Bytes.new()
         rest.push_bytes(rx.view_of()[body_at..rx.len()])
-        talk(live, door, fd, h.cookie, mut rest)
+        talk(live, door, fd, at, h.cookie, mut rest)
     } else {
         answer(fd, "404 Not Found", "text/plain", "", "No existe")
     }
@@ -238,6 +335,7 @@ struct Say {
     at_ms: u64 = 0
     source: str = ""
     strip: str = ""
+    name: str = ""
     t: f64 = 0.0
     req: Option<bdaw.Request> = .None
 }
@@ -329,7 +427,7 @@ const LATE_MS: u64 = 2000
 priv fn text_frame(mut out: std.bytes.Bytes, s: str) { http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_TEXT, s, .None) }
 
 /// Serves one paired device until it leaves, is revoked or the core stops.
-priv fn talk(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, fd: std.os.Fd,
+priv fn talk(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, fd: std.os.Fd, at: str,
     secret: str, mut rx: std.bytes.Bytes) needs { Audio, std.sys.Net, std.sys.Clock } {
     let out = std.bytes.Bytes.new()
     let sent: u64 = 0
@@ -346,15 +444,15 @@ priv fn talk(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<
     let levels: Vec<f32> = Vec.filled(bdaw.meter_len(), 0.0)
     let me = std.sync.Shared.with_mutex(door, { mut d =>
         let id = if d.who(secret) is .Some(a) { a.id.clone() } else { "" }
-        d.note(id, "", 1)
+        d.note(id, "", 1, Audio.now())
         id
     })
-    defer std.sync.Shared.with_mutex(door, { mut d => d.note(me, "", -1) })
+    defer std.sync.Shared.with_mutex(door, { mut d => d.note(me, "", -1, Audio.now()) })
     defer std.sync.Shared.with_mutex(live, { mut c => c.left(me) })
     defer if tap is .Some(t) { std.sync.Shared.with_mutex(live, { mut c => c.unlisten(t) }) }
     while true {
-        // Asked every round, so revoking takes effect at once.
-        let .Some(who) = std.sync.Shared.with_mutex(door, { d => d.who(secret) }) else { return }
+        // Asked every round, so revoking or closing the network takes effect at once.
+        let .Some(who) = std.sync.Shared.with_mutex(door, { d => if d.open_at(at) { d.who(secret) } else { Option<bdaw.Actor>.None } }) else { return }
 
         match (try std.sys.Net.recv_upto(fd, mut rx, 16384)) {
             .Ok(n) => if n == 0 { return }
@@ -380,6 +478,7 @@ priv fn talk(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<
                     let now_ms = Audio.now() / 1_000_000
                     match say.kind {
                         "ping" => text_frame(mut out, std.json.encode(SayPong { t: say.t, now_ms }))
+                        "name" => std.sync.Shared.with_mutex(door, { mut d => d.rename(who.id, say.name) })
                         "do" => if say.req is .Some(req) {
                             let reply = if say.at_ms + LATE_MS < now_ms {
                                 bdaw.Reply { ok: false, code: "late", message: "La orden llegó tarde y no se ejecutó", request_id: req.request_id.clone() }
@@ -398,7 +497,7 @@ priv fn talk(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<
                             cursor = 0
                             if say.source != "" && who.may_hear(say.source) { tap = std.sync.Shared.with_mutex(live, { mut c => c.listen(say.source) }) }
                             let heard = if tap.is_some() { say.source.clone() } else { "" }
-                            std.sync.Shared.with_mutex(door, { mut d => d.note(who.id, heard, 0) })
+                            std.sync.Shared.with_mutex(door, { mut d => d.note(who.id, heard, 0, Audio.now()) })
                             Audio.status(mut st)
                             text_frame(mut out, std.json.encode(SayListen { source: say.source.clone(), rate: st[ST_RATE], ok: tap.is_some() }))
                         }
