@@ -36,6 +36,10 @@ pub enum Msg {
     /// Opens or closes the local network to phones.
     Share { on: bool }
     Kick { id: str }
+    /// The assistant: its panel, the permission to change things by itself, back to before it, and the line that connects it.
+    Aide
+    Trust { on: bool }
+    AideBack, AideCopy
     Flip { key: Key, strip: u64 }
     Fader { strip: u64, db: f32 }
     Pan { strip: u64, pan: f32 }
@@ -174,6 +178,15 @@ pub struct Desk {
     /// First channel in view when they do not all fit.
     bank: u64 = 0
     offer_note: str = ""
+    /// The assistant's panel, whether it may change things, what it did, how many times, and if there is a before to go back to.
+    aide: bool = false
+    free: bool = false
+    did: Vec<str> = []
+    did_n: u64 = 0
+    can_back: bool = false
+    /// Folder of the program, and text waiting to be copied.
+    home: str = ""
+    clip: str = ""
     phone: bool = false
     url: str
     drag: u64 = 1
@@ -241,7 +254,7 @@ pub struct Desk {
 }
 
 /// Something is asking for the panel on the right.
-pub fn Desk.sides(d: Desk) -> bool { d.phone || d.mastering || d.check.is_some() || d.offer.len() > 0 }
+pub fn Desk.sides(d: Desk) -> bool { d.phone || d.aide || d.mastering || d.check.is_some() || d.offer.len() > 0 }
 pub fn Desk.menu_kind(d: Desk) -> Aim { if d.menu is .Some(m) { m.0.clone() } else { .Beats } }
 
 /// How the window shares its space. Everything that depends on the size is decided here.
@@ -425,6 +438,9 @@ priv fn phone_knob(d: Desk, mut v: ui.View<Msg>) {
     if n > 0 { v.text("n", "$n", words(mut v, 12.0, GREEN, ui.FACE_SEMIBOLD)) }
     tap(mut v, "phone", .Phone, "Controlar desde un celular", d.phone, CAP, INK, 36.0, 36.0, .Phone)
 }
+priv fn aide_knob(d: Desk, h: f32, mut v: ui.View<Msg>) {
+    tap(mut v, "aide", .Spark, if d.free { "La IA controla esta sesión. Aquí ves lo que hace y se lo quitas" } else { "Asistente de IA: conectarlo y decidir qué puede hacer" }, d.free || d.aide, if d.free { GREEN } else { CAP }, INK, 36.0, h, .Aide)
+}
 priv fn undo_knobs(d: Desk, mut v: ui.View<Msg>) {
     if d.can_undo { tap(mut v, "undo", .Undo, "Deshacer (Cmd Z)", false, GREEN, INK, 36.0, 36.0, .Undo) } else { idle(mut v, "undo", .Undo, "No hay nada que deshacer", 36.0, 36.0) }
     if d.can_redo { tap(mut v, "redo", .Redo, "Rehacer (Cmd Mayús Z)", false, GREEN, INK, 36.0, 36.0, .Redo) } else { idle(mut v, "redo", .Redo, "No hay nada que rehacer", 36.0, 36.0) }
@@ -468,6 +484,7 @@ priv fn draw_top(d: Desk, f: Frame, mut v: ui.View<Msg>) {
             v.space()
             undo_knobs(d, mut v)
             tap(mut v, "master", .Target, "Masterizar, exportar la mezcla e importar audio (Cmd B)", d.mastering, CAP, INK, 36.0, 36.0, .Mastering)
+            if v.vp().w >= 820.0 || d.free { aide_knob(d, 36.0, mut v) }
             phone_knob(d, mut v)
             if v.vp().w >= 980.0 { tap(mut v, "help", .Help, "Atajos de teclado (?)", d.help, CAP, INK, 36.0, 36.0, .Help) }
         }
@@ -651,6 +668,8 @@ priv fn draw_side(d: Desk, w: f32, mut v: ui.View<Msg>) {
         }
         if d.mastering { draw_master(d, w - 32.0, mut v) }
         if d.phone { draw_phone(d, std.f32.min(w - 32.0, 360.0), mut v) }
+        // A narrow bar has no room for its own button.
+        if d.aide || (d.phone && v.vp().w < 820.0) { draw_aide(d, std.f32.min(w - 32.0, 360.0), mut v) }
         let from = d.notes.len() - std.num.min(d.notes.len(), 4)
         for k in from..d.notes.len() { v.col_ix(200 + k, ui.Box {}) { mut v => v.text("t", d.notes[k], body) } }
     }
@@ -719,6 +738,16 @@ pub fn Desk.look(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door:
         std.sync.Shared.with_mutex(live, { mut c => c.watch = d.lens.id; c.publish() })
     }
     if d.lens.id > 0 { d.measure() }
+    let aide = std.sync.Shared.with_mutex(live, { c => (c.free, c.did_n, if c.did_n != d.did_n || c.did.len() != d.did.len() { Option.Some(c.did.clone()) } else { Option<Vec<str>>.None }, if c.studio.mark is .Some(m) { m.strips.len() > 0 && c.did_n > 0 } else { false }) })
+    d.free = aide.0
+    if aide.2 is .Some(x) {
+        // Whatever it does shows at the bottom, even with its panel closed.
+        if aide.1 > d.did_n && x.len() > 0 { d.said = "IA: ${x[x.len() - 1]}"; d.said_at = Audio.now() }
+        d.did = x.clone()
+    }
+    d.did_n = aide.1
+    d.can_back = aide.3
+    if d.home == "" { d.home = own_dir() }
     d.can_undo = fresh.4
     d.can_redo = fresh.5
     d.offer = fresh.6.0.clone()
@@ -863,7 +892,7 @@ pub fn Desk.act(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: 
         // While the panel is open there is always a code that works, for the next device.
         .Tick => if d.phone && d.code == "" { let now = Audio.now(); let _ = std.sync.Shared.with_mutex(door, { mut x => if x.shown(now) == "" { x.open_code(x.role.clone(), x.cue.clone(), now) } else { "" } }) }
         .Rec => if d.tr.rec > 0 { d.op(live, "record_stop", bdaw.Args { take: d.tr.rec }, "") } else { d.op(live, "record_start", bdaw.Args {}, "") }
-        .Inspect { docks } => if docks { d.inspect = !d.inspect } else { d.panel = !d.panel; d.phone = false; d.mastering = false; d.check = .None }
+        .Inspect { docks } => if docks { d.inspect = !d.inspect } else { d.panel = !d.panel; d.phone = false; d.aide = false; d.mastering = false; d.check = .None }
         // One thing at a time, from the top.
         .Shut => if had_menu {} else if d.help { d.help = false } else if d.naming.is_some() { d.naming = .None } else if d.grab.is_some() { d.grab = .None } else if d.rule.is_some() { d.rule = .None } else if d.pull.is_some() { d.pull = .None } else if d.lens.id > 0 { d.open_fx(0) } else { d.browse = "" }
         .Menu { aim, x, y } => {
@@ -945,7 +974,7 @@ pub fn Desk.act(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: 
         .Tempo { bpm } => d.op(live, "tempo_set", bdaw.Args { bpm: .Some(std.f64.min(400.0, std.f64.max(20.0, std.f64.round(bpm)))) }, g)
         .Beats { n } => d.op(live, "tempo_set", bdaw.Args { beats: n }, "")
         .Hold { t } => d.hold = t
-        .Mastering => { d.mastering = !d.mastering; d.phone = false; d.panel = false }
+        .Mastering => { d.mastering = !d.mastering; d.phone = false; d.aide = false; d.panel = false }
         .Import => std.sync.Shared.with_mutex(live, { mut c => c.jobs.push(Job { kind: "import" }) })
         .Export => {
             let f = FORMATS[d.format]
@@ -1041,7 +1070,19 @@ pub fn Desk.act(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: 
             let r = std.sync.Shared.with_mutex(live, { mut c => c.answer(yes) })
             d.said = if !r.ok { r.message.clone() } else if yes { "Propuesta aplicada. Cmd Z la deshace" } else { "" }
         }
-        .Phone => { d.phone = !d.phone; d.mastering = false; d.panel = false }
+        .Phone => { d.phone = !d.phone; d.mastering = false; d.aide = false; d.panel = false }
+        .Aide => { d.aide = !d.aide; d.phone = false; d.mastering = false; d.panel = false }
+        .Trust { on } => {
+            std.sync.Shared.with_mutex(live, { mut c => c.trust(on) })
+            d.said = if on { "La IA ya puede cambiar esta sesión" } else { "La IA ya no puede cambiar nada, solo proponer" }
+            d.said_at = Audio.now()
+        }
+        .AideBack => {
+            let did = std.sync.Shared.with_mutex(live, { mut c => let ok = c.studio.go_back(); if ok { c.dirty = true; c.publish() }; ok })
+            d.said = if did { "La mezcla volvió a como estaba. Cmd Z lo deshace" } else { "La mezcla ya estaba así" }
+            d.said_at = Audio.now()
+        }
+        .AideCopy => { d.clip = connect_line(d.home); d.said = "Copiado. Pégalo en Terminal"; d.said_at = Audio.now() }
         .Invite { role, cue } => { let now = Audio.now(); let _ = std.sync.Shared.with_mutex(door, { mut x => x.open_code(role, cue, now) }) }
         .Share { on } => std.sync.Shared.with_mutex(door, { mut x => x.share(on) })
         .Kick { id } => { let _ = std.sync.Shared.with_mutex(door, { mut x => x.revoke(id) }) }
@@ -1208,6 +1249,11 @@ pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared
             let _ = x.open_code("musico", "cue1", now)
         })
         d.look(live, door)
+    } else if ask == "ia" {
+        // For the full test and for pictures: what a person does to let an assistant work.
+        d.act(live, door, .Aide)
+        d.act(live, door, .Trust { on: true })
+        d.look(live, door)
     } else if ask == "red" {
         // For the full test: the local network opens, stays for three seconds and closes.
         d.act(live, door, .Share { on: true })
@@ -1227,7 +1273,7 @@ pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared
             if asks { c.focus(name_field()) }
         }) {
         let shape: ui.PointerCursor = if d.shape == 2 { .ResizeEW } else if d.shape == 1 || (d.lens.id > 0 && (d.deck.over.is_some() || d.rack.over.is_some())) { .Pointer } else { .Default }
-        let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.set_cursor(shape); d.film(mut w) })
+        let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.set_cursor(shape); if d.clip != "" { let _ = w.clipboard_write(d.clip); d.clip = "" }; d.film(mut w) })
         if !seen && !r.is_open(ui.app.MAIN) { return false }
         seen = true
         if until_ns > 0 && Audio.now() > until_ns { r.request_quit() }

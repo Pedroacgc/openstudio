@@ -37,6 +37,7 @@ pub shareable extern service Audio {
     fn plug_ask(k: u32, what: u32) = "bdawn_plug_ask"
     fn plug_error(k: u32, mut out: [u8]) -> u64 = "bdawn_plug_error"
     fn plug_list(mut out: [u8]) -> u64 = "bdawn_plug_list"
+    fn own_dir(mut out: [u8]) -> u64 = "bdawn_own_dir"
     fn disk_free(path: std.ffi.CStr) -> u64 = "bdawn_disk_free"
 }
 

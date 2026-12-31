@@ -2,10 +2,14 @@
 /// preparing a master. It runs beside the audio thread and never holds the studio while it works.
 namespace bdaw_app
 
-/// `import`, `reference`, `export` or `master`. `text` is a file, `goal` the loudness or the bits.
+/// `import`, `reference`, `export`, `master` or `hear`. `text` is a file, `goal` the loudness or the bits.
 pub struct Job { pub kind: str, pub text: str = "", pub strip: str = "", pub goal: f64 = 0.0, pub tone: u64 = 0
     /// For `export`: `wav`, `flac` or `aac`; every channel to its own file; only the cycle.
-    pub format: str = "wav", pub apart: bool = false, pub part: bool = false }
+    pub format: str = "wav", pub apart: bool = false, pub part: bool = false
+    /// Its number, and whether an assistant asked for it.
+    pub id: u64 = 0, pub aide: bool = false
+    /// For `hear`: which channels, from and to which second, and whether before their effects.
+    pub strips: Vec<str> = [], pub from: f64 = 0.0, pub to: f64 = 0.0, pub raw: bool = false }
 
 /// Follows the loudness of the main output.
 pub fn listen_master(live: std.sync.Shared<std.sync.Mutex<Core>>) needs { Audio, std.sys.Clock } {
@@ -39,10 +43,16 @@ pub fn worker(live: std.sync.Shared<std.sync.Mutex<Core>>, home: str) needs { Au
     let all = plug_list()
     std.sync.Shared.with_mutex(live, { mut c => c.catalog = all.clone() })
     while std.sync.Shared.with_mutex(live, { c => c.running }) {
-        let next = std.sync.Shared.with_mutex(live, { mut c => if c.jobs.len() > 0 { let j = (try c.jobs.remove(0)).ok(); if j is .Some(x) { c.doing = match x.kind { "export" => "Exportando", "master" => "Escuchando la mezcla", "keep" => "Guardando", _ => "Leyendo el archivo" } }; j } else { Option<Job>.None } })
+        let next = std.sync.Shared.with_mutex(live, { mut c => if c.jobs.len() > 0 { let j = (try c.jobs.remove(0)).ok(); if j is .Some(x) { c.working = x.id; c.doing = match x.kind { "export" => "Exportando", "master" => "Escuchando la mezcla", "hear" => "La IA está escuchando", "keep" => "Guardando", _ => "Leyendo el archivo" } }; j } else { Option<Job>.None } })
         if next is .Some(j) {
             // Without a path, the person chooses the file. The panel waits here, away from the window and the audio.
             if (j.kind == "import" || j.kind == "reference") && j.text == "" { j.text = chosen_file() }
+            if j.kind == "hear" {
+                let (ok, text) = hear_strips(live, j)
+                // What went wrong is for whoever asked, not for the window.
+                std.sync.Shared.with_mutex(live, { mut c => c.finish(j, ok && c.trouble == "", if c.trouble != "" { c.trouble } else { text }); c.trouble = ""; c.doing = ""; c.done = 0.0; c.working = 0 })
+                continue
+            }
             let said = if (j.kind == "import" || j.kind == "reference") && j.text == "" { "" } else { match j.kind {
                 "keep" => keep_own(live, home, j.text)
                 "export" => export_mix(live, dir, j)
@@ -50,6 +60,12 @@ pub fn worker(live: std.sync.Shared<std.sync.Mutex<Core>>, home: str) needs { Au
                 "reference" => take_reference(live, j)
                 _ => bring_in(live, dir, j)
             } }
+            std.sync.Shared.with_mutex(live, { mut c =>
+                let ok = c.trouble == ""
+                c.finish(j, ok, if !ok { c.trouble } else if said == "" { "Listo" } else { said })
+                c.working = 0
+                if j.aide && ok && j.kind != "master" { c.studio.claim(["archivo", "tono"], "asistente"); c.noted(said) }
+            })
             std.sync.Shared.with_mutex(live, { mut c => if c.trouble != "" { c.notes.push(c.trouble.clone()); c.trouble = ""; c.doing = ""; c.done = 0.0; return }; c.doing = ""; c.done = 0.0; if said != "" { c.notes.push(said.clone()) } })
         }
         std.sys.Clock.sleep(std.time.millis(30))
@@ -81,12 +97,12 @@ pub fn read_audio(path: str, rate: u64) -> Option<(Vec<f32>, Vec<f32>, u64)> nee
 
 /// Plays `s` from the start as fast as it can. Ends when the last region and its tails have died.
 priv fn play_all(live: std.sync.Shared<std.sync.Mutex<Core>>, s: bdaw.Session, refs: Vec<bdaw.MediaRef>, media: Vec<f32>, from: f64, to: f64) -> Option<(Vec<f32>, Vec<f32>)> needs { Audio, std.sys.Clock } {
-    let .Some(all) = play_taps(live, s, refs, media, ["master"], from, to) else { return .None }
+    let .Some(all) = play_taps(live, s, refs, media, ["master"], from, to, 0) else { return .None }
     .Some(((try all.remove(0)).ok()?))
 }
 
-/// The same for several channels at once. The first one says how long they all are.
-priv fn play_taps(live: std.sync.Shared<std.sync.Mutex<Core>>, s: bdaw.Session, refs: Vec<bdaw.MediaRef>, media: Vec<f32>, taps: Vec<str>, from: f64, to: f64) -> Option<Vec<(Vec<f32>, Vec<f32>)>> needs { Audio, std.sys.Clock } {
+/// The same for several channels at once. The first one says how long they all are. `stop` ends at that sample; 0 plays everything.
+priv fn play_taps(live: std.sync.Shared<std.sync.Mutex<Core>>, s: bdaw.Session, refs: Vec<bdaw.MediaRef>, media: Vec<f32>, taps: Vec<str>, from: f64, to: f64, stop: u64) -> Option<Vec<(Vec<f32>, Vec<f32>)>> needs { Audio, std.sys.Clock } {
     let x = s.clone()
     x.mix.click = false
     x.cues = bdaw.Cues {}
@@ -102,11 +118,11 @@ priv fn play_taps(live: std.sync.Shared<std.sync.Mutex<Core>>, s: bdaw.Session, 
         blame(live, bad)
         return .None
     }
-    let out = play_plan(live, x, refs, media, taps, from, to, n, end)
+    let out = play_plan(live, x, refs, media, taps, from, to, n, if stop > 0 { std.num.min(stop, end) } else { end }, stop == 0 || stop > end)
     for q in doors { Audio.plug_close(q) }
     out
 }
-priv fn play_plan(live: std.sync.Shared<std.sync.Mutex<Core>>, x: bdaw.Session, refs: Vec<bdaw.MediaRef>, media: Vec<f32>, taps: Vec<str>, from: f64, to: f64, n: u64, end: u64) -> Option<Vec<(Vec<f32>, Vec<f32>)>> needs { Audio, std.sys.Clock } {
+priv fn play_plan(live: std.sync.Shared<std.sync.Mutex<Core>>, x: bdaw.Session, refs: Vec<bdaw.MediaRef>, media: Vec<f32>, taps: Vec<str>, from: f64, to: f64, n: u64, end: u64, tail: bool) -> Option<Vec<(Vec<f32>, Vec<f32>)>> needs { Audio, std.sys.Clock } {
     let s = x
     let .Ok(p) = (try bdaw.plan_for(x, bdaw.Transport { play: true }, taps.clone(), refs, 1, n, 0)) else { return .None }
     if Audio.bounce_open(0) != 0 { return .None }
@@ -119,7 +135,7 @@ priv fn play_plan(live: std.sync.Shared<std.sync.Mutex<Core>>, x: bdaw.Session, 
     for _t in taps { ls.push(Vec.with_capacity(end + s.rate)); rs.push(Vec.with_capacity(end + s.rate)) }
     let (done, quiet): (u64, u64) = (0, 0)
     let ok = true
-    while done < end + late || (quiet < s.rate && done < end + late + 20 * s.rate) {
+    while done < end + late || (tail && quiet < s.rate && done < end + late + 20 * s.rate) {
         let e = Audio.bounce(p.ints, p.floats, media, mut buf)
         if e != 0 { if e == 98 { blame(live, "Un plugin dejó de responder mientras se exportaba. No se guardó nada") }; ok = false; break }
         let top: f32 = 0.0
@@ -265,7 +281,7 @@ priv fn export_apart(live: std.sync.Shared<std.sync.Mutex<Core>>, s: bdaw.Sessio
         let next = std.num.min(want.len(), at + most)
         let taps: Vec<str> = ["master"]
         for q in want.slice(at, next) { taps.push(q.0.clone()) }
-        let .Some(all) = play_taps(live, s, refs, [], taps, at.to_f64() / want.len().to_f64(), next.to_f64() / want.len().to_f64()) else { return "No hay nada que exportar" }
+        let .Some(all) = play_taps(live, s, refs, [], taps, at.to_f64() / want.len().to_f64(), next.to_f64() / want.len().to_f64(), 0) else { return "No hay nada que exportar" }
         for t in 1..taps.len() {
             let (a, b) = cut_part(all[t], j, s.cues.cycle)
             let top: f32 = 0.0
@@ -387,8 +403,13 @@ priv fn prepare_master(live: std.sync.Shared<std.sync.Mutex<Core>>, j: Job) -> s
         if c.studio.session.revision != revision { return "La mezcla cambió mientras la escuchaba. Pídelo otra vez" }
         let ops: Vec<bdaw.Op> = [bdaw.Op { name: "chain_set", arguments: bdaw.Args { targets: ["master"], chain: codes.clone() } }]
         if c.studio.session.mix.strips[m].db != 0.0 { ops.push(bdaw.Op { name: "fader_set", arguments: bdaw.Args { targets: ["master"], db: .Some(0.0) } }) }
+        // An assistant with permission puts it in place. Everybody else sees it first.
+        if j.aide && c.free {
+            let r = c.aide(bdaw.Request { request_id: "", operations: ops }, "Masterización")
+            return if r.ok { "Masterización aplicada. $note" } else { r.message.clone() }
+        }
         let r = c.propose(bdaw.Request { request_id: "", operations: ops }, note)
-        if r.ok { "" } else { r.text.clone() }
+        if r.ok { if j.aide { "Quedó como propuesta: la persona la aprueba en la ventana. $note" } else { "" } } else { r.text.clone() }
     })
 }
 

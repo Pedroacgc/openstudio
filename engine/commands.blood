@@ -145,6 +145,8 @@ pub struct Actor {
     pub needs: Vec<str>
     /// A musician's own headphone mix: the only thing they may change or hear.
     pub cue: str = ""
+    /// May only undo and redo what it did itself. An assistant never takes back what a person did.
+    pub own_undo: bool = false
 }
 
 pub fn Actor.owner(id: str) -> Actor { Actor { id: id.clone(), needs: ["see", "mix", "record", "edit"] } }
@@ -165,6 +167,9 @@ pub fn Actor.may(a: Actor, n: Need) -> bool {
 struct Answered { key: str, body: Request, reply: Reply }
 struct Pending { id: str, actor: str, revision: u64, expires_ns: u64, ops: Vec<Op> }
 
+/// Changes in a row by the same one.
+struct Streak { who: str = "", n: u64 = 0 }
+
 /// The live session with its transport, history and recently answered requests.
 pub struct Studio {
     pub session: Session
@@ -181,6 +186,11 @@ pub struct Studio {
     pending: Vec<Pending> = []
     plans: u64 = 0
     gesture: str = ""
+    /// Who made the newest changes that undo would take back, and how many of them in a row. The same for redo.
+    tail: Streak = Streak {}
+    ahead: Streak = Streak {}
+    /// The mix as it was when an assistant got permission to change it.
+    mark: Option<Mix> = .None
 }
 
 const KEEP_ANSWERS: u64 = 512
@@ -503,6 +513,9 @@ priv fn Studio.execute(mut st: Studio, who: Actor, req: Request, move ops: Vec<O
             }
         }
     }
+    if who.own_undo && ((history == "undo" && (st.tail.n == 0 || st.tail.who != who.id)) || (history == "redo" && (st.ahead.n == 0 || st.ahead.who != who.id))) {
+        fail no("not_yours", "El último cambio no lo hiciste tú. Solo la persona lo puede deshacer o rehacer")
+    }
     if history == "undo" {
         if st.undo.len() == 0 { fail no("nothing_to_undo", "No hay nada que deshacer") }
         mix = st.undo[st.undo.len() - 1].clone()
@@ -516,12 +529,24 @@ priv fn Studio.execute(mut st: Studio, who: Actor, req: Request, move ops: Vec<O
     let changes = diff(st.session.mix, mix)
     let before = st.session.mix.clone()
     match history {
-        "undo" => { st.undo.truncate(st.undo.len() - 1); st.redo.push(move before) }
-        "redo" => { st.redo.truncate(st.redo.len() - 1); st.undo.push(move before) }
+        "undo" => {
+            st.undo.truncate(st.undo.len() - 1)
+            st.redo.push(move before)
+            st.ahead = one_more(st.ahead, who.id)
+            st.tail.n = if st.tail.n > 0 { st.tail.n - 1 } else { 0 }
+        }
+        "redo" => {
+            st.redo.truncate(st.redo.len() - 1)
+            st.undo.push(move before)
+            st.tail = one_more(st.tail, who.id)
+            st.ahead.n = if st.ahead.n > 0 { st.ahead.n - 1 } else { 0 }
+        }
         _ => if edits && changes.len() > 0 && (req.gesture == "" || st.gesture != "${who.id}/${req.gesture}") {
             if st.undo.len() >= KEEP_UNDO { drop_at(mut st.undo, 0) }
             st.undo.push(move before)
             st.redo.clear()
+            st.tail = one_more(st.tail, who.id)
+            st.ahead = Streak {}
         }
     }
     // A first step that changed nothing kept nothing to go back to, so the next one must.
@@ -540,11 +565,36 @@ priv fn Studio.execute(mut st: Studio, who: Actor, req: Request, move ops: Vec<O
     }
 }
 
+priv fn one_more(t: Streak, who: str) -> Streak { Streak { who: who.clone(), n: if t.who == who { t.n + 1 } else { 1 } } }
+
+/// The last change was made by a helper for `who`, so it counts as theirs.
+pub fn Studio.claim(mut st: Studio, helpers: Vec<str>, who: str) { if helpers.contains(st.tail.who) { st.tail.who = who.clone() } }
+
+/// Remembers the mix, to go back to it whatever an assistant does.
+pub fn Studio.remember(mut st: Studio) { st.mark = .Some(st.session.mix.clone()) }
+
+/// Back to the remembered mix, as one change that can be undone.
+pub fn Studio.go_back(mut st: Studio) -> bool {
+    let .Some(m) = st.mark.clone() else { return false }
+    if m == st.session.mix { return false }
+    if st.undo.len() >= KEEP_UNDO { drop_at(mut st.undo, 0) }
+    st.undo.push(st.session.mix.clone())
+    st.redo.clear()
+    st.tail = Streak { who: "ventana", n: 1 }
+    st.ahead = Streak {}
+    st.gesture = ""
+    st.rides = []
+    st.session.mix = m
+    st.session.revision += 1
+    true
+}
+
 /// Adds the clips of a finished take. It is part of the session, not an edit to undo by accident.
 pub fn Studio.add_take(mut st: Studio, move clips: Vec<Clip>) {
     if clips.len() == 0 { return }
     for i in 0..st.undo.len() { for c in clips { st.undo[i].clips.push(c.clone()) } }
     for i in 0..st.redo.len() { for c in clips { st.redo[i].clips.push(c.clone()) } }
+    if st.mark is .Some(m) { let x = m.clone(); for c in clips { x.clips.push(c.clone()) }; st.mark = .Some(move x) }
     for c in move clips { if !st.session.files.contains(c.file) { st.session.files.push(c.file.clone()) }; st.session.mix.clips.push(move c) }
     st.session.revision += 1
 }
@@ -553,6 +603,7 @@ pub fn Studio.add_take(mut st: Studio, move clips: Vec<Clip>) {
 pub fn Studio.add_passes(mut st: Studio, move passes: Vec<Clip>, move heard: Vec<Clip>) {
     for i in 0..st.undo.len() { for c in passes { st.undo[i].takes.push(c.clone()) } }
     for i in 0..st.redo.len() { for c in passes { st.redo[i].takes.push(c.clone()) } }
+    if st.mark is .Some(m) { let x = m.clone(); for c in passes { x.takes.push(c.clone()) }; st.mark = .Some(move x) }
     for c in move passes { if !st.session.files.contains(c.file) { st.session.files.push(c.file.clone()) }; st.session.mix.takes.push(move c) }
     st.add_take(move heard)
 }
