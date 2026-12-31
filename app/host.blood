@@ -30,6 +30,7 @@ pub shareable extern service Audio {
     fn drop_look(mut out: [f32]) -> u32 = "bdawn_drop_look"
     fn drop_take(mut out: [u8]) -> u64 = "bdawn_drop_take"
     fn drop_fake(paths: std.ffi.CStr, x: f32, y: f32, let_go: u32) -> u32 = "bdawn_drop_fake"
+    fn lan(mut out: [u8]) -> u64 = "bdawn_lan"
     fn incident(i: u32, mut out: [u64]) -> u32 = "bdawn_incident"
     fn now() -> u64 = "bdawn_now"
     fn plug_open(id: std.ffi.CStr, state: std.ffi.CStr, title: std.ffi.CStr, rate: u32, offline: u32) -> i32 = "bdawn_plug_open"
@@ -98,6 +99,14 @@ pub fn device_list() -> Vec<Device> needs { Audio } {
         })
     }
     out
+}
+
+/// Address of this computer on the local network, or empty without one.
+pub fn lan_address() -> str needs { Audio } {
+    let buf: Vec<u8> = Vec.filled(64, 0)
+    let n = Audio.lan(mut buf)
+    buf.truncate(n)
+    std.text.from_utf8(buf) ?? ""
 }
 
 priv fn number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }

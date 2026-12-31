@@ -33,6 +33,8 @@ pub enum Msg {
     Approve { yes: bool }
     Bank { first: u64 }
     Invite { role: str, cue: str }
+    /// Opens or closes the local network to phones.
+    Share { on: bool }
     Kick { id: str }
     Flip { key: Key, strip: u64 }
     Fader { strip: u64, db: f32 }
@@ -145,7 +147,7 @@ pub enum Msg {
 }
 
 /// A paired device as the window shows it.
-pub struct Caller { id: str, line: str, hears: str, online: bool }
+pub struct Caller { pub id: str, pub name: str, pub role: str, pub does: str, pub state: str, pub online: bool }
 
 pub struct Desk {
     s: bdaw.Session
@@ -160,6 +162,11 @@ pub struct Desk {
     role: str = "ingeniero"
     cue: str = ""
     code: str = ""
+    /// Seconds left for that code, whether the local network was asked for and is open, and why not.
+    code_s: u64 = 0
+    wanted: bool = false
+    lan: str = ""
+    trouble: str = ""
     levels: Vec<f32>
     st: Vec<u64>
     check: Option<bdaw.Diagnosis> = .None
@@ -420,7 +427,8 @@ priv fn cell(mut v: ui.View<Msg>, key: str, w: f32, big: str, size: f32, ink: u3
 }
 
 priv fn phone_knob(d: Desk, mut v: ui.View<Msg>) {
-    if d.guests.len() > 0 { v.text("n", "${d.guests.len()}", words(mut v, 12.0, GREEN, ui.FACE_SEMIBOLD)) }
+    let n = d.present()
+    if n > 0 { v.text("n", "$n", words(mut v, 12.0, GREEN, ui.FACE_SEMIBOLD)) }
     tap(mut v, "phone", .Phone, "Controlar desde un celular", d.phone, CAP, INK, 36.0, 36.0, .Phone)
 }
 priv fn undo_knobs(d: Desk, mut v: ui.View<Msg>) {
@@ -607,26 +615,6 @@ priv fn field_style<M>(mut v: ui.View<M>) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(rgb(WELL)), radius: 7.0, border_w: 1.0, border: .Some(rgb(EDGE)), pressed_border: .Some(rgb(GREEN)), color: .Some(rgb(INK)), caret_ink: .Some(rgb(GREEN)), font: face(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 7.0) })
 }
 
-/// Dark on light with the wide border that cameras need, whatever the window's colours are.
-priv fn draw_qr(text: str, mut v: ui.View<Msg>) {
-    let .Some(q) = bdaw.qr(text, 8) else { return }
-    let unit: f32 = 5.0
-    let side = (q.size + 8).to_f32() * unit
-    v.stack("qr", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
-        let _ = v.paint_rect(block(0.0, 0.0, side, side, rgb(0xFFFFFF), 0.0))
-        for y in 0..q.size {
-            let x: u64 = 0
-            while x < q.size {
-                let e = x
-                while e < q.size && q.dark[y * q.size + e] { e += 1 }
-                if e > x { let _ = v.paint_rect(block((x + 4).to_f32() * unit, (y + 4).to_f32() * unit, (e - x).to_f32() * unit, unit, rgb(0x000000), 0.0)) }
-                x = e + 1
-            }
-        }
-        v.describe_label("Código QR para vincular un celular")
-    }
-}
-
 priv fn name_in(m: bdaw.Mix, id: str) -> str { if m.find(id) is .Some(i) { m.strips[i].name.clone() } else { id.clone() } }
 
 priv fn draw_side(d: Desk, w: f32, mut v: ui.View<Msg>) {
@@ -668,43 +656,7 @@ priv fn draw_side(d: Desk, w: f32, mut v: ui.View<Msg>) {
             }
         }
         if d.mastering { draw_master(d, w - 32.0, mut v) }
-        if d.phone {
-            v.text("ph", "Conectar un celular", head)
-            v.row("roles", ui.Box { gap: 4.0 }) { mut v =>
-                let cue = ""
-                for c in d.s.mix.strips { if cue == "" && c.kind == "cue" { cue = c.id.clone() } }
-                knob(mut v, "eng", "Ingeniero", "Puede mezclar y grabar", d.role == "ingeniero", CAP, 66.0, 30.0, .Invite { role: "ingeniero", cue: "" })
-                knob(mut v, "ope", "Operador", "Puede grabar y reproducir", d.role == "operador", CAP, 64.0, 30.0, .Invite { role: "operador", cue: "" })
-                if cue != "" { knob(mut v, "mus", "Músico", "Solo su mezcla de audífonos", d.role == "musico", CAP, 58.0, 30.0, .Invite { role: "musico", cue }) }
-                knob(mut v, "oye", "Oyente", "Solo escucha la mezcla completa", d.role == "oyente", CAP, 58.0, 30.0, .Invite { role: "oyente", cue: "" })
-            }
-            if d.role == "musico" {
-                for k in 0..d.s.mix.strips.len() {
-                    let c = d.s.mix.strips[k]
-                    if c.kind == "cue" { v.row_ix(300 + k, ui.Box {}) { mut v => knob(mut v, "cue", c.name, "Usar ${c.name}", d.cue == c.id, CAP, 160.0, 30.0, .Invite { role: "musico", cue: c.id.clone() }) } }
-                }
-            }
-            let near = d.url.starts_with("http://127.")
-            if d.code == "" { v.text("none", "Elige un papel para pedir un código nuevo.", body) }
-            else {
-                if !near { draw_qr("${d.url}#${d.code}", mut v) }
-                v.text("url", d.url, words(mut v, 13.0, INK, ui.FACE_MONO))
-                v.text("code", d.code, words(mut v, 18.0, INK, ui.FACE_MONO))
-                v.text("ttl", "Sirve una vez y vence en 3 minutos.", body)
-            }
-            if near { v.text("near", "Esta dirección solo abre en esta computadora. Para un celular, abre OpenStudio con --lan y tu dirección de red.", body) }
-            for k in 0..d.guests.len() {
-                let g = d.guests[k]
-                v.row_ix(400 + k, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    v.col("who", ui.Box { w: .Fixed { pt: 176.0 }, gap: 2.0 }) { mut v =>
-                        v.text("l", g.line, words(mut v, 12.0, INK, ui.FACE_REGULAR))
-                        v.text("h", g.hears, words(mut v, 11.0, if g.online { GREEN } else { DIM }, ui.FACE_REGULAR))
-                    }
-                    knob(mut v, "kick", "Quitar", "Desconectar ${g.line}", false, GREEN, 72.0, 30.0, .Kick { id: g.id.clone() })
-                }
-            }
-            if d.guests.len() > 1 { knob(mut v, "rev", "Desconectar a todos", "Desconectar a todos", false, GREEN, 142.0, 30.0, .Revoke) }
-        }
+        if d.phone { draw_phone(d, std.f32.min(w - 32.0, 360.0), mut v) }
         let from = d.notes.len() - std.num.min(d.notes.len(), 4)
         for k in from..d.notes.len() { v.col_ix(200 + k, ui.Box {}) { mut v => v.text("t", d.notes[k], body) } }
     }
@@ -779,21 +731,29 @@ pub fn Desk.look(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door:
     d.offer_note = fresh.6.1.clone()
     let now = Audio.now()
     let m = d.s.mix.clone()
-    let (code, role, cue, guests) = std.sync.Shared.with_mutex(door, { x =>
+    let (code, role, cue, guests, net) = std.sync.Shared.with_mutex(door, { x =>
         let all: Vec<Caller> = []
         for g in x.guests {
-            let of = if g.cue == "" { "" } else { ", ${name_in(m, g.cue)}" }
+            let ago = ago_words(if now > g.since_ns { (now - g.since_ns) / 1_000_000_000 } else { 0 })
             all.push(Caller {
-                id: g.id.clone(), line: "${g.name}: ${role_words(g.role)}$of", online: g.online > 0
-                hears: if g.online == 0 { "Sin conexión" } else if g.source == "" { "Conectado, no escucha" } else { "Escucha ${name_in(m, g.source)}" }
+                id: g.id.clone(), name: g.name.clone(), role: g.role.clone(), online: g.online > 0
+                does: if g.cue == "" { role_words(g.role) } else { "${role_words(g.role)}, ${name_in(m, g.cue)}" }
+                state: if g.online == 0 { "Sin conexión $ago" } else if g.source == "" { "Conectado $ago" } else { "Escucha ${name_in(m, g.source)}" }
             })
         }
-        (x.shown(now), x.role.clone(), x.cue.clone(), all)
+        (x.shown(now), x.role.clone(), x.cue.clone(), all, (x.left_s(now), x.wanted, x.lan.clone(), x.trouble.clone(), x.url()))
     })
     d.code = code
     d.role = role
     d.cue = cue
+    // Whoever just paired is named at the bottom.
+    for g in guests { if d.guests.find_index({ x => x.id == g.id }).is_none() { d.said = "${g.name} se vinculó como ${role_words(g.role)}"; d.said_at = now } }
     d.guests = guests
+    d.code_s = net.0
+    d.wanted = net.1
+    d.lan = net.2.clone()
+    d.trouble = net.3.clone()
+    d.url = net.4.clone()
     Audio.status(mut d.st)
     // Faders and knobs follow their curves.
     for i in 0..d.plain.strips.len() { if i < d.s.mix.strips.len() && d.plain.strips[i].lanes.len() > 0 { d.s.mix.strips[i] = d.plain.as_heard(i, d.st[ST_POS], d.s.rate) } }
@@ -906,7 +866,11 @@ pub fn Desk.act(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: 
     let keeps = msg is .Tick || msg is .Over { .. } || msg is .Off { .. } || msg is .Release || msg is .Slide { .. } || msg is .Point { .. } || msg is .Typed { .. } || msg is .Menu { .. }
     if !keeps { d.menu = .None }
     match msg {
-        .Tick => d.receive(live)
+        .Tick => {
+            d.receive(live)
+            // While the panel is open there is always a code that works, for the next device.
+            if d.phone && d.code == "" { let now = Audio.now(); let _ = std.sync.Shared.with_mutex(door, { mut x => if x.shown(now) == "" { x.open_code(x.role.clone(), x.cue.clone(), now) } else { "" } }) }
+        }
         .Over { strip } => d.over = strip.clone()
         .Off { strip } => if d.over == strip { d.over = "" }
         .Rec => if d.tr.rec > 0 { d.op(live, "record_stop", bdaw.Args { take: d.tr.rec }, "") } else { d.op(live, "record_start", bdaw.Args {}, "") }
@@ -1090,6 +1054,7 @@ pub fn Desk.act(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: 
         }
         .Phone => { d.phone = !d.phone; d.mastering = false; d.panel = false }
         .Invite { role, cue } => { let now = Audio.now(); let _ = std.sync.Shared.with_mutex(door, { mut x => x.open_code(role, cue, now) }) }
+        .Share { on } => std.sync.Shared.with_mutex(door, { mut x => x.share(on) })
         .Kick { id } => { let _ = std.sync.Shared.with_mutex(door, { mut x => x.revoke(id) }) }
         .Revoke => std.sync.Shared.with_mutex(door, { mut x => x.revoke_all() })
         .AddStereo => { d.act_takes(live, msg); d.look(live, door); if d.said == "" { d.pick = d.s.mix.strips[d.s.mix.strips.len() - 1].id.clone() } }
@@ -1107,11 +1072,11 @@ pub fn Desk.act(mut d: Desk, live: std.sync.Shared<std.sync.Mutex<Core>>, door: 
 priv fn tenth(db: f32) -> f64 { std.f64.round(db.to_f64() * 10.0) / 10.0 }
 
 /// Runs the window on the calling thread until it closes. Returns false if it could not open.
-pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, url: str, until_ns: u64, panel: bool, ask: str, size: (f32, f32)) -> bool
+pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, until_ns: u64, panel: bool, ask: str, size: (f32, f32)) -> bool
     needs { Audio, Solid, ui.WindowHost, ui.MacUnsafeHost, std.sys.Random } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
-    let d = Desk.new(url)
+    let d = Desk.new("")
     d.phone = panel
     d.look(live, door)
     if ask == "propuesta" {
@@ -1242,17 +1207,24 @@ pub fn window(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared
         if ask == "acercado" { d.per = 120.0; d.left = 6.0; d.follow = false }
     } else if ask == "celular" {
         // Made-up address and devices, to see and scan the pairing panel without opening the network.
-        d.url = "http://192.168.1.20:8791/"
         d.phone = true
         let now = Audio.now()
         std.sync.Shared.with_mutex(door, { mut x =>
-            for g in [("iPhone de Ana", "musico", "cue1"), ("iPad de cabina", "ingeniero", "")] {
+            x.lan = "192.168.1.20"
+            for g in [("Ana", "musico", "cue1", 1i64), ("iPad de cabina", "ingeniero", "", 1), ("Beto", "operador", "", 0)] {
                 let code = x.open_code(g.1, g.2, now)
                 let _ = x.pair(code, g.0, now)
+                x.note("celular-${x.guests.len()}", g.2, g.3, now)
             }
             let _ = x.open_code("musico", "cue1", now)
         })
         d.look(live, door)
+    } else if ask == "red" {
+        // For the full test: the local network opens, stays for three seconds and closes.
+        d.act(live, door, .Share { on: true })
+        let from = Audio.now()
+        while Audio.now() < from + 3_000_000_000 { d.look(live, door) }
+        d.act(live, door, .Share { on: false })
     } else if ask != "" { if d.s.mix.find(ask) is .Some(i) { d.act(live, door, .Why { strip: i }); d.act(live, door, .Preview) } }
     let title = "OpenStudio: ${d.s.name}"
     let seen = false

@@ -96,7 +96,7 @@ Con un dispositivo real, `build/openstudio --devices` da la lista:
 build/openstudio sessions/mia --in ENTRADA_UID --out SALIDA_UID --block 128
 ```
 
-Al arrancar imprime la dirección de la página de control. Por defecto solo responde en esta computadora. `--lan IP` la abre a tu red **sin cifrado**: úsala solo para pruebas en una red tuya.
+Al arrancar imprime la dirección de la página de control. Empieza respondiendo solo en esta computadora. Para abrirla a tu red usa el botón del celular en la ventana, o `--lan IP` desde la terminal. La conexión va **sin cifrado**: úsala solo en una red tuya.
 
 ![Atajos](docs/img/atajos.png)
 
@@ -125,7 +125,15 @@ La tecla **?** muestra todos los atajos dentro del programa. Siguen lo habitual 
 | Cmd con la rueda | Acercar o alejar el tiempo |
 | Doble clic en un fader | Volver a 0 dB |
 
-El botón del celular da un QR según el papel: ingeniero, operador, músico (solo su mezcla de audífonos) u oyente. También desconecta a uno solo.
+## Conectar un celular
+
+<img src="docs/img/celular.png" width="300" alt="Panel con el acceso por Wi-Fi, el QR y la lista de conectados">
+
+1. Presiona el botón del celular, arriba a la derecha, y enciende **Acceso por Wi-Fi**. Siempre empieza apagado.
+2. Elige con qué papel entra: ingeniero, operador, músico (solo su mezcla de audífonos) u oyente.
+3. Escanea el QR desde un celular en la misma red. Cada código sirve una vez y cambia solo.
+
+Abajo del QR ves quién está conectado, su papel y qué escucha, y quitas a uno o a todos. Cada quien puede escribir su nombre en su celular. Al apagar el acceso se desconectan los que entraron por la red. Si macOS pregunta si permites conexiones entrantes, acéptalas.
 
 ## Grabar por vueltas y armar la mejor toma
 
