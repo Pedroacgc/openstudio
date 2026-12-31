@@ -4,6 +4,7 @@
 #include "plug.h"
 #include "door.h"
 #include <fcntl.h>
+#include <limits.h>
 #include <mach-o/dyld.h>
 #include <math.h>
 #include <os/os_sync_wait_on_address.h>
@@ -115,6 +116,17 @@ static int helper(char *out, size_t cap) {
     if (!cut) return 0;
     *cut = 0;
     return snprintf(out, cap, "%s/au_host", self) < (int)cap && access(out, X_OK) == 0;
+}
+
+/* Folder of this program, without the last bar. Gives its length, or 0. */
+size_t bdawn_own_dir(uint8_t *out, size_t cap) {
+    char self[1024], real[PATH_MAX];
+    uint32_t n = sizeof self;
+    if (_NSGetExecutablePath(self, &n) || !realpath(self, real)) return 0;
+    char *cut = strrchr(real, '/');
+    if (!cut || (size_t)(cut - real) > cap) return 0;
+    memcpy(out, real, (size_t)(cut - real));
+    return (size_t)(cut - real);
 }
 
 /* Starts the program of plugins. It gets nothing of ours but the shared memory, as file 3, or `out` as its output. */

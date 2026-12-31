@@ -2,7 +2,7 @@
 """Puts build/openstudio inside "build/OpenStudio.app" so it opens with a double click. macOS only.
 
 The signature is local (ad hoc): it works on this Mac and is not meant to be handed out.
-Run it after `blood build bdaw_app.main -o build/openstudio`. `--icon` draws app/icon/icon.png again
+Run it after building `bdaw_app.main` and `bdaw_app.ctl.main` into build/. `--icon` draws app/icon/icon.png again
 (needs numpy); otherwise only tools that come with macOS are used.
 """
 import pathlib, plistlib, shutil, struct, subprocess, sys, tempfile, zlib
@@ -63,6 +63,9 @@ def main():
     (app / "Contents/MacOS").mkdir(parents=True)
     (app / "Contents/Resources").mkdir()
     shutil.copy2(ROOT / "build/openstudio", app / "Contents/MacOS/openstudio")
+    # What a terminal or an assistant talks to the studio with.
+    shutil.copy2(ROOT / "build/openstudioctl", app / "Contents/MacOS/openstudioctl")
+    subprocess.run(["codesign", "--force", "--sign", "-", str(app / "Contents/MacOS/openstudioctl")], check=True, stderr=subprocess.DEVNULL)
     # Plugins run in this other program, beside the studio.
     host = app / "Contents/MacOS/au_host"
     subprocess.run(["clang", "-fobjc-arc", "-O2", "-Wall", "-Wno-unguarded-availability-new", "-o", str(ROOT / "build/au_host"), str(ROOT / "plugins/au_host.m"),

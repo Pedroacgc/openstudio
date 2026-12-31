@@ -33,9 +33,9 @@ Estados: **propuesta** (sin código), **prototipo** (funciona en parte), **valid
 | DSP-01 | 7 | EQ, dinámica, reverb, limitador y medidores propios | P1 | ENG-01 | Prototipo: 37 efectos, medidor LUFS y masterización. Falta comparar de oído. Ver efectos.md | fx_tests, dsp_tests, e2e.py | Pruebas de nulidad y curvas publicadas |
 | AI-01 | 8 | Encontrar una ruta muda y ofrecer arreglo reversible | P0 | MIX-01 | Validada en macOS arm64 | diagnose_tests, navegador | Explica, muestra el cambio, aplica y deshace |
 | AI-02 | 8 | Asistente con proveedor configurable y clave propia | P1 | CMD-01 | Propuesta | Falta | Clave solo en el llavero; límite de gasto |
-| AI-03 | 8 | Enrutar 24 pistas a una reverb con una sola orden | P1 | CMD-01 | Prototipo: una orden por terminal o MCP, con propuesta y aprobación. Falta probar con un modelo | commands_tests | Vista previa, un cambio y un deshacer |
+| AI-03 | 8 | Enrutar 24 pistas a una reverb con una sola orden | P1 | CMD-01 | Prototipo: una orden por terminal o MCP, con propuesta y aprobación, o directo si la persona encendió «Control de la IA» | commands_tests, e2e.py | Vista previa, un cambio y un deshacer |
 | CMD-01 | 9 | Un registro de órdenes con permisos, versión y no repetición | P0 | Ninguna | Validada en macOS arm64 | commands_tests, e2e.py | Repetir REC no crea otra toma |
-| CMD-02 | 9 | CLI y MCP, con costo de tokens medido | P1 | CMD-01 | Validada en macOS arm64 con el cliente oficial de MCP 2.4.1. Falta medir éxito y costo con un modelo real | e2e.py, tokens.py | Mismas órdenes y resultados que la ventana |
+| CMD-02 | 9 | CLI y MCP, con costo de tokens medido | P1 | CMD-01 | Validada en macOS arm64 con el cliente oficial de MCP 2.4.1. Un modelo ya mezcló y masterizó una canción de prueba con sonidos sintéticos. Falta medir éxito y costo en muchas tareas | e2e.py, tokens.py | Mismas órdenes y resultados que la ventana |
 | REM-01 | 10 | Controlar y escuchar en estéreo desde una página | P0 | CMD-01 | Validada en la misma computadora con entrada simulada | navegador, e2e.py | Izquierda y derecha correctas; sin huecos |
 | REM-02 | 10 | Seguir grabando si el celular se desconecta | P0 | REM-01 | Validada en la misma computadora | e2e.py | La toma no se corta |
 | REM-03 | 10 | Celular real en Wi-Fi | P0 | REM-01 | Pendiente de ensayo físico | Falta | Mezcla de 10 minutos sin cortes |

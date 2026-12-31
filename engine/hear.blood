@@ -1,0 +1,296 @@
+/// Listens to a finished sound and says in numbers what an engineer would hear: loudness, balance,
+/// peaks, stereo, silence and damage. It runs away from the audio thread.
+namespace bdaw
+
+/// `parts` are the loudest 3 s of each stretch of the song, in LUFS. `thirds` are 30 levels, a third
+/// of an octave each, from 25 Hz to 20 kHz, in dB of the whole sound.
+pub struct Hearing {
+    pub loud: LoudReport
+    /// Loudest 3 s.
+    pub short: f64 = -120.0
+    pub parts: Vec<f64> = []
+    pub part_s: f64 = 0.0
+    pub rms: f64 = -120.0
+    /// First and last moment with sound, in seconds, and how much of the time there is some.
+    pub first: f64 = 0.0
+    pub last: f64 = 0.0
+    pub busy: f64 = 0.0
+    /// Level of the quietest moments that are not digital silence.
+    pub floor: f64 = -120.0
+    pub thirds: Vec<f64> = []
+    /// Frequencies that stand out of what surrounds them: hertz and dB.
+    pub peaks: Vec<(f64, f64)> = []
+    /// From -1 (opposite) to 1 (the same on both sides); the same below 120 Hz; sides against middle in dB; left against right in dB.
+    pub alike: f64 = 1.0
+    pub alike_low: f64 = 1.0
+    pub sides: f64 = -120.0
+    pub lean: f64 = 0.0
+    /// Average that is not zero, as part of full scale.
+    pub offset: f64 = 0.0
+    /// Tops cut flat, and samples over full scale.
+    pub flat: u64 = 0
+    pub over: u64 = 0
+}
+
+const THIRDS: u64 = 30
+/// Level under which nobody hears anything, in dB.
+const NOTHING: f64 = -90.0
+
+/// Centre of a third of an octave.
+pub fn third_hz(i: u64) -> f64 { 1000.0 * std.f64.pow(2.0, (i.to_f64() - 16.0) / 3.0) }
+
+priv fn log10s(e: f64) -> f64 { if e <= 0.000000000001 { -120.0 } else { 10.0 * std.f64.log10(e) } }
+
+pub fn hear(l: [f32], r: [f32], rate: u64) -> Hearing {
+    let len = std.num.min(l.len(), r.len())
+    let out = Hearing { loud: LoudReport {} }
+    if len == 0 || rate == 0 { return out }
+    let fs = rate.to_f64()
+    // Loudness, second by second, and its shape over the song.
+    let secs = std.num.max(1, len / rate)
+    let each = std.num.max(3, (secs + 15) / 16)
+    out.part_s = each.to_f64()
+    let m = Loudness.new(rate)
+    let at: u64 = 0
+    let k: u64 = 0
+    while at < len {
+        let to = std.num.min(len, at + rate)
+        m.add(l[at..to], r[at..to])
+        let now = m.report()
+        out.short = std.f64.max(out.short, now.short)
+        if k % each == 0 { out.parts.push(-120.0) }
+        let i = out.parts.len() - 1
+        // A sound of less than three seconds only has the shorter window, which reads higher.
+        out.parts[i] = std.f64.max(out.parts[i], if len < 3 * rate { now.moment } else { now.short })
+        at = to
+        k += 1
+    }
+    out.loud = m.report()
+    // Level, sides and damage.
+    let (ll, rr, lr, dc): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+    let top: f32 = 0.0
+    for i in 0..len { top = std.f32.max(top, std.f32.max(l[i].abs(), r[i].abs())) }
+    let look = std.num.max(1, rate / 10)
+    let (e, n): (f64, u64) = (0.0, 0)
+    let lows: Vec<f64> = []
+    let (heard, looks): (u64, u64) = (0, 0)
+    let run: [u64; 2] = [0; 2]
+    for i in 0..len {
+        let (a, b) = (l[i].to_f64(), r[i].to_f64())
+        ll += a * a
+        rr += b * b
+        lr += a * b
+        dc += a + b
+        e += a * a + b * b
+        n += 1
+        for side in 0..2u64 {
+            let (x, was) = if side == 0 { (l[i], if i > 0 { l[i - 1] } else { 0.0 }) } else { (r[i], if i > 0 { r[i - 1] } else { 0.0 }) }
+            if x.abs() > 1.0 { out.over += 1 }
+            // A top cut flat repeats the same value near the highest one.
+            if x == was && x.abs() > 0.1 && x.abs() >= top * 0.97 { run[side] += 1; if run[side] == 2 { out.flat += 1 } } else { run[side] = 0 }
+        }
+        if n == look || i + 1 == len {
+            let v = log10s(e / (2 * n).to_f64())
+            looks += 1
+            if v > -60.0 {
+                if heard == 0 { out.first = (i + 1 - n).to_f64() / fs }
+                out.last = (i + 1).to_f64() / fs
+                heard += 1
+            }
+            if v > -119.0 { lows.push(v) }
+            e = 0.0
+            n = 0
+        }
+    }
+    out.rms = log10s((ll + rr) / (2 * len).to_f64())
+    out.busy = heard.to_f64() / std.num.max(1, looks).to_f64()
+    lows.sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    if lows.len() > 0 { out.floor = lows[lows.len() / 20] }
+    out.offset = dc / (2 * len).to_f64()
+    if ll > 0.0 && rr > 0.0 { out.alike = lr / std.f64.sqrt(ll * rr) } else if ll + rr > 0.0 { out.alike = 0.0 }
+    let (mid, side) = ((ll + rr + 2.0 * lr) / 4.0, std.f64.max(0.0, (ll + rr - 2.0 * lr) / 4.0))
+    out.sides = log10s(side / std.f64.max(0.0000000001, mid))
+    out.lean = log10s(ll / len.to_f64()) - log10s(rr / len.to_f64())
+    let (p, low) = power_of(l, r, len)
+    out.alike_low = low.1
+    out.thirds = thirds_of(p, fs)
+    if out.rms > NOTHING { out.peaks = peaks_of(p, fs) }
+    // Nothing down there says nothing about the sides.
+    if low.0 < 0.0001 { out.alike_low = 1.0 }
+    out
+}
+
+/// Average power of every frequency of `LOOK` samples, both sides together, with what part of it is
+/// below 120 Hz and how alike the sides are there.
+priv fn power_of(l: [f32], r: [f32], len: u64) -> (Vec<f64>, (f64, f64)) {
+    let p: Vec<f64> = Vec.filled(LOOK / 2 + 1, 0.0)
+    let z: Vec<f32> = Vec.filled(4 * LOOK, 0.0)
+    fft_table(LOOK, mut z, 2 * LOOK)
+    let (ll, rr, lr, all): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+    let count = 0.0f64
+    let hop = std.num.max(LOOK / 2, len / 3000)
+    let at: u64 = 0
+    loop {
+        // A sound shorter than one look is heard once, with silence after it.
+        for i in 0..LOOK {
+            let w = 0.5 - 0.5 * std.f32.cos(6.2831853 * i.to_f32() / LOOK.to_f32())
+            z[i] = if at + i < len { l[at + i] * w } else { 0.0 }
+            z[LOOK + i] = if at + i < len { r[at + i] * w } else { 0.0 }
+        }
+        fft(LOOK, mut z, 0, LOOK, 2 * LOOK)
+        for k in 1..LOOK / 2 {
+            let (a, c, d, f) = (z[k].to_f64(), z[LOOK + k].to_f64(), z[LOOK - k].to_f64(), z[2 * LOOK - k].to_f64())
+            // Left is the even part and right the odd one.
+            let (lx, ly, rx, ry) = ((a + d) / 2.0, (c - f) / 2.0, (c + f) / 2.0, (d - a) / 2.0)
+            let e = lx * lx + ly * ly + rx * rx + ry * ry
+            p[k] += e
+            all += e
+            if k <= LOW_K { ll += lx * lx + ly * ly; rr += rx * rx + ry * ry; lr += lx * rx + ly * ry }
+        }
+        count += 1.0
+        at += hop
+        if at + LOOK > len { break }
+    }
+    for k in 0..p.len() { p[k] = p[k] / count }
+    (p, (if all > 0.0 { (ll + rr) / all } else { 0.0 }, if ll * rr > 0.0 { lr / std.f64.sqrt(ll * rr) } else { 0.0 }))
+}
+/// About 120 Hz at 48 kHz.
+priv const LOW_K: u64 = 20
+
+priv fn thirds_of(p: Vec<f64>, fs: f64) -> Vec<f64> {
+    let sum: Vec<f64> = Vec.filled(THIRDS, 0.0)
+    let whole = 0.0
+    let unit_hz = fs / LOOK.to_f64()
+    for i in 0..THIRDS {
+        let (lo, hi) = (third_hz(i) * 0.8909 / unit_hz, third_hz(i) * 1.1225 / unit_hz)
+        // Low thirds are narrower than one line: each takes its part of the lines it touches.
+        let k = std.f64.floor(lo + 0.5).to_u64()
+        while k.to_f64() - 0.5 < hi && k < p.len() {
+            let part = std.f64.min(hi, k.to_f64() + 0.5) - std.f64.max(lo, k.to_f64() - 0.5)
+            if part > 0.0 { sum[i] += p[k] * part }
+            k += 1
+        }
+        whole += sum[i]
+    }
+    [if whole > 0.0 { std.f64.max(-120.0, log10s(x / whole)) } else { -120.0 } for x in sum]
+}
+
+/// Up to four narrow places that rise over the octave around them, the clearest first.
+priv fn peaks_of(p: Vec<f64>, fs: f64) -> Vec<(f64, f64)> {
+    let unit_hz = fs / LOOK.to_f64()
+    let run: Vec<f64> = Vec.with_capacity(p.len() + 1)
+    run.push(0.0)
+    let most = 0.0f64
+    for x in p { run.push(run[run.len() - 1] + x); most = std.f64.max(most, x) }
+    let found: Vec<(f64, f64)> = []
+    for k in 4..p.len() - 2 {
+        if p[k] <= p[k - 1] || p[k] < p[k + 1] || p[k] < most * 0.0001 { continue }
+        let (a, b) = (std.num.max(1, (k.to_f64() * 0.707).to_u64()), std.num.min(p.len() - 1, (k.to_f64() * 1.414).to_u64() + 1))
+        // Without the peak itself.
+        let near = run[std.num.min(p.len(), k + 3)] - run[k - 2]
+        let around = (run[b + 1] - run[a] - near) / std.num.max(1, b + 1 - a - std.num.min(b - a, 5)).to_f64()
+        let up = log10s(p[k]) - std.f64.max(log10s(around), log10s(most) - 60.0)
+        if up < 9.0 { continue }
+        // The true top is between two lines.
+        let (x, y, z) = (log10s(p[k - 1]), log10s(p[k]), log10s(p[k + 1]))
+        let bend = x - 2.0 * y + z
+        let off = if bend < -0.000001 { 0.5 * (x - z) / bend } else { 0.0 }
+        found.push(((k.to_f64() + off) * unit_hz, up))
+    }
+    let out: Vec<(f64, f64)> = []
+    while out.len() < 4 {
+        let best: Option<u64> = .None
+        for i in 0..found.len() {
+            let taken = out.find_index({ o => o.0 / found[i].0 < 1.12 && found[i].0 / o.0 < 1.12 }).is_some()
+            if !taken && (if best is .Some(j) { found[i].1 > found[j].1 } else { true }) { best = .Some(i) }
+        }
+        let .Some(i) = best else { break }
+        out.push(found[i])
+    }
+    out
+}
+
+priv fn tenth_of(x: f64) -> f64 { let y = std.f64.round(x * 10.0) / 10.0; if y == 0.0 { 0.0 } else { y } }
+priv fn hz_words(hz: f64) -> str { if hz >= 1000.0 { "${tenth_of(hz / 1000.0)} kHz" } else { "${std.f64.round(hz).to_u64()} Hz" } }
+
+/// Nine zones that people name: from, to (in thirds) and their word.
+priv fn zones() -> Vec<(u64, u64, str)> {
+    [(0, 3, "subgrave 20-50"), (4, 6, "grave 55-110"), (7, 9, "medio grave 110-220"), (10, 12, "220-450"), (13, 15, "450-900"), (16, 18, "0.9-1.8k"), (19, 21, "1.8-3.6k"), (22, 25, "3.6-9k"), (26, 29, "9-20k")]
+}
+priv fn zone_db(h: Hearing, a: u64, b: u64) -> f64 { let e = 0.0; for i in a..b + 1 { e += std.f64.pow(10.0, h.thirds[i] / 10.0) }; log10s(e) }
+
+/// How far each zone is from what finished music tends to have, in dB. Zero on average.
+pub fn off_balance(t: Tone, kind: u64) -> Vec<(str, f64)> {
+    let err: Vec<f64> = []
+    let mean = 0.0
+    for i in 0..32u64 {
+        let e = (t.bands[i] - tone_goal(std.f32.ln(band32(i) / 1000.0) * 1.4426951, kind)).to_f64()
+        err.push(e)
+        if i > 3 && i < 29 { mean += e / 25.0 }
+    }
+    let out: Vec<(str, f64)> = []
+    for z in [(35.0f32, 110.0f32, "graves"), (110.0, 250.0, "medios graves"), (250.0, 700.0, "medios bajos"), (700.0, 1800.0, "medios"), (1800.0, 5200.0, "presencia"), (5200.0, 15000.0, "aire")] {
+        let (e, n) = (0.0f64, 0.0f64)
+        for i in 0..32u64 { if band32(i) >= z.0 && band32(i) < z.1 { e += err[i] - mean; n += 1.0 } }
+        out.push((z.2.clone(), tenth_of(e / std.f64.max(1.0, n))))
+    }
+    out
+}
+
+/// What was heard, in short lines, and what looks wrong with it.
+pub fn Hearing.words(h: Hearing) -> Vec<str> {
+    if h.rms <= NOTHING { return ["en silencio"] }
+    let r = h.loud
+    let out: Vec<str> = []
+    out.push("volumen: ${tenth_of(r.whole)} LUFS en total, ${tenth_of(h.short)} en sus 3 s más fuertes, rango ${tenth_of(r.range)} LU, RMS ${tenth_of(h.rms)} dB, pico real ${tenth_of(r.peak)} dBTP, cresta ${tenth_of(r.peak - h.rms)} dB")
+    out.push("tiempo: suena de ${tenth_of(h.first)} a ${tenth_of(h.last)} s de ${tenth_of(r.secs)}, ${std.f64.round(h.busy * 100.0).to_u64()} % del tiempo, piso ${tenth_of(h.floor)} dB")
+    if h.parts.len() > 1 { out.push("LUFS máximo cada ${h.part_s.to_u64()} s: ${std.text.join([if x < -70.0 { "-" } else { "${tenth_of(x)}" } for x in h.parts], " ")}") }
+    out.push("espectro, dB del total: ${std.text.join(["${z.2} ${tenth_of(zone_db(h, z.0, z.1))}" for z in zones()], ", ")}")
+    if h.peaks.len() > 0 { out.push("picos angostos (notas o resonancias): ${std.text.join(["${hz_words(p.0)} +${tenth_of(p.1)} dB" for p in h.peaks], ", ")}") }
+    out.push(if h.sides < -60.0 { "estéreo: mono" } else { "estéreo: correlación ${std.f64.round(h.alike * 100.0) / 100.0}, debajo de 120 Hz ${std.f64.round(h.alike_low * 100.0) / 100.0}, lados ${tenth_of(h.sides)} dB contra el centro, izquierda ${tenth_of(h.lean)} dB contra derecha" })
+    for w in h.worries() { out.push("OJO: $w") }
+    out
+}
+
+/// Only what is wrong whatever the music is.
+pub fn Hearing.worries(h: Hearing) -> Vec<str> {
+    let out: Vec<str> = []
+    if h.flat > 0 { out.push("${h.flat} crestas aplanadas: puede haber saturación desde la grabación o un limitador muy apretado") }
+    if h.over > 0 { out.push("${h.over} muestras pasan de 0 dB: se van a cortar al exportar en 16 o 24 bits") }
+    else if h.loud.peak > -0.1 { out.push("el pico real llega a ${tenth_of(h.loud.peak)} dB: puede distorsionar al convertir a AAC o MP3") }
+    if h.alike < -0.2 { out.push("los lados están en contra: en mono se pierde sonido") }
+    else if h.alike_low < 0.3 && zone_db(h, 0, 6) > -12.0 { out.push("los graves no coinciden entre los lados: en mono o en discotecas pierden fuerza") }
+    if std.f64.abs(h.offset) > 0.003 { out.push("la onda está corrida del centro ${std.f64.round(h.offset * 10000.0) / 100.0} %: un corte de graves lo arregla") }
+    if zone_db(h, 0, 1) > -10.0 { out.push("mucha energía debajo de 35 Hz: casi no se oye y quita espacio") }
+    if h.floor > -65.0 && h.floor < h.rms - 20.0 && h.busy > 0.98 { out.push("ruido o sangrado de fondo en ${tenth_of(h.floor)} dB: nunca se queda callado") }
+    out
+}
+
+/// How much two sounds fight for the same place: the zones where both have much of what they are,
+/// with levels that are close. From 0 to 1, and from which to which hertz.
+pub fn clash(a: Hearing, b: Hearing) -> (f64, f64, f64) {
+    if a.rms <= NOTHING || b.rms <= NOTHING { return (0.0, 0.0, 0.0) }
+    let sum = 0.0
+    let (lo, hi): (u64, u64) = (THIRDS, 0)
+    for i in 3..THIRDS {
+        // Part of its own energy, so a quiet track is not forgiven for being quiet.
+        let (x, y) = (std.f64.pow(10.0, a.thirds[i] / 10.0), std.f64.pow(10.0, b.thirds[i] / 10.0))
+        let gap = std.f64.abs((a.thirds[i] + a.rms) - (b.thirds[i] + b.rms))
+        let both = std.f64.sqrt(x * y) * (if gap < 12.0 { 1.0 - gap / 12.0 } else { 0.0 })
+        sum += both
+        if both > 0.04 { lo = std.num.min(lo, i); hi = std.num.max(hi, i) }
+    }
+    if hi < lo { return (0.0, 0.0, 0.0) }
+    (std.f64.min(1.0, sum), third_hz(lo) * 0.89, third_hz(hi) * 1.12)
+}
+
+/// The pairs that fight the most, worst first.
+pub fn clashes(names: [str], all: [Hearing], most: u64) -> Vec<str> {
+    let found: Vec<(f64, str)> = []
+    for i in 0..all.len() { for j in 0..i {
+        let c = clash(all[j], all[i])
+        if c.0 >= 0.25 { found.push((c.0, "${names[j]} y ${names[i]}: ${std.f64.round(c.0 * 100.0).to_u64()} %, de ${hz_words(c.1)} a ${hz_words(c.2)}")) }
+    } }
+    found.sort_by { a, b => if a.0 > b.0 { std.Ordering.Less } else if a.0 < b.0 { std.Ordering.Greater } else { std.Ordering.Equal } }
+    [found[k].1.clone() for k in 0..std.num.min(most, found.len())]
+}

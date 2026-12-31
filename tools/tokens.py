@@ -33,7 +33,7 @@ try:
         each.append({"name": name, "description": about, "inputSchema": {"type": "object", "properties": props, "additionalProperties": False}})
     cmd = 'openstudioctl preview send_set selection="tracks name:coro" bus=hall db=-18 tap=post'
     rows = [
-        ("MCP con una herramienta por operación (18)", count(dump(each)), count(dump({"name": "send_set", "arguments": send})) + count(plan[1])),
+        (f"MCP con una herramienta por operación ({len(each)})", count(dump(each)), count(dump({"name": "send_set", "arguments": send})) + count(plan[1])),
         ("MCP de OpenStudio, buscando primero", count(tools), sum(map(count, find + plan))),
         ("MCP de OpenStudio, sin buscar", count(tools), sum(map(count, plan))),
         ("Terminal con su ayuda leída", count(ctl()), count(cmd) + count(ctl("preview", "send_set", "selection=tracks name:coro", "bus=hall", "db=-18", "tap=post"))),

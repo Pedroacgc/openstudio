@@ -73,7 +73,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 Compilar y armar la app:
 
 ```bash
-blood build bdaw_app.main -o build/openstudio && python3 tools/make_app.py
+blood build bdaw_app.main -o build/openstudio && blood build bdaw_app.ctl.main -o build/openstudioctl && python3 tools/make_app.py
 ```
 
 ```bash
@@ -260,7 +260,24 @@ build/openstudioctl master -14
 build/openstudioctl export pistas 24 ciclo
 ```
 
-`build/openstudioctl` sin nada más muestra la ayuda. Para conectar un asistente compatible con MCP, dale como comando la ruta completa de `build/openstudioctl` con el argumento `mcp`. El asistente busca, consulta y propone. Tú apruebas en la ventana.
+`build/openstudioctl` sin nada más muestra la ayuda.
+
+### Control de la IA
+
+![Panel del asistente de IA](docs/img/ia.png)
+
+Claude, o cualquier asistente compatible con MCP, puede ver la sesión, oírla y ayudarte a mezclar y masterizar. Abre el panel de la estrella, copia la línea que conecta Claude y pégala una vez en Terminal. Para otro asistente, el comando es la ruta completa de `openstudioctl` con el argumento `mcp`.
+
+- **Apagado**, como empieza cada sesión: ve, escucha y propone. Tú apruebas en la ventana.
+- **Encendido**, solo desde la ventana: también aplica cambios, edita, graba, masteriza, importa y exporta. Todo queda en una lista, los cambios de la mezcla se deshacen con Cmd Z y un botón la regresa a como estaba.
+
+Oye sin exportar y sin detener la música: volumen en LUFS, pico real, espectro, resonancias, estéreo, ruido, daños y pistas que chocan. También desde la terminal:
+
+```bash
+build/openstudioctl analyze tracks
+```
+
+No maneja los parámetros internos de plugins de otros fabricantes, los celulares, el Wi-Fi ni los dispositivos de audio. Sus medidas no sustituyen tu oído.
 
 ## Probar
 

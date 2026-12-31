@@ -72,6 +72,15 @@ pub struct Core {
     pub asked_plugs: Vec<u64> = []
     /// Grows whenever a plugin changes how it is.
     pub seen_plugs: u64 = 0
+    /// A person lets the assistant change things by itself. Off in every new start.
+    pub free: bool = false
+    /// What it has done since then, newest last, and how many in all.
+    pub did: Vec<str> = []
+    pub did_n: u64 = 0
+    /// Number of the last job asked for, of the one being done, and the answers of the last ones.
+    pub job_n: u64 = 0
+    pub working: u64 = 0
+    pub results: Vec<Done> = []
     pub running: bool = true
 }
 
