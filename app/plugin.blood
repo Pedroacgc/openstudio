@@ -388,7 +388,7 @@ priv fn rows_of(f: bdaw.Fx, band: u64, room: f32) -> Vec<Vec<Group>> {
 /// What follows the name of a choice.
 fn unit_of(p: bdaw.Param) -> str {
     if p.unit != "pick" { return "" }
-    if p.key.ends_with("slope") || p.key == "cal" { " dB" } else if p.group == "Pasivo" { " Hz" } else if p.key == "speed" || p.group == "Cinta" { " ips" } else if p.key == "width" { "″" } else { "" }
+    if p.key.ends_with("slope") || p.key == "cal" { " dB" } else if p.group == "Pasivo" { " Hz" } else if p.key == "speed" && p.names.contains("15") { " ips" } else if p.key == "width" { "″" } else { "" }
 }
 
 priv fn draw_param(d: Desk, i: u64, f: bdaw.Fx, p: bdaw.Param, k: u64, tint: u32, mut v: ui.View<Msg>) {

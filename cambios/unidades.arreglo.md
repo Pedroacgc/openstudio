@@ -1,0 +1,1 @@
+- Trío, Cometa y Órbita ya no muestran «ips» junto a opciones que no son velocidades de cinta.
