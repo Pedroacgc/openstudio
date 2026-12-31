@@ -26,6 +26,8 @@ struct Live {
     /// Loudness of the last half minute, four a second.
     past: Vec<f32> = []
     next: f32 = 0.0
+    /// Turns of what goes round in it: the tape of Cometa, the horn and the drum of Órbita.
+    spin: [f32; 2] = [0.0; 2]
 }
 
 /// Everything of the rack that lasts from one picture to the next.
@@ -72,7 +74,7 @@ struct Cabinet { places: Vec<Place>, blanks: Vec<Place>, title: Place, bays: u64
 const HIT_BODY: u64 = 1000
 priv const HIT_NEEDLE: u64 = 1001
 
-fn units_of(kind: str) -> u64 { match kind { "bulbo" | "luciernaga" | "testigo" => 3, _ => 2 } }
+fn units_of(kind: str) -> u64 { match kind { "bulbo" | "luciernaga" | "testigo" | "cometa" | "orbita" => 3, _ => 2 } }
 priv fn face_mm(kind: str) -> f32 { units_of(kind).to_f32() * 44.45 }
 
 /// Order and place of the machines of a channel. Two bays when one would be too tall.
@@ -192,6 +194,35 @@ fn ctls_of(kind: str) -> Vec<Ctl> {
             o.push(switch_of("fresh", "AL REPRODUCIR", 172.0, 110.0, 11.0, 4, 0x8DFFB4, none))
             o.push(power_at(218.0, 54.0, 0x8DFFB4))
         }
+        "cometa" => {
+            let c = 0xFFB08Au32
+            o.push(turn_knob("time", "TIEMPO", -207.0, 40.0, 18.0, 1, c))
+            o.push(switch_of("sync", "TEMPO", -204.0, 98.0, 10.0, 3, 0xF4EDE2, ["—", "1", "1/2", "1/4", "1/8", "16", "4.", "8.", "4t", "8t"]))
+            o.push(switch_of("heads", "CABEZAS", -140.0, 98.0, 10.0, 3, 0xF4EDE2, ["1", "2", "3", "12", "23", "13", "123"]))
+            o.push(turn_knob("feed", "REPETIR", -158.0, 40.0, 13.0, 1, c))
+            o.push(turn_knob("age", "DESGASTE", 54.0, 98.0, 10.0, 1, c))
+            o.push(turn_knob("wow", "VAIVÉN", 88.0, 98.0, 10.0, 1, c))
+            o.push(turn_knob("drive", "EMPUJE", 122.0, 98.0, 10.0, 1, c))
+            o.push(turn_knob("low", "SIN GRAVES", 156.0, 98.0, 10.0, 1, c))
+            o.push(turn_knob("wide", "ANCHO", 190.0, 98.0, 10.0, 1, c))
+            o.push(turn_knob("duck", "AGACHARSE", 199.0, 44.0, 9.0, 1, c))
+            o.push(turn_knob("spring", "RESORTE", 163.0, 42.0, 13.0, 1, 0x7FE8E0))
+            o.push(turn_knob("mix", "ECO", -113.0, 40.0, 13.0, 1, c))
+            o.push(power_at(224.0, 54.0, 0xFF8A5A))
+        }
+        "orbita" => {
+            let c = 0xF6E7C8u32
+            o.push(switch_of("speed", "GIRO", -208.0, 44.0, 14.0, 3, 0xF7F4EC, ["LENTA", "RÁPIDA", "ALTO"]))
+            o.push(turn_knob("slow", "LENTA", -216.0, 102.0, 10.0, 0, c))
+            o.push(turn_knob("fast", "RÁPIDA", -180.0, 102.0, 10.0, 0, c))
+            o.push(turn_knob("heavy", "INERCIA", -144.0, 102.0, 10.0, 0, c))
+            o.push(turn_knob("drive", "EMPUJE", -151.0, 42.0, 14.0, 0, c))
+            o.push(turn_knob("depth", "PROFUNDIDAD", 146.0, 40.0, 13.0, 0, c))
+            o.push(turn_knob("near", "CERCANÍA", 190.0, 40.0, 10.0, 0, c))
+            o.push(turn_knob("apart", "MICRÓFONOS", 144.0, 102.0, 10.0, 0, c))
+            o.push(turn_knob("tilt", "BALANCE", 190.0, 102.0, 10.0, 0, c))
+            o.push(power_at(226.0, 72.0, 0xFFC46A))
+        }
         _ => {
             o.push(turn_knob("volume", "MONITORES", -150.0, 42.0, 27.0, 1, 0xF0752A))
             o.push(switch_of("dim", "BAJITO", -88.0, 26.0, 11.0, 4, 0xFFE23A, none))
@@ -233,6 +264,8 @@ priv const R_GLASS: u64 = 98
 priv const R_PIPE: u64 = 99
 priv const R_JAR: u64 = 100
 priv const R_WELL: u64 = 101
+priv const R_HORN: u64 = 110
+priv const R_DRUM: u64 = 111
 /// Shapes drawn again while they change: four for each machine.
 priv const R_MOVING: u64 = 112
 priv const MOVING: u64 = 12
@@ -281,6 +314,8 @@ fn rack_shapes() -> Vec<(u64, Shape)> {
         (R_JEWEL, lathe([(1.0, 0.0), (0.98, 0.25), (0.88, 0.52), (0.70, 0.76), (0.42, 0.93), (0.0, 1.0)], 40))
         (R_GLASS, lathe([(0.80, 0.0), (0.96, 0.07), (1.0, 0.16), (1.0, 0.74), (0.93, 0.84), (0.72, 0.92), (0.40, 0.965), (0.16, 0.985), (0.10, 1.03), (0.0, 1.05)], 56))
         (R_PIPE, lathe([(1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], 32))
+        (R_HORN, prism(horn(), none, 0.0, 1.0, 0.05))
+        (R_DRUM, prism(mouth(), none, 0.0, 1.0, 0.05))
         (R_JAR, lathe([(0.0, 0.0), (0.92, 0.0), (1.0, 0.06), (1.0, 0.70), (0.93, 0.80), (0.78, 0.86), (0.76, 0.90)], 56))
     ]
     for u in 1..4u64 { out.push((R_PLATE + u - 1, prism(rounded(FACE_W, u.to_f32() * UNIT - 0.022, 0.035, 5), none, -0.12, 0.0, 0.013))) }
@@ -304,6 +339,21 @@ priv fn pointer() -> Vec<(f32, f32)> {
     out
 }
 
+/// The horn seen from above: it opens to one side, and to the other only pretends to, for balance.
+priv fn horn() -> Vec<(f32, f32)> {
+    let half: Vec<(f32, f32)> = [(1.0, 0.44), (0.94, 0.42), (0.82, 0.31), (0.66, 0.22), (0.46, 0.155), (0.22, 0.12), (0.0, 0.13), (-0.22, 0.12), (-0.46, 0.13), (-0.66, 0.16), (-0.80, 0.21), (-0.88, 0.25)]
+    let out: Vec<(f32, f32)> = [p for p in half]
+    for i in 0..half.len() { let p = half[half.len() - 1 - i]; out.push((p.0, -p.1)) }
+    out
+}
+/// The drum: round, with a mouth cut out of one side.
+priv fn mouth() -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for i in 0..97u64 { let a = 0.62 + (6.2831853 - 1.24) * i.to_f32() / 96.0; out.push((std.f32.cos(a), std.f32.sin(a))) }
+    for i in 1..16u64 { let t = i.to_f32() / 16.0; let y = -0.581 + 1.162 * t; out.push((0.814 - 0.72 * std.f32.sin(3.1415927 * t), y)) }
+    out
+}
+
 /// Colours of a face: skin, letters and accent.
 struct Look { skin: Skin, ink: str, mark: str }
 priv fn look_of(kind: str) -> Look {
@@ -316,12 +366,17 @@ priv fn look_of(kind: str) -> Look {
         "horizonte" => Look { skin: Skin { kind: 2, hue: 0x2A5470, metal: 0.85, rough: 0.36, wide: 0.30 }, ink: "DFF5FBF2", mark: "6FE0FFFF" }
         "techo" => Look { skin: Skin { hue: 0xA51D14, rough: 0.30, coat: 0.85 }, ink: "FFF1E6F6", mark: "FFD9B8FF" }
         "testigo" => Look { skin: Skin { kind: 5, hue: 0x17181A, rough: 0.46, coat: 0.2 }, ink: "DFE3E1F0", mark: "8DFFB4FF" }
+        "cometa" => Look { skin: Skin { kind: 5, hue: 0x14233F, rough: 0.34, coat: 0.55 }, ink: "FBEBDDF4", mark: "FF9A6AFF" }
+        "orbita" => Look { skin: Skin { kind: 4, hue: 0x6B3A1E, rough: 0.34, coat: 0.75, wide: 1.0 }, ink: "FBEFD6F8", mark: "FFC46AFF" }
         _ => Look { skin: Skin { kind: 2, hue: 0x4A4F54, metal: 0.9, rough: 0.36, wide: 0.30 }, ink: "F1F3F2F4", mark: "F0752AFF" }
     }
 }
 
 priv const PX: f32 = 6.3655
 priv const FACE_PX: u32 = 3072
+
+/// Number of the print of face `n`: the first nine go together and the later ones after everything else.
+priv fn face_ink(n: u64) -> u64 { if n < 9 { I_FACE + n } else { I_SCOPE + 1 + n - 9 } }
 
 /// Letters for a face, in millimetres.
 priv fn say_mm(mut o: str, x: f32, y: f32, size: f32, ink: str, align: f32, apart: f32, what: str) { ink_text(mut o, (x + 241.3) * PX, y * PX, size * PX, 1, ink, align, apart * PX, what) }
@@ -373,6 +428,22 @@ fn face_print(kind: str) -> (u32, u32, str) {
             title_mm(mut s, k, 92.0, 61.0, 19.0, "Techo", "LIMITADOR DE PICO REAL")
         }
         "testigo" => { title_mm(mut s, k, 218.0, 104.0, 9.6, "Testigo", "MEDIDOR") }
+        "cometa" => {
+            title_mm(mut s, k, -44.0, 106.0, 17.0, "Cometa", "ECO DE CINTA")
+            // Sky behind its controls: a few stars, always the same.
+            let seed: u32 = 77
+            for _i in 0..150u64 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+                let (x, y) = (((seed >> 8) & 4095).to_f32() / 4095.0 * 466.0 - 233.0, ((seed >> 20) & 4095).to_f32() / 4095.0 * (h - 8.0) + 4.0)
+                let r = 0.25 + ((seed >> 5) & 7).to_f32() * 0.05
+                block_mm(mut s, x - r, y - r, 2.0 * r, 2.0 * r, r, "FFE9D05A")
+            }
+        }
+        "orbita" => {
+            title_mm(mut s, k, 0.0, 109.0, 16.0, "Órbita", "BOCINA GIRATORIA")
+            say_mm(mut s, -62.0, 10.0, 4.6, ink, 0.5, 0.6, "TROMPETA")
+            say_mm(mut s, 62.0, 10.0, 4.6, ink, 0.5, 0.6, "TAMBOR")
+        }
         _ => {
             title_mm(mut s, k, 136.0, 20.0, 13.0, "Umbral", "CONTROL DE ESCUCHA")
             say_mm(mut s, -225.0, 81.0, 4.2, ink, 0.5, 0.0, "I")
@@ -616,6 +687,17 @@ fn Desk.roll_rack(mut d: Desk, fx: Vec<bdaw.Fx>, now: u64, w: f32, h: f32) needs
             v.next -= dt
             if v.next <= 0.0 { v.next = 0.25; v.past.push(v.shown[bdaw.TOLD_SHORT]); if v.past.len() > 120 { let _ = (try v.past.remove(0)).ok() } }
         }
+        if f.kind == "cometa" || f.kind == "orbita" {
+            // The engine says where it is a few times a second; between, it goes on at its own pace.
+            let tape = f.kind == "cometa"
+            for b in 0..2u64 {
+                let hz = if tape { if v.shown[bdaw.COMET_GAP] > 1.0 { d.s.rate.to_f32() / (v.shown[bdaw.COMET_GAP] * 4.0) } else { 0.5 } } else { v.shown[bdaw.ORBIT_FAST + b] * (if b == 0 { 1.0 } else { -1.0 }) }
+                let go = if quiet && tape { 0.0 } else { hz }
+                let next = v.spin[b] + go * dt
+                if !tape || b == 0 { let off = v.shown[b] - next; off -= std.f32.round(off); if !quiet { next += off * 0.35 } }
+                v.spin[b] = std.f32.fract(next + 4.0)
+            }
+        }
         let ps = bdaw.fx_params(f.kind)
         let qs = ctls_of(f.kind)
         for i in 0..qs.len() {
@@ -734,7 +816,7 @@ priv fn Pen.machine(mut p: Pen, d: Desk, f: bdaw.Fx, v: Live, slot: u64) -> Vec<
     let chrome = Skin { hue: 0xE2E4E8, metal: 1.0, rough: 0.12 }
     let warm = v.warm
     let face = bdaw.RACK.find_index({ k => k == kind }) ?? 0
-    p.put(R_PLATE + u - 1, 0.0, h / 2.0, Spot {}, Skin { ink: I_FACE + face, ..look_of(kind).skin })
+    p.put(R_PLATE + u - 1, 0.0, h / 2.0, Spot {}, Skin { ink: face_ink(face), ..look_of(kind).skin })
     for x in [-235.5f32, 235.5] { for y in [7.0f32, h - 7.0] {
         p.put(R_SCREW, x, y, Spot { w: 3.7 * MM, h: 3.7 * MM, d: 0.045 }, Skin { hue: 0x34363A, metal: 1.0, rough: 0.24 })
         p.put(R_NUT, x, y, Spot { z: 0.012, turn: x * y, w: 1.7 * MM, h: 1.7 * MM, d: 0.004 }, Skin { hue: 0x030303, rough: 0.8 })
@@ -893,10 +975,103 @@ priv fn Pen.machine(mut p: Pen, d: Desk, f: bdaw.Fx, v: Live, slot: u64) -> Vec<
             out.push(Drawn { s, ink: I_DIGITS, glow: lit([3.0, 1.05, 0.22], warm), x: 136.0, y: 58.0 })
             p.pane(W_NUMBER, 136.0, 58.0, 0.088)
         }
+        "cometa" => {
+            // The tape goes round between two rollers, past the three heads. What was recorded flies on it like
+            // a comet, and every head it passes flashes with what it plays.
+            let (x, y): (f32, f32) = (-22.0, 47.0)
+            p.well(W_SCOPE, x, y, Skin { hue: 0x050914, rough: 0.35, coat: 0.5 })
+            let (half, r): (f32, f32) = (32.0, 19.0)
+            for q in [(-1.0f32, 1.0f32), (1.0, 1.0)] {
+                p.put(R_CAP, x + q.0 * half, y, Spot { z: 0.02, turn: -v.spin[0] * 25.13, w: (r - 1.2) * MM, h: (r - 1.2) * MM, d: 0.075 }, Skin { kind: 1, hue: 0xC9CED8, metal: 1.0, rough: 0.28, wide: 0.42 })
+                for t in 0..3u64 { let a = -v.spin[0] * 25.13 + t.to_f32() * 2.0943951; p.put(R_CAP, x + q.0 * half + 9.5 * std.f32.cos(a), y - 9.5 * std.f32.sin(a), Spot { z: 0.088, w: 3.1 * MM, h: 3.1 * MM, d: 0.012 }, Skin { hue: 0x0A0E18, rough: 0.5 }) }
+                p.put(R_NUT, x + q.0 * half, y, Spot { z: 0.09, turn: -v.spin[0] * 25.13, w: 3.4 * MM, h: 3.4 * MM, d: 0.03 }, chrome)
+            }
+            let on = bdaw.COMET_HEADS[f.at("heads").to_u64()]
+            for k in 0..3u64 {
+                let hx = x - 17.0 + k.to_f32() * 17.0
+                let hot = if quiet_of(d, f) { 0.0 } else { ui.clamp01(v.shown[bdaw.COMET_HEAD + k] * 3.0) }
+                p.put(R_BOX, hx, y - r + 6.6, Spot { z: 0.02, w: 9.0 * MM, h: 9.0 * MM, d: 0.12 }, Skin { hue: 0xC7A56A, metal: 1.0, rough: 0.24, coat: 0.3 })
+                p.led(hx, y - r + 15.0, 0.02, 6.0, 3.2, 0xFFB08A, (0.14 * on[k] + 0.9 * hot) * warm)
+                p.halo(hx, y - r + 4.0, 0.16, 34.0, [1.0, 0.62, 0.36], hot * warm * 0.5)
+            }
+            let tape = Shape {}
+            let was = loop_at(0.0, half, r)
+            for i in 1..97u64 { let q = loop_at(i.to_f32() / 96.0, half, r); stroke_mm(mut tape, was, q, 1.5); was = q }
+            out.push(Drawn { s: tape, ink: 0, glow: lit([0.36, 0.20, 0.13], 0.25 + 0.75 * warm), x, y })
+            // Its tail gets thinner behind it. More repeats, a longer one.
+            let comet = Shape {}
+            let loudness = if quiet_of(d, f) { 0.0 } else { ui.clamp01(v.shown[bdaw.COMET_IN] * 2.4) }
+            let tail = 0.14 + 0.42 * std.f32.min(1.0, f.at("feed").to_f32())
+            for i in 0..40u64 {
+                let (t0, t1) = (i.to_f32() / 40.0, (i + 1).to_f32() / 40.0)
+                stroke_mm(mut comet, loop_at(v.spin[0] - tail * t0, half, r), loop_at(v.spin[0] - tail * t1, half, r), 0.4 + 3.4 * (1.0 - t0) * (1.0 - t0))
+            }
+            out.push(Drawn { s: comet, ink: 0, glow: lit([3.4, 1.7, 0.75], warm * (0.22 + loudness)), x, y })
+            let head = loop_at(v.spin[0], half, r)
+            p.halo(x + head.0, y + head.1, 0.17, 40.0, [1.0, 0.7, 0.42], warm * (0.16 + 0.8 * loudness))
+            // The spring hangs in its own window and shakes with what it rings.
+            p.well(W_CURVE, 92.0, 38.0, Skin { hue: 0x04100F, rough: 0.4 })
+            let ring = if quiet_of(d, f) { 0.0 } else { ui.clamp01(v.shown[bdaw.COMET_SPRING] * 5.0) }
+            let coil = Shape {}
+            for row in 0..2u64 {
+                let at = (-45.0f32, 0.0f32)
+                for i in 0..241u64 {
+                    let t = i.to_f32() / 240.0
+                    let shake = ring * 3.2 * std.f32.sin(3.1415927 * t) * std.f32.sin(t * 16.0 + v.spin[0] * 80.0 + row.to_f32() * 1.7)
+                    let q = (-45.0 + 90.0 * t + 1.1 * std.f32.cos(t * 201.0), -9.0 + 18.0 * row.to_f32() + shake + 5.2 * std.f32.sin(t * 201.0))
+                    if i > 0 { stroke_mm(mut coil, at, q, 0.65) }
+                    at = q
+                }
+            }
+            out.push(Drawn { s: coil, ink: 0, glow: lit([0.42, 1.30, 1.22], warm * (0.22 + 0.4 * f.at("spring").to_f32() + 1.2 * ring)), x: 92.0, y: 38.0 })
+            p.pane(W_SCOPE, x, y, 0.20)
+            p.pane(W_CURVE, 92.0, 38.0, 0.088)
+        }
+        "orbita" => {
+            // From above, through two windows: the horn and the drum, each at its own pace.
+            let ring = if quiet_of(d, f) { 0.0 } else { ui.clamp01(v.shown[bdaw.ORBIT_OUT] * 2.0) }
+            for b in 0..2u64 {
+                let x: f32 = if b == 0 { -62.0 } else { 62.0 }
+                let y: f32 = 53.0
+                p.well(W_SCOPE, x, y, Skin { hue: 0x120905, rough: 0.55, lit: 0.0 })
+                let turn = v.spin[b] * 6.2831853
+                let size = 30.0 * MM
+                p.halo(x, y, 0.016, 116.0, [1.0, 0.52, 0.18], warm * (0.18 + 0.5 * ring))
+                p.put(R_CAP, x, y, Spot { z: 0.014, w: 31.5 * MM, h: 31.5 * MM, d: 0.02 }, Skin { kind: 1, hue: 0x3A2418, metal: 0.4, rough: 0.45, wide: 0.4 })
+                if b == 0 {
+                    p.put(R_HORN, x, y, Spot { z: 0.05, turn, w: size, h: size, d: 0.13 }, Skin { hue: 0xE8D9B4, rough: 0.26, coat: 0.7 })
+                    p.put(R_BOX, x, y, Spot { x: 0.93 * size * std.f32.cos(turn), y: 0.93 * size * std.f32.sin(turn), z: 0.182, turn, w: 1.5 * MM, h: 21.0 * MM, d: 0.006 }, Skin { hue: 0x2A1206, rough: 0.4, glow: lit([2.6, 1.2, 0.35], warm * (0.15 + ring)) })
+                } else {
+                    p.put(R_DRUM, x, y, Spot { z: 0.05, turn, w: size, h: size, d: 0.11 }, Skin { hue: 0xA86A3C, rough: 0.32, coat: 0.6 })
+                    p.put(R_RING, x, y, Spot { z: 0.158, turn, w: 0.62 * size, h: 0.62 * size, d: 0.012 }, Skin { hue: 0x5E3820, rough: 0.4, coat: 0.4 })
+                }
+                p.put(R_CAP, x, y, Spot { z: 0.16, turn, w: 6.0 * MM, h: 6.0 * MM, d: 0.05 }, chrome)
+                p.put(R_NUT, x, y, Spot { z: 0.205, turn, w: 2.6 * MM, h: 2.6 * MM, d: 0.02 }, Skin { hue: 0x101010, metal: 1.0, rough: 0.3 })
+                p.halo(x + 30.0 * std.f32.cos(turn), y - 30.0 * std.f32.sin(turn), 0.21, 54.0, [1.0, 0.62, 0.24], warm * ring * 0.55)
+                // Two microphones that listen from the sides.
+                for q in [-1.0f32, 1.0] { p.put(R_CAP, x + q * 50.0, y, Spot { z: 0.03, w: 4.4 * MM, h: 4.4 * MM, d: 0.12 }, Skin { hue: 0xAEB3BA, metal: 1.0, rough: 0.34 }) }
+                p.pane(W_SCOPE, x, y, 0.24)
+            }
+        }
         _ => {}
     }
     for i in 0..out.len() { if slot < MOVING && out[i].s.ix.len() > 0 { p.put(R_MOVING + slot * EACH + i, out[i].x, out[i].y, Spot { z: 0.03, w: out[i].size, h: out[i].size }, Skin { kind: 10, clear: true, ink: out[i].ink, glow: out[i].glow }) } }
     out
+}
+
+/// Nothing sounds in it: it is off or the song stands.
+priv fn quiet_of(d: Desk, f: bdaw.Fx) -> bool { !f.on || !d.tr.play }
+/// A place along the loop of tape, in millimetres from its middle: over the heads to the right, and back below.
+priv fn loop_at(t0: f32, half: f32, r: f32) -> (f32, f32) {
+    let bow = 3.1415927 * r
+    let s = std.f32.fract(t0 + 4.0) * (4.0 * half + 2.0 * bow)
+    if s < 2.0 * half { return (s - half, -r) }
+    s -= 2.0 * half
+    if s < bow { let a = s / r; return (half + r * std.f32.sin(a), -r * std.f32.cos(a)) }
+    s -= bow
+    if s < 2.0 * half { return (half - s, r) }
+    let a = (s - 2.0 * half) / r
+    (-half - r * std.f32.sin(a), r * std.f32.cos(a))
 }
 
 /// Everything there is to draw now, round things near the faces, and the shapes that changed, by number.
@@ -965,7 +1140,7 @@ fn Desk.ink_rack(mut d: Desk, kinds: Vec<str>) -> bool needs { Solid } {
     for k in kinds { want.push(k.clone()); let more = match k { "testigo" => "meter", "bulbo" => "curve", "horizonte" => "scope", _ => "" }; if more != "" { want.push(more) } }
     for k in want {
         if d.rack.inked.contains(k) { continue }
-        let ok = if bdaw.RACK.find_index({ x => x == k }) is .Some(n) { let p = face_print(k); Solid.ink((I_FACE + n).to_u32(), p.0, p.1, std.bytes.of_str(p.2)) } else { let p = rack_print(k); Solid.ink(p.0.to_u32(), p.1, p.2, std.bytes.of_str(p.3)) }
+        let ok = if bdaw.RACK.find_index({ x => x == k }) is .Some(n) { let p = face_print(k); Solid.ink(face_ink(n).to_u32(), p.0, p.1, std.bytes.of_str(p.2)) } else { let p = rack_print(k); Solid.ink(p.0.to_u32(), p.1, p.2, std.bytes.of_str(p.3)) }
         if ok != 0 { return false }
         d.rack.inked.push(k.clone())
     }
@@ -1129,6 +1304,8 @@ fn rack_pretend(mut d: Desk) {
         v.needle = held_angle(4.6)
         v.bars = match kind { "trio" => [3.4, 5.2, 2.1], "horizonte" => [0.62, 0.0, 0.0], "umbral" => [-7.0, -8.6, 0.0], _ => [4.3, 0.0, 0.0] }
         if kind == "testigo" { for q in [(bdaw.TOLD_MOMENT, -12.6f32), (bdaw.TOLD_SHORT, -13.4), (bdaw.TOLD_WHOLE, -14.1), (bdaw.TOLD_RANGE, 5.8), (bdaw.TOLD_PEAK, -1.2), (bdaw.TOLD_ALIKE, 0.62), (bdaw.TOLD_SECS, 94.0)] { v.shown[q.0] = q.1 } }
+        if kind == "cometa" { for q in [(bdaw.COMET_HEAD, 0.22f32), (bdaw.COMET_HEAD + 1, 0.12), (bdaw.COMET_SPRING, 0.10), (bdaw.COMET_IN, 0.30)] { v.shown[q.0] = q.1 }; v.spin[0] = 0.17 }
+        if kind == "orbita" { v.shown[bdaw.ORBIT_OUT] = 0.34; v.spin = [0.09, 0.62] }
         d.rack.live[i] = v
     }
 }

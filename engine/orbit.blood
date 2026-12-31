@@ -1,0 +1,223 @@
+/// Two machines that make a sound travel: Cometa, a tape echo with three heads and a spring, and Órbita, a
+/// speaker that turns. Runs on the audio thread. Written from published theory; neither imitates the
+/// machine of any maker, and every number was chosen here and is checked by `orbit_tests.blood`.
+namespace bdaw
+
+// ---- Cometa: one tape, three heads and a spring
+
+/// How far round its loop the tape is, how loud each head plays, the spring and what comes in, from 0 to 1.
+pub const COMET_TURN: u64 = 0
+pub const COMET_HEAD: u64 = 1
+pub const COMET_SPRING: u64 = 4
+pub const COMET_IN: u64 = 5
+/// Samples between the first head and the one that records, as it is now.
+pub const COMET_GAP: u64 = 6
+
+/// Which heads play for each choice, and how many.
+const COMET_HEADS: [[f32; 3]; 7] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]]
+/// Most milliseconds to the first head. The third is three times as far.
+const COMET_MOST: f64 = 700.0
+
+// A spring is a line that bends time: low notes come back before high ones, bounce after bounce.
+priv const COILS: u64 = 48
+priv const COIL: u64 = 4
+priv const BOUNCE: u64 = 4096
+priv const SPRING_LEN: u64 = COILS * COIL + BOUNCE
+priv const CM_COILS: u64 = 64
+priv const CM_TAPE: u64 = CM_COILS + 2 * SPRING_LEN
+priv fn comet_ring(rate: u64) -> u64 { pow2((3.1 * COMET_MOST * rate.to_f64() / 1000.0).to_u64()) }
+fn comet_len(rate: u64) -> u64 { CM_TAPE + comet_ring(rate) }
+
+fn run_comet(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let len = comet_ring(c.rate.to_u64())
+    let ring = o + CM_TAPE
+    let sync = v[a].to_u64()
+    let gap = std.f32.min(COMET_MOST.to_f32() * c.rate / 1000.0, if sync > 0 && c.beat > 1.0 { c.beat * DIVISIONS[sync] } else { v[a + 1] * c.rate / 1000.0 })
+    let on = COMET_HEADS[v[a + 2].to_u64()]
+    let (feed, mix, spring, age) = (v[a + 3], v[a + 4], v[a + 5], v[a + 6])
+    let sway = v[a + 7] * v[a + 7]
+    let drive = from_db(v[a + 8])
+    let wide = v[a + 9]
+    let duck = v[a + 11]
+    if first_time(mut z, h) { z[o + 1] = gap; z[o + 2] = mix; z[o + 3] = spring; for k in 0..3u64 { z[o + 4 + k] = on[k] } }
+    // Worn tape and heads far from it lose the top; every turn loses it again.
+    let (low, high) = (svf_high(v[a + 10], c.rate, 0.6), svf_low(9000.0 * std.f32.pow(0.24, age), c.rate, 0.62))
+    let slew = pace(160.0, c.rate, 1.0)
+    let (q1, q2) = (pace(5.0, c.rate, 1.0), pace(240.0, c.rate, 1.0))
+    // Together they are about as loud as one alone.
+    let share = 1.0 / std.f32.sqrt(on[0] + on[1] + on[2])
+    let pan: [f32; 3] = [-0.85 * wide, 0.85 * wide, 0.0]
+    let pos = z[o].to_u64()
+    let (slow, quick, turn) = (z[o + 8], z[o + 9], z[o + 10])
+    let one: [f32; 1] = [0.0]
+    let top: [f32; 5] = [0.0; 5]
+    for i in 0..n {
+        let p = pos + i
+        z[o + 1] += (gap - z[o + 1]) * slew
+        slow = std.f32.fract(slow + 0.62 / c.rate)
+        quick = std.f32.fract(quick + 5.3 / c.rate)
+        // The motor never runs quite even. Far heads feel it more, as there is more tape on the way.
+        let lean = sway * (0.0042 * std.f32.sin(slow * 6.2831855) + 0.0007 * std.f32.sin(quick * 6.2831855))
+        let (x0, x1) = (w[i], w[n + i])
+        let loud = std.f32.max(x0.abs(), x1.abs())
+        z[o + 7] += (loud - z[o + 7]) * (if loud > z[o + 7] { q1 } else { q2 })
+        let (l, r, back): (f32, f32, f32) = (0.0, 0.0, 0.0)
+        for k in 0..3u64 {
+            z[o + 4 + k] += (on[k] - z[o + 4 + k]) * c.coef
+            let g = z[o + 4 + k]
+            if g < 0.00001 { continue }
+            let y = tap_at(z, ring, len, p, std.f32.max(2.0, z[o + 1] * (k + 1).to_f32() * (1.0 + lean))) * g * share
+            top[k] = std.f32.max(top[k], y.abs())
+            back += y
+            l += y * std.f32.sqrt(1.0 - pan[k])
+            r += y * std.f32.sqrt(1.0 + pan[k])
+        }
+        let into = (x0 + x1) * 0.5
+        one[0] = into + back * feed
+        svf(low, mut one, 0, 1, mut z, o + 16)
+        svf(high, mut one, 0, 1, mut z, o + 18)
+        // The tape gives in before it can run away, however much it repeats.
+        z[ring + (p & (len - 1))] = soft(one[0] * drive * 0.7) / (drive * 0.7)
+        // Two springs, one for each side, fed by the voice and by its echoes.
+        z[o + 3] += (spring - z[o + 3]) * c.coef
+        let (s0, s1): (f32, f32) = (0.0, 0.0)
+        if z[o + 3] > 0.0001 {
+            let kick = (into + back * 0.6) * 0.5
+            s0 = coil_step(kick, 0, p, c.rate, o, mut z)
+            s1 = coil_step(kick, 1, p, c.rate, o, mut z)
+            top[3] = std.f32.max(top[3], std.f32.max(s0.abs(), s1.abs()) * z[o + 3])
+        }
+        top[4] = std.f32.max(top[4], loud)
+        z[o + 2] += (mix - z[o + 2]) * c.coef
+        let m = z[o + 2]
+        let (dry, wet) = (std.f32.min(1.0, 2.0 - 2.0 * m), std.f32.min(1.0, 2.0 * m) / (1.0 + duck * 14.0 * z[o + 7]))
+        w[i] = x0 * dry + (l + s0 * 2.0 * z[o + 3]) * wet
+        w[n + i] = x1 * dry + (r + s1 * 2.0 * z[o + 3]) * wet
+    }
+    // It goes round once in the time to the third head and a little more.
+    turn = std.f32.fract(turn + n.to_f32() / (z[o + 1] * 4.0))
+    z[o] = ((pos + n) & 0xFFFFF).to_f32()
+    z[o + 8] = slow; z[o + 9] = quick; z[o + 10] = turn
+    let fall = std.f32.exp(-n.to_f32() / (0.18 * c.rate))
+    let s = h + Z_SHOW
+    z[s + COMET_TURN] = turn
+    z[s + COMET_GAP] = z[o + 1]
+    for k in 0..5u64 { z[s + COMET_HEAD + k] = std.f32.max(top[k], z[s + COMET_HEAD + k] * fall) }
+    0.0
+}
+
+/// One sample through spring `k`: down a chain that holds the highs back, and around again.
+@inline
+priv fn coil_step(x: f32, k: u64, p: u64, rate: f32, o: u64, mut z: [f32]) -> f32 {
+    let m = o + CM_COILS + k * SPRING_LEN
+    let line = m + COILS * COIL
+    let far = ([0.0437f32, 0.0391][k] * rate).to_u64()
+    let back = z[line + ((p + 2 * BOUNCE - std.num.min(far, BOUNCE - 1)) & (BOUNCE - 1))]
+    let y = x - 0.74 * back
+    let q = p & (COIL - 1)
+    for j in 0..COILS {
+        let at = m + j * COIL + q
+        let u = y - 0.62 * z[at]
+        y = 0.62 * u + z[at]
+        z[at] = u
+    }
+    // Metal carries little under 150 Hz and nothing over 4 kHz.
+    let f = o + 20 + k * 4
+    let one: [f32; 1] = [y]
+    svf(svf_low(3900.0, rate, 0.7), mut one, 0, 1, mut z, f)
+    svf(svf_high(140.0, rate, 0.7), mut one, 0, 1, mut z, f + 2)
+    z[line + (p & (BOUNCE - 1))] = one[0]
+    one[0]
+}
+
+// ---- Órbita: a horn and a drum that turn in front of two microphones
+
+/// Where the horn and the drum point, in turns, how fast each goes in turns a second, and the level.
+pub const ORBIT_HORN: u64 = 0
+pub const ORBIT_DRUM: u64 = 1
+pub const ORBIT_FAST: u64 = 2
+pub const ORBIT_DEEP: u64 = 3
+pub const ORBIT_OUT: u64 = 4
+
+priv const AIR: u64 = 2048
+priv const OR_AIR: u64 = RACK_LEN
+const ORBIT_LEN: u64 = RACK_LEN + 2 * AIR
+
+fn run_orbit(v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut w: [f32]) -> f32 {
+    let n = c.n
+    let a = V0
+    let mode = v[a].to_u64()
+    let hz: f32 = match mode { 0 => v[a + 1], 1 => v[a + 2], _ => 0.0 }
+    let drive = from_db(v[a + 4]) - 1.0
+    let (depth, near, apart, tilt) = (v[a + 5], v[a + 6], v[a + 7] * 0.5, v[a + 8])
+    let m = o + RK_BANDS
+    if first_time(mut z, h) { over_table(mut z, o + RK_TAB); z[o + 20] = hz; z[o + 21] = hz * 0.86; z[o + 24] = drive; z[o + 25] = tilt; z[o + 26] = depth; z[o + 27] = near; z[o + 28] = apart }
+    // It has one amplifier: whatever comes in, both parts turn the same sound.
+    for i in 0..n { let x = (w[i] + w[n + i]) * 0.5; w[i] = x; w[n + i] = x }
+    let was = z[o + 24]
+    z[o + 24] += (drive - was) * pace(12.0, c.rate, n.to_f32())
+    valve_stage(was * 0.8, z[o + 24] * 0.8, 0.15, 0.15 * std.f32.min(1.0, z[o + 24]), c, o, mut z, mut w)
+    dc_out(o + 12, c, mut z, mut w)
+    // Highs go up to the horn and lows down to the drum.
+    let _ = std.slice.copy_within(mut w, 6 * n, 0, n)
+    let _ = std.slice.copy_within(mut w, 7 * n, 0, n)
+    for k in 0..2u64 {
+        svf(svf_high(800.0, c.rate, 0.70710677), mut w, 6 * n, 7 * n, mut z, m + k * 2)
+        svf(svf_low(800.0, c.rate, 0.70710677), mut w, 7 * n, 8 * n, mut z, m + 4 + k * 2)
+    }
+    let heavy = std.f32.max(0.02, v[a + 3])
+    // The horn is light and the drum is not. Both speed up sooner than they slow down.
+    let (up, down) = (pace(700.0 * heavy, c.rate, 1.0), pace(1100.0 * heavy, c.rate, 1.0))
+    let (deep_up, deep_down) = (pace(2600.0 * heavy, c.rate, 1.0), pace(3400.0 * heavy, c.rate, 1.0))
+    let pos = z[o + 29].to_u64()
+    let (f1, f2, p1, p2) = (z[o + 20], z[o + 21], z[o + 22], z[o + 23])
+    let ms = c.rate / 1000.0
+    let glide = c.coef
+    let (kh, top) = (1.0 - std.f32.exp(-6.2831855 * 2600.0 / c.rate), 0.0f32)
+    for i in 0..n {
+        f1 += (hz - f1) * (if hz > f1 { up } else { down })
+        f2 += (hz * 0.86 - f2) * (if hz * 0.86 > f2 { deep_up } else { deep_down })
+        p1 = std.f32.fract(p1 + f1 / c.rate)
+        // The drum turns the other way.
+        p2 = std.f32.fract(p2 - f2 / c.rate + 1.0)
+        z[o + 25] += (tilt - z[o + 25]) * glide
+        z[o + 26] += (depth - z[o + 26]) * glide
+        z[o + 27] += (near - z[o + 27]) * glide
+        z[o + 28] += (apart - z[o + 28]) * glide
+        let (d, close) = (z[o + 26], z[o + 27])
+        let (gh, gl) = (std.f32.min(1.0, 1.0 + z[o + 25]), std.f32.min(1.0, 1.0 - z[o + 25]))
+        let p = pos + i
+        z[o + OR_AIR + (p & (AIR - 1))] = w[6 * n + i]
+        z[o + OR_AIR + AIR + (p & (AIR - 1))] = w[7 * n + i]
+        for ch in 0..2u64 {
+            let side = z[o + 28] * (if ch == 0 { -0.5 } else { 0.5 })
+            let t = std.f32.cos((p1 + side) * 6.2831855)
+            let u = std.f32.cos((p2 + side) * 6.2831855)
+            // Coming closer it arrives sooner: that is what bends the pitch.
+            let x = tap_at(z, o + OR_AIR, AIR, p, (1.6 - 0.56 * d * t) * ms)
+            // Off the back wall of the cabinet comes the other side of the horn, later and softer.
+            x += 0.26 * tap_at(z, o + OR_AIR, AIR, p, (4.3 + 0.56 * d * t) * ms)
+            let y = tap_at(z, o + OR_AIR + AIR, AIR, p, (1.6 - 0.22 * d * u) * ms)
+            // Away from the microphone it is quieter and darker.
+            let away = (1.0 - t) * 0.5 * close
+            z[o + 30 + ch] += (x - z[o + 30 + ch]) * kh
+            x = lerp(x, z[o + 30 + ch], away * 0.8) * (1.0 - 0.62 * away)
+            y = y * (1.0 - 0.42 * (1.0 - u) * 0.5 * close)
+            // What the turning takes on average is given back.
+            let out = 1.17 * (x * gh * (1.0 + 0.42 * close) + y * gl * (1.0 + 0.24 * close))
+            w[ch * n + i] = out
+            top = std.f32.max(top, out.abs())
+        }
+    }
+    z[o + 20] = f1; z[o + 21] = f2; z[o + 22] = p1; z[o + 23] = p2
+    z[o + 29] = ((pos + n) & 0xFFFFF).to_f32()
+    let s = h + Z_SHOW
+    z[s + ORBIT_HORN] = p1
+    z[s + ORBIT_DRUM] = p2
+    z[s + ORBIT_FAST] = f1
+    z[s + ORBIT_DEEP] = f2
+    z[s + ORBIT_OUT] = std.f32.max(top, z[s + ORBIT_OUT] * std.f32.exp(-n.to_f32() / (0.2 * c.rate)))
+    0.0
+}
