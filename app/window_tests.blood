@@ -472,6 +472,6 @@ test "the phone panel opens the network with one press and shows a code only onc
 
 test "only the speeds of a tape are inches per second" {
     let said: Vec<str> = []
-    for k in bdaw.FX_KINDS { for p in bdaw.fx_params(k) { if unit_of(p) == " ips" { said.push("$k ${p.key}") } } }
+    for k in bdaw.FX_KINDS { for p in bdaw.fx_params(k) { if bdaw_app.unit_of(p) == " ips" { said.push("$k ${p.key}") } } }
     assert std.text.join(said, ", ") == "tape speed, reel speed"
 }
