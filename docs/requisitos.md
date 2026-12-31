@@ -39,7 +39,7 @@ Estados: **propuesta** (sin código), **prototipo** (funciona en parte), **valid
 | REM-01 | 10 | Controlar y escuchar en estéreo desde una página | P0 | CMD-01 | Validada en la misma computadora con entrada simulada | navegador, e2e.py | Izquierda y derecha correctas; sin huecos |
 | REM-02 | 10 | Seguir grabando si el celular se desconecta | P0 | REM-01 | Validada en la misma computadora | e2e.py | La toma no se corta |
 | REM-03 | 10 | Celular real en Wi-Fi | P0 | REM-01 | Pendiente de ensayo físico | Falta | Mezcla de 10 minutos sin cortes |
-| REM-04 | 10 | QR, HTTPS, permisos por dispositivo y WebRTC | P1 | Decisión de audio remoto | Parcial: QR, cuatro papeles, mezclas distintas a la vez y quitar a uno (17 ms), probado con 4 dispositivos simulados. Faltan HTTPS y WebRTC | e2e.py | Sin avisos de certificado; revocar corta al momento |
+| REM-04 | 10 | QR, HTTPS, permisos por dispositivo y WebRTC | P1 | Decisión de audio remoto | Parcial: QR y acceso a la red desde la ventana, lista de conectados, cuatro papeles, mezclas distintas a la vez y quitar a uno (17 ms), probado con 4 dispositivos simulados. Faltan HTTPS y WebRTC | e2e.py | Sin avisos de certificado; revocar corta al momento |
 | REM-05 | 10 | Escucha por internet con ICE y TURN | P2 | REM-04 | Propuesta | Falta | Reconecta al cambiar de red |
 | UI-01 | 11 | Ventana con pistas, mezcladora y transporte | P0 | MIX-01 | Prototipo: ventana de 360 a 2560 puntos de ancho, mouse probado sin pantalla y contra el programa corriendo; pantalla de inicio | window_tests, start_tests, e2e.py | Primera toma sin ayuda |
 | UI-02 | 11 | Accesibilidad, teclado e idiomas | P1 | UI-01 | Prototipo: etiquetas puestas, sin probar con VoiceOver | Falta | Recorrido H1 completo con VoiceOver |

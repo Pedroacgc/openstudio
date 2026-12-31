@@ -48,6 +48,7 @@ details summary{color:var(--dim);font-size:13px;min-height:40px;display:flex;ali
 #dx{background:var(--deck);border-radius:12px;padding:14px}
 #dx p{margin:0 0 8px}#dx li{font-size:13px;color:var(--dim)}#dx li.no{color:var(--warn)}#dx ol{padding-left:18px;margin:0 0 10px}
 #pair{max-width:360px;margin:18vh auto 0;padding:0 16px}#pair input{width:100%;min-height:48px;background:var(--deck);border:1px solid var(--line);border-radius:9px;padding:0 12px;margin:8px 0}#pair button{width:100%;background:#f0501f;color:var(--dark)}
+#me{background:var(--deck);border-radius:12px;padding:8px 8px 8px 14px;margin:0 0 12px}#me .lab{width:auto}#mine{flex:1;min-width:0;min-height:44px;font-size:16px;background:var(--well);border:1px solid var(--line);border-radius:9px;padding:0 12px;-webkit-user-select:text;user-select:text}
 #say{position:fixed;z-index:4;left:14px;right:14px;bottom:calc(92px + env(safe-area-inset-bottom));background:#41423e;border-radius:12px;padding:12px 14px;max-width:560px;margin:auto}
 @media (max-width:360px){.tr button{width:54px}#clock{min-width:98px;font-size:19px;padding:0 8px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -58,6 +59,7 @@ details summary{color:var(--dim);font-size:13px;min-height:40px;display:flex;ali
 <div id="app" hidden><header><div class="top"><h1 id="nm"></h1><span id="st" class="st" role="status"></span></div>
 <div class="tr"><button id="zero" aria-label="Volver al inicio"><svg viewBox="0 0 22 22"><path d="M4 4h3v14H4zM18 4v14L8 11z"/></svg></button><button id="play" aria-pressed="false" aria-label="Reproducir"></button><button id="rec" aria-pressed="false" aria-label="Grabar"><svg viewBox="0 0 22 22"><circle cx="11" cy="11" r="7"/></svg></button><span id="clock">0:00.0</span></div>
 <div id="src" hidden></div></header>
+<form id="me" class="row"><label class="lab" for="mine">Tu nombre</label><input id="mine" maxlength="32" autocomplete="nickname" placeholder="Así te ven"><button>Guardar</button></form>
 <section class="cue" id="cue"><button id="loop" aria-pressed="false">Ciclo</button><button id="punch" aria-pressed="false">Punch</button><button id="count"></button><button id="click" aria-pressed="false" aria-label="Metrónomo">Clic</button></section><section class="hear"><select id="what" aria-label="Qué escuchar"></select><button id="hear">Escuchar</button>
 <div class="full" id="hv" hidden><div class="m" id="ml"><i></i></div><div class="m" id="mr"><i></i></div><div class="row"><span class="lab">Volumen aquí</span><input id="vol" type="range" min="0" max="1" step=".01" value=".5" style="--v:50%" aria-label="Volumen en este dispositivo"></div><span class="small" id="hs"></span></div></section>
 <section id="dx" hidden></section><section id="strips"></section><section class="row"><button id="undo">Deshacer</button><span class="small" id="takes"></span></section><section><ul id="notes" class="small"></ul></section></div>
@@ -152,7 +154,13 @@ function bin(b){const v=new DataView(b),k=v.getUint32(0,true);if(k===2){pos=Numb
 const bar=(e,p)=>{const d=p>0?20*Math.log10(p):-120;e.style.transform="scaleX("+Math.max(0,Math.min(1,(d+60)/60)).toFixed(3)+")";e.classList.toggle("hot",p>=1)};
 const buf=new Float32Array(4096);A.level=i=>{A.an[i].getFloatTimeDomainData(buf);let m=0;for(const x of buf)m=Math.max(m,Math.abs(x));return m};
 setInterval(()=>{if(!A.src||!A.ctx)return;bar($("ml").firstChild,A.level(0));bar($("mr").firstChild,A.level(1));$("hs").textContent="Reserva "+Math.max(0,(A.at-A.ctx.currentTime)*1000).toFixed(0)+" ms, cortes "+(A.late+A.holes)+". Audio sin comprimir"},100);
-async function pair(code){const r=await fetch("/pair",{method:"POST",body:JSON.stringify({code,name:navigator.platform||"Celular"})});return r.ok}
+/* The name the studio shows: what the person wrote, or the kind of device. */
+const mem={get:()=>{try{return localStorage.getItem("nombre")||""}catch{return""}},set:v=>{try{localStorage.setItem("nombre",v)}catch{}}};
+const device=()=>{const u=navigator.userAgent;return /iPhone/.test(u)?"iPhone":/iPad/.test(u)||/Mac/.test(u)&&navigator.maxTouchPoints>1?"iPad":/Android/.test(u)?"Android":/Mac/.test(u)?"Mac":/Windows/.test(u)?"Windows":"Celular"};
+/* It asks once, on top. After that it waits at the end of the page. */
+const place=()=>{$("mine").value=mem.get();mem.get()?$("app").append($("me")):document.querySelector("header").after($("me"))};place();
+$("me").onsubmit=e=>{e.preventDefault();const n=$("mine").value.trim();if(!n)return;$("mine").blur();if(send({kind:"name",name:n})){mem.set(n);place();say("Listo, "+n+". Así te ven en el estudio")}else say("Sin conexión. Intenta de nuevo")};
+async function pair(code){const r=await fetch("/pair",{method:"POST",body:JSON.stringify({code,name:mem.get()||device()})});return r.ok}
 $("pair").onsubmit=async e=>{e.preventDefault();$("perr").textContent="";if(await pair($("code").value.trim())){tries=0;open()}else $("perr").textContent="Código inválido o vencido"};
 addEventListener("hashchange",()=>location.hash&&location.reload());
 (async()=>{const c=location.hash.slice(1);if(c){history.replaceState(null,"","/");if(!await pair(c)){$("pair").hidden=false;$("perr").textContent="Código inválido o vencido";return}}open()})();

@@ -155,7 +155,7 @@ pub fn Core.answer(mut c: Core, yes: bool) -> bdaw.Reply needs { Audio } {
 }
 
 /// Devices: inviting, listing and cutting off. For a person only.
-priv fn devices(mut d: Door, url: str, a: Ask, m: bdaw.Mix) -> Told needs { Audio, std.sys.Random } {
+priv fn devices(mut d: Door, a: Ask, m: bdaw.Mix) -> Told needs { Audio, std.sys.Random } {
     if a.who != "terminal" { return Told { ok: false, text: "Solo una persona invita o desconecta" } }
     match a.kind {
         "invite" => {
@@ -168,7 +168,7 @@ priv fn devices(mut d: Door, url: str, a: Ask, m: bdaw.Mix) -> Told needs { Audi
                 if !ok { return Told { ok: false, text: "Di qué mezcla de audífonos usa, por ejemplo: musico cue1" } }
             }
             let code = d.open_code(role, cue, Audio.now())
-            Told { ok: true, text: "$url#$code" }
+            Told { ok: true, text: "${d.url()}#$code" }
         }
         "kick" => if d.revoke(a.text) { Told { ok: true, text: "Desconectado" } } else { Told { ok: false, text: "No existe ${a.text}" } }
         _ => {
@@ -278,7 +278,7 @@ pub fn read_line(fd: std.os.Fd, ms: u64, most: u64) -> Option<str> needs { Audio
     .None
 }
 
-pub fn serve_local(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, url: str, listener: std.os.Fd, secret: str)
+pub fn serve_local(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.Shared<std.sync.Mutex<Door>>, listener: std.os.Fd, secret: str)
     needs { Audio, std.sys.Net, std.sys.Clock, std.sys.Random } {
     std.sys.Net.set_nonblocking(listener, true) ?? ()
     while std.sync.Shared.with_mutex(live, { c => c.running }) {
@@ -289,7 +289,7 @@ pub fn serve_local(live: std.sync.Shared<std.sync.Mutex<Core>>, door: std.sync.S
                         .Ok(a) => if secret != "" && std.crypto.ct_eq(a.secret, secret) {
                             if a.kind == "invite" || a.kind == "kick" || a.kind == "devices" {
                                 let m = std.sync.Shared.with_mutex(live, { c => c.studio.session.mix.clone() })
-                                std.sync.Shared.with_mutex(door, { mut d => devices(mut d, url, a, m) })
+                                std.sync.Shared.with_mutex(door, { mut d => devices(mut d, a, m) })
                             } else { std.sync.Shared.with_mutex(live, { mut c => c.tell(a.clone()) }) }
                         } else { Told { ok: false, text: "Clave incorrecta" } }
                         .Err(_) => Told { ok: false, text: "No entendí la orden" }
