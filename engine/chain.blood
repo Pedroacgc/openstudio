@@ -264,6 +264,8 @@ priv fn run_kind(kind: u64, v: [f32], c: Now, h: u64, o: u64, mut z: [f32], mut 
         K_ROOF => run_roof(v, c, h, o, mut z, mut w)
         K_WITNESS => run_witness(v, c, h, o, mut z, w)
         K_DOOR => run_door(v, c, h, o, mut z, mut w)
+        K_COMET => run_comet(v, c, h, o, mut z, mut w)
+        K_ORBIT => run_orbit(v, c, h, o, mut z, mut w)
         _ => run_stft(kind, v, c, h, o, mut z, mut w)
     }
 }

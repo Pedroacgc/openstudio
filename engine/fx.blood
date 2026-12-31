@@ -38,11 +38,12 @@ pub struct Param {
     pub group: str = ""
 }
 
-pub const FX_KINDS: [str; 35] = [
+pub const FX_KINDS: [str; 37] = [
     "eq", "comp", "limit", "multi", "deess", "gate", "sat", "delay", "reverb", "filter", "excite", "image"
     "impact", "lowend", "shaper", "stable", "match", "rebal", "tape", "vinteq", "mod", "util", "denoise", "reel"
     "tamborazo", "volt"
     "bulbo", "relampago", "luciernaga", "pegamento", "trio", "horizonte", "techo", "testigo", "umbral"
+    "cometa", "orbita"
 ]
 
 // The same order, for the audio thread.
@@ -82,10 +83,13 @@ const K_HORIZON: u64 = 31
 const K_ROOF: u64 = 32
 const K_WITNESS: u64 = 33
 const K_DOOR: u64 = 34
-const K_PLUG: u64 = 35
+/// The two that make it travel. See `orbit.blood`.
+const K_COMET: u64 = 35
+const K_ORBIT: u64 = 36
+const K_PLUG: u64 = 37
 
 /// The machines of the rack from top to bottom, in the order the sound usually goes through them.
-pub const RACK: [str; 9] = ["bulbo", "relampago", "luciernaga", "trio", "pegamento", "horizonte", "techo", "testigo", "umbral"]
+pub const RACK: [str; 11] = ["bulbo", "relampago", "luciernaga", "trio", "pegamento", "horizonte", "techo", "testigo", "umbral", "cometa", "orbita"]
 pub fn in_rack(kind: str) -> bool { RACK.find_index({ k => k == kind }).is_some() }
 
 pub fn fx_name(kind: str) -> str {
@@ -94,7 +98,7 @@ pub fn fx_name(kind: str) -> str {
         "sat" => "Saturación", "delay" => "Delay", "reverb" => "Reverb", "filter" => "Filtro", "excite" => "Excitador", "image" => "Imagen estéreo"
         "impact" => "Impacto", "lowend" => "Graves", "shaper" => "Suavizador", "stable" => "Balance", "match" => "Igualar tono", "rebal" => "Rebalance"
         "tape" => "Cinta", "reel" => "Carrete", "vinteq" => "EQ de bulbos", "mod" => "Modulación", "util" => "Utilería", "denoise" => "Quitar ruido", "tamborazo" => "Tamborazo 16", "volt" => "Voltaje 16", "au" => "Plugin"
-        "bulbo" => "Bulbo", "relampago" => "Relámpago", "luciernaga" => "Luciérnaga", "pegamento" => "Pegamento", "trio" => "Trío", "horizonte" => "Horizonte", "techo" => "Techo", "testigo" => "Testigo", "umbral" => "Umbral"
+        "bulbo" => "Bulbo", "relampago" => "Relámpago", "luciernaga" => "Luciérnaga", "pegamento" => "Pegamento", "trio" => "Trío", "horizonte" => "Horizonte", "techo" => "Techo", "testigo" => "Testigo", "umbral" => "Umbral", "cometa" => "Cometa", "orbita" => "Órbita"
         _ => kind.clone()
     }
 }
@@ -116,6 +120,7 @@ pub fn fx_about(kind: str) -> str {
         "bulbo" => "Ecualizador pasivo con bulbos, en 3D", "relampago" => "Compresor de transistor, el más rápido, en 3D", "luciernaga" => "Compresor óptico, suave y sin prisa, en 3D"
         "pegamento" => "Compresor de mezcla que une todo, en 3D", "trio" => "Compresor de tres bandas, en 3D", "horizonte" => "Imagen estéreo que cuida el mono, en 3D"
         "techo" => "Limitador final de pico real, en 3D", "testigo" => "Medidor de volumen, pico real y estéreo, en 3D", "umbral" => "Control de escucha. No se guarda al exportar, en 3D"
+        "cometa" => "Eco de cinta con tres cabezas y resorte, en 3D", "orbita" => "Bocina giratoria con trompeta y tambor, en 3D"
         _ => ""
     }
 }
@@ -303,6 +308,14 @@ pub fn fx_params(kind: str) -> Vec<Param> {
         "techo" => under(mut out, "Limitador", [n("push", "Empuje", 0.0, 18.0, 0.0, "dB"), n("ceiling", "Techo", -3.0, -0.1, -1.0, "dB"), l("release", "Soltar", 10.0, 1000.0, 120.0, "ms"), pick("style", "Estilo", 0.0, "Transparente,Con golpe,Firme"), sw("unity", "Oír al mismo volumen", 0.0), pick("dither", "Dither", 0.0, "No,24 bits,20 bits,16 bits")])
         "testigo" => under(mut out, "Medidor", [n("goal", "Meta", -30.0, -6.0, -14.0, "LUFS"), sw("again", "Medir de nuevo", 0.0), sw("fresh", "Empezar al reproducir", 0.0)])
         "umbral" => under(mut out, "Escucha", [n("volume", "Monitores", -60.0, 6.0, 0.0, "dB"), sw("dim", "Bajito", 0.0), sw("mono", "Mono", 0.0), sw("cut", "Silencio", 0.0), sw("raw", "Sin rack", 0.0), sw("even", "Al mismo volumen", 1.0), pick("speakers", "Bocinas", 0.0, "Estudio,Chicas,Celular")])
+        "cometa" => {
+            under(mut out, "Cinta", [pick("sync", "Tempo", 0.0, "Libre,1/1,1/2,1/4,1/8,1/16,1/4 punto,1/8 punto,1/4 tresillo,1/8 tresillo"), l("time", "Tiempo", 30.0, COMET_MOST, 170.0, "ms"), pick("heads", "Cabezas", 3.0, "1,2,3,1 y 2,2 y 3,1 y 3,Las tres"), n("feed", "Repetir", 0.0, 1.2, 0.35, "%"), n("mix", "Nivel del eco", 0.0, 1.0, 0.3, "%")])
+            under(mut out, "Carácter", [pct("spring", "Resorte", 0.2), pct("age", "Desgaste", 0.35), pct("wow", "Vaivén", 0.3), n("drive", "Empuje", 0.0, 18.0, 4.0, "dB"), pct("wide", "Ancho", 0.6), l("low", "Quitar graves", 20.0, 1000.0, 140.0, "Hz"), pct("duck", "Agacharse", 0.0)])
+        }
+        "orbita" => {
+            under(mut out, "Giro", [pick("speed", "Velocidad", 0.0, "Lenta,Rápida,Frenada"), l("slow", "Lenta", 0.2, 3.0, 0.8, "Hz"), l("fast", "Rápida", 3.0, 10.0, 6.6, "Hz"), l("heavy", "Inercia", 0.1, 4.0, 1.0, "x")])
+            under(mut out, "Mueble", [n("drive", "Empuje", 0.0, 24.0, 3.0, "dB"), pct("depth", "Profundidad", 0.7), pct("near", "Cercanía", 0.6), pct("apart", "Micrófonos", 0.8), n("tilt", "Tambor y trompeta", -1.0, 1.0, 0.0, "%")])
+        }
         "au" => {}
         _ => return []
     }
@@ -423,7 +436,7 @@ pub fn fx_latency(f: Fx, rate: u64) -> u64 {
         "limit" | "techo" => in_samples(5.0, r) + PEAK_DELAY
         "comp" => in_samples(f.at("look"), r), "deess" => in_samples(f.at("look"), r), "gate" => in_samples(f.at("look"), r)
         "sat" => if f.at("fine") > 0.5 { OVER_DELAY } else { 0 }
-        "excite" | "tape" | "reel" | "bulbo" | "relampago" | "luciernaga" => OVER_DELAY
+        "excite" | "tape" | "reel" | "bulbo" | "relampago" | "luciernaga" | "orbita" => OVER_DELAY
         "au" => std.num.min(PLUG_LATE, f.wait + f.trip)
         _ => fx_bins(f)
     }
@@ -441,7 +454,7 @@ pub fn fx_size(f: Fx, rate: u64) -> u64 {
         "reverb" => REVERB_LEN
         "image" => 4096 + 512, "tape" => TAPE_LEN, "reel" => reel_len(rate), "mod" => 2 * 8192 + 256
         "vinteq" => 24 * EQ_BAND_LEN, "tamborazo" | "volt" => TAMBORAZO_LEN
-        "bulbo" | "relampago" | "luciernaga" | "pegamento" | "trio" | "horizonte" => RACK_LEN, "testigo" => WITNESS_LEN, "umbral" => DOOR_LEN
+        "bulbo" | "relampago" | "luciernaga" | "pegamento" | "trio" | "horizonte" => RACK_LEN, "testigo" => WITNESS_LEN, "umbral" => DOOR_LEN, "cometa" => comet_len(rate), "orbita" => ORBIT_LEN
         "shaper" | "stable" | "match" | "rebal" | "denoise" | "lowend" => stft_len(fx_bins(f))
         _ => 512
     }
@@ -502,7 +515,7 @@ priv fn add_fx(mut m: Mix, mut next_id: u64, i: u64, kind: str, at: u64, rate: u
     if FX_KINDS.find_index({ k => k == kind }).is_none() && !is_plug(kind) { fail no("unknown_fx", "No existe ese efecto. Hay: ${fx_words()}") }
     let f = Fx.fresh(kind)
     // On a bus of its own a reverb is only reverb.
-    if (kind == "reverb" || kind == "delay") && m.strips[i].kind == "bus" { f = f.with("mix", 1.0) }
+    if (kind == "reverb" || kind == "delay" || kind == "cometa") && m.strips[i].kind == "bus" { f = f.with("mix", 1.0) }
     put_fx(mut m, mut next_id, i, move f, at, rate)?
 }
 /// Puts a finished effect at place `at` of a chain.

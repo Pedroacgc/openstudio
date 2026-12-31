@@ -162,7 +162,7 @@ Funciona igual desde el celular, cuyos faders siguen la curva. Las curvas todav�
 
 ![Ecualizador](docs/img/ecualizador.png)
 
-Hay 35 efectos propios, contando dos cajas de ritmos. En el mezclador, «+ Efecto» abre la lista y un clic en un efecto abre su ventana; con clic derecho se apaga. En la imagen, dos clics agregan una banda y arrastrar la mueve. El botón de la diana abre **Masterizar**: mide en LUFS, propone la cadena final, exporta la mezcla o cada pista aparte en WAV, FLAC o AAC, y trae audio de otros programas. Qué cubre y qué falta: [docs/efectos.md](docs/efectos.md).
+Hay 37 efectos propios, contando dos cajas de ritmos. En el mezclador, «+ Efecto» abre la lista y un clic en un efecto abre su ventana; con clic derecho se apaga. En la imagen, dos clics agregan una banda y arrastrar la mueve. El botón de la diana abre **Masterizar**: mide en LUFS, propone la cadena final, exporta la mezcla o cada pista aparte en WAV, FLAC o AAC, y trae audio de otros programas. Qué cubre y qué falta: [docs/efectos.md](docs/efectos.md).
 
 ### Carrete, la máquina de cinta en 3D
 
@@ -174,9 +174,13 @@ Está en «+ Efecto», familia Color. Las perillas se mueven en la propia máqui
 
 ![Rack de estudio](docs/img/rack.png)
 
-Nueve equipos en un solo mueble: **Bulbo** (ecualizador), **Relámpago** (compresor de transistor), **Luciérnaga** (compresor óptico), **Trío** (multibanda), **Pegamento** (compresor de mezcla), **Horizonte** (imagen estéreo), **Techo** (limitador de pico real), **Testigo** (medidor) y **Umbral** (control de escucha). Están en «+ Efecto», familia Rack 3D, y las cadenas traen «Rack de masterización» ya armada. El mueble muestra los que tiene ese canal, en su orden.
+Once equipos en un solo mueble: **Bulbo** (ecualizador), **Relámpago** (compresor de transistor), **Luciérnaga** (compresor óptico), **Trío** (multibanda), **Pegamento** (compresor de mezcla), **Horizonte** (imagen estéreo), **Techo** (limitador de pico real), **Testigo** (medidor), **Umbral** (control de escucha), **Cometa** (eco de cinta con tres cabezas y resorte) y **Órbita** (bocina giratoria). Están en «+ Efecto», familia Rack 3D, y las cadenas traen «Rack de masterización» ya armada. El mueble muestra los que tiene ese canal, en su orden.
 
 Las perillas se mueven en el propio equipo: arrastra hacia arriba o abajo, con Shift más fino, dos clics las regresan. Un clic en otro equipo lleva la cámara a él, y «Rack completo» o dos clics en una carátula los muestran todos. Un clic en una aguja la cambia entre lo que baja y el nivel de salida. Agujas, luces y pantallas siguen al motor.
+
+Cometa repite lo que entra en una cinta que gira frente a tres cabezas: prende una, dos o las tres, a su tiempo o al de la canción. Sus repeticiones se gastan, bailan y pueden pasar por un resorte. Va muy bien en un canal de efectos, al que se le manda la voz o la guitarra.
+
+Órbita hace girar el sonido en una trompeta y un tambor, cada uno con su peso: cambia de lenta a rápida y los oyes tomar vuelo. Abre a los lados una guitarra, un órgano o un sintetizador grabados en mono.
 
 Umbral solo va en la salida principal: cambia lo que oyes en las bocinas y nunca lo que se exporta, lo que se mide ni lo que va a audífonos.
 
