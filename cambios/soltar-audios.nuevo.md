@@ -1,1 +1,0 @@
-- Jala uno o varios audios desde Finder y suéltalos en la pista y el momento que quieras. Una línea marca dónde van a empezar; en el espacio vacío se crean pistas nuevas y todo se deshace con Cmd Z.
